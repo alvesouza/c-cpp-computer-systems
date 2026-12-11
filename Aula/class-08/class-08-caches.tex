@@ -1,0 +1,571 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 08 --- The Memory Hierarchy and Caches}
+\subtitle{C and C++ through Computer Systems}
+\author{Self-study course}
+\date{}
+
+\begin{document}
+
+\frame{\titlepage}
+
+\begin{frame}{Where this sits}
+\begin{itemize}
+  \item \textbf{Previous class (07):} how a program is linked and loaded into memory.
+  \item \textbf{This class:} why ``memory'' is a hierarchy of caches, how a cache maps an
+        address to a set and a line, and how to write C and C++ that the caches like.
+  \item \textbf{Next class (09):} dynamic memory allocation --- writing a \texttt{malloc}.
+  \item \textbf{Model course:} Harvard CS 61, Unit 5 \emph{Storage} (CS:APP3e ch.\ 6,
+        \S1.5--1.6); CMU 15-213 ``Memory Hierarchy'' (\S6.1--6.3) and ``Cache Memories''
+        (\S6.4--6.7) lectures and Cache Lab.
+  \item \textbf{Also mirrors:} MIT 6.172 L14 \emph{Caching and Cache-Efficient Algorithms}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Learning goals}
+\begin{enumerate}
+  \item Explain temporal and spatial locality and judge the locality of a loop nest.
+  \item Describe a cache by $(S, E, B, m)$ and split an address into tag, set index and block
+        offset.
+  \item Simulate direct-mapped and set-associative caches by hand on an address trace,
+        classifying misses as compulsory, conflict or capacity.
+  \item Explain write-back/write-allocate and the structure of a real hierarchy.
+  \item Predict miss rates of row- vs column-wise traversal and of the six matrix-multiply
+        loop orders; apply blocking.
+  \item Measure cache behaviour with \texttt{perf stat} and cachegrind.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Motivation: same work, different order}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+double a[N][N];        /* N large */
+double sum_rows(void) {          /* i, j */
+    double s = 0;
+    for (int i = 0; i < N; i++)
+        for (int j = 0; j < N; j++)
+            s += a[i][j];        /* stride 1 */
+    return s;
+}
+double sum_cols(void) {          /* j, i */
+    double s = 0;
+    for (int j = 0; j < N; j++)
+        for (int i = 0; i < N; i++)
+            s += a[i][j];        /* stride N */
+    return s;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\footnotesize
+\begin{itemize}
+  \item Same number of loads and additions; the sums may differ in the last bits because
+        the FP additions happen in a different order.
+  \item \texttt{sum\_rows} walks memory in address order (C is row-major).
+  \item \texttt{sum\_cols} jumps $8N$ bytes each step: every access touches a new block.
+  \item For large $N$, \texttt{sum\_cols} is typically several times slower --- measure
+        the ratio on your machine in the lab.
+\end{itemize}
+\keyidea{The cost of a load depends on \emph{where} the data is in the hierarchy, and that
+depends on your access pattern.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{The memory hierarchy}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \def\h{0.55}
+  \foreach \i/\t/\c in {0/registers/warn!35, 1/L1 cache (SRAM)/warn!20, 2/L2 cache (SRAM)/accent!15,
+                        3/L3 cache (SRAM)/accent!25, 4/main memory (DRAM)/ok!15,
+                        5/local SSD or disk/ok!25, 6/remote storage (network)/gray!20} {
+    \pgfmathsetmacro{\w}{0.7 + 0.45*\i}
+    \fill[\c, draw=black] (-\w, -\i*\h) -- (\w, -\i*\h) -- (\w+0.225, -\i*\h-\h) -- (-\w-0.225, -\i*\h-\h) -- cycle;
+    \node at (0, -\i*\h-\h/2) {\t};
+  }
+  \node[above] at (0,0.05) {smaller, faster, costlier per byte};
+  \node[below] at (0,-3.9) {larger, slower, cheaper per byte};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\begin{itemize}
+  \item Each level holds a subset of the level below: level $k$ \emph{caches} level $k+1$.
+  \item Data moves between levels in fixed-size \emph{blocks}: 64-byte lines between
+        caches and DRAM on x86-64.
+  \item Example latencies (Intel Core i7 in CS:APP Fig.\ 6.39): L1 4 cycles, L2 10, L3 40--75
+        cycles. DRAM costs much more; disks are orders of magnitude slower again.
+  \item It works because programs have \textbf{locality}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Locality}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+int sumvec(int v[], int n) {
+    int sum = 0;
+    for (int i = 0; i < n; i++)
+        sum += v[i];
+    return sum;
+}
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \texttt{sum}: same variable every iteration $\Rightarrow$ \emph{temporal}
+        locality (it lives in a register).
+  \item \texttt{v[i]}: neighbouring addresses $\Rightarrow$ \emph{spatial} locality,
+        stride 1.
+  \item The loop body's instructions: both kinds.
+\end{itemize}
+\end{column}
+\begin{column}{0.52\textwidth}
+\footnotesize
+\begin{itemize}
+  \item \textbf{Temporal}: a location used now is likely to be used again soon.
+  \item \textbf{Spatial}: locations near a used one are likely to be used soon.
+  \item A \emph{stride-$k$} pattern touches every $k$-th element. With $B$-byte blocks and
+        $w$-byte elements, stride 1 misses at most once per $B/w$ accesses; stride
+        $\ge B/w$ can miss every time.
+  \item Linked structures (\texttt{std::list}, trees of separately allocated nodes) scatter
+        elements: poor spatial locality, unpredictable for prefetchers.
+  \item Rule of thumb (CS:APP \S6.2.3): repeated references to the same variables are good;
+        stride-1 is best; larger strides are worse.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Generic cache organisation $(S, E, B, m)$}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  v/.style={draw, minimum width=4mm, minimum height=4.5mm, fill=gray!15, inner sep=0pt},
+  t/.style={draw, minimum width=10mm, minimum height=4.5mm, fill=accent!15},
+  b/.style={draw, minimum width=26mm, minimum height=4.5mm, fill=ok!12}]
+  \foreach \s/\y in {0/0, 1/-1.45, {S-1}/-3.2} {
+    \node[anchor=east] at (-0.2,\y-0.25) {set \s};
+    \foreach \l in {0,1} {
+      \node[v] at (0.2, \y-\l*0.5) {v};
+      \node[t] at (1.12, \y-\l*0.5) {tag};
+      \node[b] at (3.0, \y-\l*0.5) {$B = 2^b$ bytes};
+    }
+    \draw[gray] (-0.05,\y+0.3) rectangle (4.4,\y-0.8);
+  }
+  \node at (2.2,-2.35) {\vdots};
+  \draw[decorate, decoration={brace}] (4.6,0.25) -- (4.6,-0.75) node[midway, right] {$E$ lines};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\begin{itemize}
+  \item $S = 2^s$ sets; each set has $E$ lines; each line: a valid bit, a $t$-bit tag, and a
+        block of $B = 2^b$ bytes.
+  \item Capacity $C = S \times E \times B$ (tags and valid bits not counted).
+  \item $E = 1$: \textbf{direct-mapped}. $1 < E < C/B$: \textbf{$E$-way set associative}.
+        $S = 1$: \textbf{fully associative}.
+  \item Addresses have $m$ bits; $t = m - s - b$.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Splitting an address}
+\begin{center}
+\begin{tikzpicture}[font=\footnotesize, f/.style={draw, minimum height=8mm, align=center}]
+  \node[f, fill=accent!15, minimum width=60mm] (t) at (0,0) {tag: $t$ bits};
+  \node[f, fill=warn!15, minimum width=30mm, anchor=west] (s) at (t.east) {set index: $s$ bits};
+  \node[f, fill=ok!15, minimum width=30mm, anchor=west] (b) at (s.east) {block offset: $b$ bits};
+  \node[above] at (t.north west) {$m-1$};
+  \node[above] at (b.north east) {0};
+\end{tikzpicture}
+\end{center}
+\small
+A lookup of address $A$ in three steps (CS:APP \S6.4.2--6.4.3):
+\begin{enumerate}
+  \item \textbf{Set selection}: the middle $s$ bits pick one set.
+  \item \textbf{Line matching}: compare the tag bits with the tags of all $E$ lines of that set
+        (in parallel in hardware); a hit needs a valid line with an equal tag.
+  \item \textbf{Word extraction}: the low $b$ bits select the bytes inside the block.
+\end{enumerate}
+On a miss, fetch the block from the next level, place it in the set (evicting a victim
+if the set is full: LRU or an approximation), then extract.
+\vspace{0.3em}
+
+Why middle bits for the set? With high bits, consecutive blocks of an array would all map to
+the same set; middle bits spread them over all sets.
+\end{frame}
+
+\begin{frame}{Worked exercise: a direct-mapped cache}
+\small
+$m = 8$, $B = 4$ ($b = 2$), $S = 4$ ($s = 2$), $E = 1$ $\Rightarrow$ $t = 4$, $C = 16$ bytes.
+Address bits: \texttt{tttt ss bb}. Cache starts empty. Trace the byte reads below.
+\vspace{0.3em}
+
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Address & Bits & tag / set & Result & Set contents after\\
+\midrule
+\texttt{0x00} & \texttt{0000 00 00} & 0 / 0 & miss (compulsory) & set 0: tag 0\\
+\texttt{0x04} & \texttt{0000 01 00} & 0 / 1 & miss (compulsory) & set 1: tag 0\\
+\texttt{0x10} & \texttt{0001 00 00} & 1 / 0 & miss (compulsory) & set 0: tag 1 (evicts 0)\\
+\texttt{0x00} & \texttt{0000 00 00} & 0 / 0 & miss (\textbf{conflict}) & set 0: tag 0 (evicts 1)\\
+\texttt{0x14} & \texttt{0001 01 00} & 1 / 1 & miss (compulsory) & set 1: tag 1\\
+\texttt{0x24} & \texttt{0010 01 00} & 2 / 1 & miss (compulsory) & set 1: tag 2\\
+\texttt{0x04} & \texttt{0000 01 00} & 0 / 1 & miss (\textbf{conflict}) & set 1: tag 0\\
+\bottomrule
+\end{tabular}
+\vspace{0.4em}
+
+Seven misses, no hits, although sets 2 and 3 were never used: blocks whose addresses differ by
+a multiple of $S \cdot B = 16$ bytes fight for one set. That is \emph{thrashing}.
+\end{frame}
+
+\begin{frame}{The same trace, 2-way set associative}
+\small
+Same capacity: $B = 4$, $E = 2$, $S = 2$ ($s = 1$), $t = 5$; LRU replacement. Bits:
+\texttt{ttttt s bb}.
+\vspace{0.3em}
+
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Address & Bits & tag / set & Result & Set contents after\\
+\midrule
+\texttt{0x00} & \texttt{00000 0 00} & 0 / 0 & miss & set 0: \{0\}\\
+\texttt{0x04} & \texttt{00000 1 00} & 0 / 1 & miss & set 1: \{0\}\\
+\texttt{0x10} & \texttt{00010 0 00} & 2 / 0 & miss & set 0: \{0, 2\}\\
+\texttt{0x00} & \texttt{00000 0 00} & 0 / 0 & \textbf{hit} & set 0: \{0, 2\}\\
+\texttt{0x14} & \texttt{00010 1 00} & 2 / 1 & miss & set 1: \{0, 2\}\\
+\texttt{0x24} & \texttt{00100 1 00} & 4 / 1 & miss, evict LRU tag 0 & set 1: \{2, 4\}\\
+\texttt{0x04} & \texttt{00000 1 00} & 0 / 1 & miss, evict LRU tag 2 & set 1: \{4, 0\}\\
+\bottomrule
+\end{tabular}
+\vspace{0.4em}
+
+Associativity removed the first conflict. The last miss remains: set 1 needs three blocks
+(\texttt{0x04}, \texttt{0x14}, \texttt{0x24}) but holds two. More ways cost more tag comparators
+and power; real L1 caches use 8 ways or so (next slides).
+\end{frame}
+
+\begin{frame}{Kinds of misses}
+\begin{itemize}
+  \item \textbf{Compulsory (cold)}: first reference to a block. Only bigger blocks or
+        prefetching help.
+  \item \textbf{Conflict}: the cache has room, but the blocks map to the same set. Fewer with
+        more ways; avoid power-of-two strides that align arrays with each other.
+  \item \textbf{Capacity}: the \emph{working set} is larger than the cache. Only a smaller
+        working set helps --- blocking, better data layout, smaller types.
+\end{itemize}
+\vspace{0.3em}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\small
+\textbf{Performance metrics}
+\begin{itemize}
+  \item miss rate $=$ misses / references; hit time; miss penalty.
+  \item average access time $=$ hit time $+$ miss rate $\times$ miss penalty.
+\end{itemize}
+\end{column}
+\begin{column}{0.48\textwidth}
+\small
+\textbf{Parameters trade off}
+\begin{itemize}
+  \item Larger $B$: more spatial locality exploited, fewer lines, bigger miss penalty.
+  \item Larger $E$: fewer conflicts, slower and costlier lookup.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Writes}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\small
+\textbf{On a write hit}
+\begin{itemize}
+  \item \textbf{Write-through}: update the next level immediately. Simple; lots of traffic.
+  \item \textbf{Write-back}: update only the cache, set a \emph{dirty} bit, write the block
+        out when it is evicted. Less traffic; needs the dirty bit.
+\end{itemize}
+\textbf{On a write miss}
+\begin{itemize}
+  \item \textbf{Write-allocate}: load the block, then write it (exploits spatial locality of
+        later writes).
+  \item \textbf{No-write-allocate}: write straight to the next level.
+\end{itemize}
+\end{column}
+\begin{column}{0.48\textwidth}
+\small
+\begin{itemize}
+  \item Typical pairing: write-back + write-allocate at all levels below registers on modern
+        x86-64 cores; the CS:APP model assumes it.
+  \item So a store is like a load for locality purposes: \texttt{memset} of a big buffer
+        first \emph{reads} every line it writes (unless the core detects full-line writes or
+        you use non-temporal stores).
+  \item In multicore systems, writes also have to be made visible to the other cores'
+        caches (coherence, MESI: Class 15).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{A real hierarchy: Intel Core i7 (CS:APP \S6.4.6)}
+\begin{columns}[T]
+\begin{column}{0.58\textwidth}
+\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Cache & cycles & $C$ & $E$ & $B$ & $S$\\
+\midrule
+L1 i-cache & 4 & 32 KB & 8 & 64 B & 64\\
+L1 d-cache & 4 & 32 KB & 8 & 64 B & 64\\
+L2 unified & 10 & 256 KB & 8 & 64 B & 512\\
+L3 unified (shared) & 40--75 & 8 MB & 16 & 64 B & 8192\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3em}
+Source: CS:APP Fig.\ 6.39 (one Core i7 generation). Check your own CPU with
+\texttt{lscpu} or \texttt{getconf -a | grep CACHE}.
+\end{column}
+\begin{column}{0.39\textwidth}
+\small
+\begin{itemize}
+  \item L1 d-cache: $B = 64 \Rightarrow b = 6$; $S = 64 \Rightarrow s = 6$; so
+        $s + b = 12$ bits = the 4\,KB page offset.
+  \item That lets L1 start the set lookup with \emph{virtual} address bits while the TLB
+        translates the tag in parallel (Class 10).
+  \item L1 and L2 are per core; L3 is shared by all cores.
+  \item Separate i- and d-caches let one instruction fetch and one data access proceed in the
+        same cycle.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Matrix multiply: loop order decides the miss rate}
+\begin{columns}[T]
+\begin{column}{0.4\textwidth}
+\begin{lstlisting}[language=C]
+/* kij: class BC */
+for (k = 0; k < n; k++)
+  for (i = 0; i < n; i++) {
+    r = A[i][k];
+    for (j = 0; j < n; j++)
+      C[i][j] += r * B[k][j];
+  }
+\end{lstlisting}
+\small Inner loop: \texttt{B} and \texttt{C} by rows (stride 1), \texttt{A[i][k]} hoisted to a
+register.
+\end{column}
+\begin{column}{0.57\textwidth}
+\footnotesize
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Versions (class) & A & B & C & total\\
+\midrule
+\texttt{ijk}, \texttt{jik} (AB) & 0.25 & 1.00 & 0.00 & 1.25\\
+\texttt{jki}, \texttt{kji} (AC) & 1.00 & 0.00 & 1.00 & 2.00\\
+\texttt{kij}, \texttt{ikj} (BC) & 0.00 & 0.25 & 0.25 & 0.50\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3em}
+Misses per inner-loop iteration, CS:APP Fig.\ 6.45: $n \times n$ \texttt{double} arrays,
+32-byte blocks (4 doubles), $n$ large enough that a row does not fit in cache.
+\begin{itemize}
+  \item Stride-1 access to a \texttt{double} array with 4 per block: 0.25 misses per access;
+        column access (stride $n$): 1.
+  \item Same $2n^3$ flops in all six versions; CS:APP Fig.\ 6.46 shows BC fastest for large
+        $n$ despite doing an extra store per iteration.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Blocking (tiling)}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}[language=C]
+/* B = transpose(A), N x N ints, tile T x T */
+for (int ii = 0; ii < N; ii += T)
+  for (int jj = 0; jj < N; jj += T)
+    for (int i = ii; i < ii + T && i < N; i++)
+      for (int j = jj; j < jj + T && j < N; j++)
+        B[j][i] = A[i][j];
+\end{lstlisting}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, scale=0.35]
+  \draw[step=2, gray] (0,0) grid (8,8);
+  \fill[accent!30] (2,4) rectangle (4,6);
+  \node at (4,-0.7) {A: read tile by rows};
+  \draw[step=2, gray] (11,0) grid (19,8);
+  \fill[ok!30] (15,2) rectangle (17,4);
+  \node at (15,-0.7) {B: write tile by columns};
+\end{tikzpicture}
+\end{center}
+\end{column}
+\begin{column}{0.45\textwidth}
+\small
+\begin{itemize}
+  \item Naive transpose: one of \texttt{A}, \texttt{B} is always accessed by column, so for
+        large $N$ nearly every access to it misses.
+  \item Tiled: work on a $T \times T$ tile of each matrix at a time. If both tiles fit in the
+        cache, each block is loaded once and fully used before eviction.
+  \item Choose $T$ so the tiles fit (and so a tile row is a whole number of blocks).
+  \item Same idea for matrix multiply: reuse a tile of \texttt{B} across many rows of
+        \texttt{A} (CS:APP web aside \emph{MEM:BLOCKING}).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked exercise: conflicts in a blocked transpose}
+\small
+A direct-mapped cache with $s = 5$, $b = 5$ ($S = 32$ sets of 32-byte blocks: 1\,KB), as in the
+Cache Lab transpose part. \texttt{int A[32][32]} starts at \texttt{0x10000} and
+\texttt{int B[32][32]} at \texttt{0x11000} (assumption for this exercise).
+\begin{enumerate}
+  \item Which set holds \texttt{A[i][j]}? Which holds \texttt{A[3][17]}?
+  \item Which elements of \texttt{A} and \texttt{B} compete for the same set?
+  \item With $8 \times 8$ tiles, which tiles suffer conflicts between \texttt{A} and \texttt{B}?
+\end{enumerate}
+\pause
+\textbf{Answers.}
+(1) Offset of \texttt{A[i][j]} $= 4(32i + j) = 128i + 4j$; set $= \lfloor (128i + 4j)/32
+\rfloor \bmod 32 = (4i + \lfloor j/8 \rfloor) \bmod 32$. For \texttt{A[3][17]}: $12 + 2 = 14$.
+(2) \texttt{B} is \texttt{0x1000} = 4\,KB after \texttt{A}, a multiple of the 1\,KB cache, so
+\texttt{B[i][j]} maps to the same set as \texttt{A[i][j]}; rows $i$ and $i+8$ also collide.
+(3) A tile of \texttt{A} at rows $i$, columns $j_0..j_0{+}7$ uses sets $4i + j_0/8$; the
+\texttt{B} tile written uses $4j + i_0/8$. These are equal only when $i_0 = j_0$ (otherwise
+$4(i - j) \equiv (i_0 - j_0)/8 \pmod{32}$ has no solution): only the \textbf{diagonal tiles}
+conflict --- the classic fix is to copy a row of \texttt{A} into registers before writing
+\texttt{B}.
+\end{frame}
+
+\begin{frame}[fragile]{Measuring, prefetching and the TLB}
+\begin{lstlisting}[language=bash]
+perf stat -e cycles,instructions,cache-references,cache-misses,\
+L1-dcache-loads,L1-dcache-load-misses ./sum_cols
+valgrind --tool=cachegrind ./sum_cols && cg_annotate cachegrind.out.<pid>
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \texttt{perf} reads the CPU's hardware counters (event names depend on the CPU and
+        kernel; \texttt{perf list} shows them). Run several times; report the spread.
+  \item Cachegrind \emph{simulates} a cache hierarchy (configurable) and attributes misses to
+        source lines: deterministic, slow, and a model rather than your hardware.
+  \item \textbf{Hardware prefetchers} detect sequential and strided streams and fetch ahead:
+        regular strides become cheaper than the simple model predicts; pointer chasing does
+        not benefit.
+  \item The \textbf{TLB} caches page-table translations; touching many pages (large strides
+        over big arrays) adds TLB misses on top of cache misses (Class 10).
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{From the machine back to C and C++}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C++]
+struct ParticleAoS { float x, y, z, mass; };
+std::vector<ParticleAoS> ps;      // AoS
+
+struct ParticlesSoA {             // SoA
+    std::vector<float> x, y, z, mass;
+};
+
+struct alignas(64) Counter {      // one per
+    std::atomic<long> n;          // cache line
+};
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{std::vector} is contiguous; \texttt{std::list}/\texttt{std::map} nodes are
+        scattered heap blocks: traversal locality differs (Unit 13 lab measures it).
+  \item AoS vs SoA: a loop that reads only \texttt{x} uses 4 of every 16 bytes in AoS, all
+        of them in SoA.
+  \item Order struct members by use; keep hot data small (\texttt{int32\_t} vs
+        \texttt{int64\_t}, indices vs pointers).
+  \item Threads writing different variables in the same line ping-pong it between cores:
+        \emph{false sharing} (Class 15). C++17 offers
+        \texttt{std::hardware\_destructive\_}\linebreak\texttt{interference\_size}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+\begin{itemize}
+  \item Iterating a C array column-wise (or a Fortran-order library's array row-wise).
+  \item Power-of-two leading dimensions (1024, 4096) that map rows to the same sets: pad
+        the row by one block.
+  \item Benchmarking with data that fits in L1 and concluding about large inputs, or vice
+        versa --- sweep the size.
+  \item Trusting a single run; ignoring frequency scaling, warm-up and other processes.
+  \item Pointer-heavy structures where an array would do.
+  \item Assuming cachegrind's simulated numbers equal hardware counter numbers.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+\labbox{\textbf{Lab 08} --- \texttt{Labs/lab-08-caches/}
+\begin{itemize}
+  \item CMU \textbf{Cache Lab} (self-study handout, \url{http://csapp.cs.cmu.edu/3e/labs.html}):
+        Part A, a cache simulator \texttt{csim} driven by valgrind traces, checked against a
+        reference simulator; Part B, a cache-friendly matrix transpose scored by its miss
+        count on the handout's cache.
+  \item Optional: MIT 6.172 \textbf{HW8 Caching and Cachegrind}; Cornell CS 3410
+        \textbf{A8 Cache Simulator}.
+  \item Also measure \texttt{sum\_rows} vs \texttt{sum\_cols} on your machine with
+        \texttt{perf stat}; report the ratio and your CPU's cache sizes.
+  \item Measurable target and deliverable: see the lab README.
+\end{itemize}}
+\end{frame}
+
+\begin{frame}{Readings}
+\begin{itemize}
+  \reading{CS:APP3e, ch.\ 6 \emph{The Memory Hierarchy}}{\S6.1--6.7 (with \S1.5--1.6)}
+  \reading{Hennessy \& Patterson, \emph{Computer Architecture} 6e}{ch.\ 2 \emph{Memory Hierarchy Design}, App.\ B \emph{Review of Memory Hierarchy}}
+  \reading{Stallings, \emph{Computer Organization and Architecture} 8e}{ch.\ 4 \emph{Cache Memory}, ch.\ 5 \emph{Internal Memory}}
+  \reading{Drepper, ``What Every Programmer Should Know About Memory'' (free, not on disk)}{\S\S2--6}
+  \reading{Guntheroth, \emph{Optimized C++}}{ch.\ 2 \emph{Computer Behavior Affecting Optimization}}
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+\begin{enumerate}
+  \item A cache has $C = 64$\,KB, $E = 4$, $B = 64$\,B and 48-bit addresses. Give $S$, $s$,
+        $b$, $t$.
+  \item Classify each miss in the direct-mapped trace as compulsory, conflict or capacity, and
+        justify ``conflict''.
+  \item Why do caches index sets with the middle address bits?
+  \item Compute the miss rate of \texttt{sum\_rows} for \texttt{double} and 64-byte blocks,
+        assuming no prefetching.
+  \item Why is the \texttt{kij} matrix multiply faster than \texttt{ijk} although it does more
+        memory operations?
+  \item Which kind of miss does blocking attack? Which kind does padding attack?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+\begin{itemize}
+  \item Memory is a hierarchy of caches; each level holds blocks of the level below.
+  \item A cache is $(S, E, B)$; an address splits into tag, set index and offset.
+  \item Misses are compulsory, conflict or capacity; associativity, layout and blocking attack
+        different ones.
+  \item Modern caches: 64-byte lines, write-back + write-allocate, several levels, shared L3.
+  \item Stride-1 access and small working sets are what the hardware rewards; loop order
+        alone can change the miss rate several-fold.
+  \item Measure with \texttt{perf} and cachegrind; never guess.
+\end{itemize}
+\end{frame}
+
+\end{document}

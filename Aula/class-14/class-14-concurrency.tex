@@ -1,0 +1,436 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 14 --- Concurrency I: Threads and Synchronization}
+\subtitle{C and C++ through Computer Systems}
+\author{Self-study course}
+\date{}
+
+\tikzset{
+  box/.style={draw, rounded corners=2pt, minimum height=6mm, inner sep=3pt, font=\scriptsize, align=center},
+  cell/.style={draw, minimum height=5mm, minimum width=8mm, font=\scriptsize, inner sep=1pt},
+  arr/.style={->, thick, >=Stealth},
+}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Where this sits}
+  \begin{itemize}
+    \item \textbf{Class 11} ran concurrent \emph{processes} and met races between signal handlers and the main flow.
+    \item \textbf{Previous (Class 13):} templates, the STL, \texttt{shared\_ptr}'s atomic counts.
+    \item \textbf{This class:} threads share one address space. Mutexes, condition variables and lock discipline keep shared data consistent.
+    \item \textbf{Next (Class 15):} what the hardware does underneath --- the memory model, atomics, cache coherence.
+  \end{itemize}
+  \vspace{1mm}
+  \begin{block}{Model courses}
+    \footnotesize
+    \begin{itemize}
+      \item Harvard CS 61, Unit 6 (Synchronization): CS:APP ch.~12 (threads \S12.3, thread safety \S12.7), lecture notes; Pset 6 \emph{Flockchain}; Sections 9--10.
+      \item CMU 15-213: \emph{Concurrent Programming}, \emph{Synchronization} lectures (CS:APP ch.~12).
+      \item Columbia W4995 bonus lecture: pthreads vs.\ \texttt{std::thread}, \texttt{jthread}/\texttt{scoped\_lock}, condition variables.
+    \end{itemize}
+  \end{block}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  \begin{enumerate}
+    \item Describe what threads share and what each thread owns.
+    \item Create and join threads with pthreads and with \texttt{std::thread}/\texttt{std::jthread}.
+    \item Explain why \texttt{++counter} races, and why a data race is undefined behaviour in C and C++.
+    \item Protect shared state with mutexes; choose lock granularity; prevent deadlock by lock ordering.
+    \item Use condition variables correctly (predicate loop) and build a bounded buffer and a byte-range lock.
+    \item Classify thread-unsafe functions and find races with ThreadSanitizer.
+    \item Bound parallel speedup with Amdahl's law.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Threads: one address space, many control flows}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[box, fill=gray!10, minimum width=46mm, minimum height=26mm] (as) at (0,0) {};
+        \node[anchor=north] at (as.north) {process address space};
+        \node[box, fill=ok!15, minimum width=40mm] at (0,0.35) {shared: code, globals, heap, fds};
+        \node[box, fill=accent!20, minimum width=12mm] (s1) at (-1.4,-0.6) {stack 1};
+        \node[box, fill=accent!20, minimum width=12mm] (s2) at (0,-0.6) {stack 2};
+        \node[box, fill=accent!20, minimum width=12mm] (s3) at (1.4,-0.6) {stack 3};
+        \foreach \i/\x in {1/-1.4,2/0,3/1.4} {
+          \node[box, fill=warn!15, minimum width=12mm] (t\i) at (\x,-2) {thread \i};
+          \draw[arr] (t\i) -- (s\i);
+        }
+        \node at (0,-2.6) {each thread: registers, PC, stack pointer};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item Each thread has its own registers, program counter, stack and thread ID; everything else is shared (CS:APP \S12.3--12.4).
+        \item Stacks are not protected from each other: a pointer to a local, passed to another thread, is a valid shared reference --- and a dangling one once the frame returns.
+        \item A thread switch within a process does not change page tables, so it is cheaper than a process switch.
+        \item Threads communicate through memory, not messages. That is fast, and it is why every shared write needs a rule.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Creating threads: pthreads and C++}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+#include <pthread.h>
+void *worker(void *arg) {
+    int id = *(int *)arg;
+    printf("hello from %d\n", id);
+    return NULL;
+}
+int main(void) {
+    pthread_t t;
+    int id = 1;            /* must outlive t */
+    if (pthread_create(&t, NULL, worker, &id))
+        abort();
+    pthread_join(t, NULL); /* reap, like waitpid */
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C++]
+#include <thread>
+void work(int id);
+int main() {
+    std::thread t(work, 1);  // args copied
+    t.join();     // forget join/detach:
+                  // std::terminate
+    std::jthread j([] { work(2); });
+}                 // jthread joins here
+\end{lstlisting}
+      \footnotesize
+      \begin{itemize}
+        \item \texttt{std::thread} wraps the platform thread (pthreads on Linux; link with \texttt{-pthread}).
+        \item \texttt{std::jthread} (C++20) is RAII: it joins in its destructor and supports cooperative stop.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Why \texttt{++counter} is not one step}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, x=1cm, y=0.42cm]
+    \node at (1,1) {\textbf{thread A}}; \node at (4.6,1) {\textbf{thread B}}; \node at (8,1) {\textbf{counter (memory)}};
+    \foreach \y/\a/\b/\m in {0/{load r$\leftarrow$5}//5, -1//{load r$\leftarrow$5}/5, -2/{add r=6}//5, -3//{add r=6}/5, -4/{store 6}//6, -5//{store 6}/6} {
+      \node at (1,\y) {\a}; \node at (4.6,\y) {\b}; \node at (8,\y) {\m};
+    }
+    \draw[warn, thick] (6.5,-5.4) rectangle (9.5,-4.6);
+    \node[warn, anchor=west] at (9.6,-5) {two increments, +1};
+  \end{tikzpicture}
+  \begin{itemize}
+    \footnotesize
+    \item \texttt{++counter} compiles to load, add, store (or one \texttt{add} to memory, which is still not atomic without a \texttt{lock} prefix).
+    \item Any interleaving of the two threads' steps is possible; some lose updates (CS:APP \S12.5.1 draws these as \emph{progress graphs}).
+    \item \textbf{C11/C++11 rule:} two accesses to the same location from different threads, at least one a write, not ordered by synchronization, is a \emph{data race} --- undefined behaviour, not just a wrong count. The compiler may keep \texttt{counter} in a register for the whole loop.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{A race, found and fixed}
+\begin{lstlisting}[language=C++]
+long counter = 0;                                   // shared
+std::mutex m;
+void racy(int n)   { for (int i = 0; i < n; ++i) ++counter; }           // data race
+void locked(int n) { for (int i = 0; i < n; ++i) { std::lock_guard g(m); ++counter; } }
+std::atomic<long> acounter{0};
+void atomic_inc(int n) { for (int i = 0; i < n; ++i) acounter.fetch_add(1); }
+
+int main() {
+    std::thread a(racy, 1'000'000), b(racy, 1'000'000);
+    a.join(); b.join();
+    std::printf("%ld\n", counter);   // not defined: often less than 2000000
+}
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item Build with \texttt{-fsanitize=thread -g}: ThreadSanitizer reports the two conflicting accesses with stack traces, even on runs that print the ``right'' answer.
+    \item Fixes: a mutex around the increment, or \texttt{std::atomic} (one locked read-modify-write; Class 15). Better still: give each thread a private sum and add them after \texttt{join}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Mutexes: what a lock costs}
+  \begin{itemize}
+    \item A mutex makes a \textbf{critical section}: at most one thread inside. \texttt{lock} blocks while another thread holds it.
+    \item Use RAII so every path unlocks: \texttt{std::lock\_guard}, \texttt{std::unique\_lock} (needed by condition variables), \texttt{std::scoped\_lock} (several mutexes at once).
+    \item \textbf{Uncontended} (on Linux): an atomic read-modify-write on the lock word, no system call.
+    \item \textbf{Contended}: waiters sleep in the kernel (\texttt{futex}) and are woken on unlock: system calls and context switches.
+    \item Even uncontended, the lock word's cache line must move to the locking core; threads on different cores taking the same lock make it bounce between caches (Class 15).
+  \end{itemize}
+  \keyidea{A lock turns parallel work into serial work for the length of the critical section. Keep critical sections short, and do the expensive part (allocation, I/O, computation) outside them.}
+\end{frame}
+
+\begin{frame}{Lock granularity}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node at (2,1.1) {\textbf{coarse: one lock}};
+    \draw[fill=warn!20] (0,0) rectangle (4,0.6) node[midway]{whole hash table};
+    \foreach \i in {0,...,7} { \draw[fill=ok!15] (0.5*\i,-0.6) rectangle (0.5*\i+0.45,-0.1); }
+    \node at (9,1.1) {\textbf{fine: lock per bucket (or stripe)}};
+    \foreach \i in {0,...,7} {
+      \draw[fill=warn!20] (7+0.5*\i,0) rectangle (7+0.5*\i+0.45,0.6);
+      \draw[fill=ok!15] (7+0.5*\i,-0.6) rectangle (7+0.5*\i+0.45,-0.1);
+    }
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item \textbf{Coarse:} simple and obviously correct; operations on different keys still wait for each other.
+    \item \textbf{Fine:} operations on different buckets proceed in parallel; more locks, more memory, and operations that span buckets (resize, iterate) must take several locks \emph{in a fixed order}.
+    \item \textbf{Striping:} $k$ locks for $n \gg k$ buckets, lock $=$ \texttt{hash \% k}: a middle point.
+    \item Brown CSCI 0300 Project 5A (\emph{Concurrent Store}) and Cornell CS 3410 A10 (\emph{Concurrent Hash Table}) are exercises in exactly this choice.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Deadlock}
+  \begin{columns}[T]
+    \begin{column}{0.42\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[circle, draw, fill=ok!15] (A) at (0,0) {T1};
+        \node[circle, draw, fill=ok!15] (B) at (3,0) {T2};
+        \node[draw, fill=accent!20] (m1) at (1.5,1.2) {mutex a};
+        \node[draw, fill=accent!20] (m2) at (1.5,-1.2) {mutex b};
+        \draw[arr] (m1) -- node[above left]{held by} (A);
+        \draw[arr, warn] (A) -- node[below left]{waits} (m2);
+        \draw[arr] (m2) -- node[below right]{held by} (B);
+        \draw[arr, warn] (B) -- node[above right]{waits} (m1);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.56\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item T1 locks \texttt{a} then \texttt{b}; T2 locks \texttt{b} then \texttt{a}. If each gets its first lock, both wait forever: a cycle in the wait-for graph.
+        \item Four conditions are all needed: mutual exclusion, hold-and-wait, no preemption, circular wait.
+        \item \textbf{Lock ordering} breaks circular wait: give every mutex a rank and always acquire in increasing rank (e.g., by address, or by file offset).
+        \item \texttt{std::scoped\_lock lk(a, b);} acquires several mutexes with a deadlock-avoidance algorithm.
+        \item Never call unknown code (callbacks, virtual functions) while holding a lock: it may take locks in the other order.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Condition variables: waiting for a predicate}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[box, fill=ok!15] (l) at (0,0) {lock \texttt{m}};
+    \node[box, fill=gray!10] (c) at (2.6,0) {predicate\\ true?};
+    \node[box, fill=accent!20] (w) at (2.6,-1.5) {\texttt{cv.wait(lk)}: \emph{atomically}\\ unlock \texttt{m} + sleep;\\ on wake, relock \texttt{m}};
+    \node[box, fill=ok!15] (u) at (6,0) {use state,\\ unlock \texttt{m}};
+    \node[box, fill=warn!15] (n) at (9.6,-1.5) {other thread: lock, change state,\\ unlock, \texttt{cv.notify\_one()}};
+    \draw[arr] (l) -- (c);
+    \draw[arr] (c) -- node[above]{yes} (u);
+    \draw[arr] (c.west) ++(0,-0.1) -- ++(-0.4,0) |- node[near start, left]{no} (w.west);
+    \draw[arr] (w.east) -- ++(0.3,0) |- (c.east);
+    \draw[arr, dashed, warn] (n.west) -- (w.east);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item The wait releases the mutex and sleeps \emph{as one step}: no notification can fall into the gap. Same problem, same fix as \texttt{sigsuspend} in Class 11.
+    \item \textbf{Always wait in a loop on the predicate:} wakeups can be spurious, and another thread may consume the state before you run.
+    \item The predicate's state must be changed under the same mutex, or the notification can still be lost.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{A bounded buffer (producer/consumer)}
+  \begin{columns}[T]
+    \begin{column}{0.6\textwidth}
+\begin{lstlisting}[language=C++, basicstyle=\ttfamily\tiny]
+template <typename T, std::size_t N>
+class BoundedQueue {
+    std::mutex m_; std::condition_variable not_full_, not_empty_;
+    std::array<T, N> buf_; std::size_t head_ = 0, count_ = 0;
+public:
+    void push(T x) {
+        std::unique_lock lk(m_);
+        not_full_.wait(lk, [&] { return count_ < N; });
+        buf_[(head_ + count_) % N] = std::move(x); ++count_;
+        not_empty_.notify_one();
+    }
+    T pop() {
+        std::unique_lock lk(m_);
+        not_empty_.wait(lk, [&] { return count_ > 0; });
+        T x = std::move(buf_[head_]);
+        head_ = (head_ + 1) % N; --count_;
+        not_full_.notify_one();
+        return x;
+    }
+};
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.38\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \foreach \i/\c in {0/ok!25,1/ok!25,2/ok!25,3/gray!10,4/gray!10,5/gray!10} {
+          \pgfmathsetmacro{\a}{90-60*\i}
+          \draw[fill=\c] (0,0) ++(\a:0.6) arc (\a:\a-60:0.6) -- ++(\a-60:0.5) arc (\a-60:\a:1.1) -- cycle;
+        }
+        \node at (0,0) {$N=6$};
+        \node at (1.7,0.9) {head};
+        \node at (1.6,-1.1) {tail};
+      \end{tikzpicture}
+      \footnotesize
+      \begin{itemize}
+        \item \texttt{wait(lk, pred)} is the predicate loop written for you.
+        \item Two CVs: producers wait for space, consumers for items; each side notifies the other.
+        \item CS:APP \S12.5.4 builds the same with semaphores.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Semaphores and reader-writer locks}
+  \footnotesize
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Semaphores} (Dijkstra; CS:APP \S12.5)
+      \begin{itemize}
+        \item A counter $s \ge 0$. $P(s)$: wait until $s > 0$, then $s \leftarrow s - 1$. $V(s)$: $s \leftarrow s + 1$, wake a waiter.
+        \item Binary semaphore (initial 1) acts as a mutex; counting semaphore (initial $N$) counts free slots.
+        \item POSIX \texttt{sem\_wait}/\texttt{sem\_post}; C++20 \texttt{std::counting\_semaphore}.
+        \item CS 61 calls the book ``not as strong'' on synchronization: in C++ prefer mutex + condition variable, which state the predicate explicitly.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Reader-writer locks}
+      \begin{itemize}
+        \item Many readers \emph{or} one writer: \texttt{std::shared\_mutex} with \texttt{std::shared\_lock} (read) and \texttt{std::unique\_lock} (write); \texttt{pthread\_rwlock\_t} in C.
+        \item Pays off when reads dominate and critical sections are long enough to overlap.
+        \item Risk: a steady stream of readers can starve writers, depending on the policy.
+        \item The shared lock still writes a shared counter: short read sections on many cores can be slower than a plain mutex. Measure.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Byte-range locks (the idea behind Pset 6)}
+\begin{lstlisting}[language=C++, basicstyle=\ttfamily\tiny]
+class RangeLock {                       // locks [off, off+len) of one file
+    std::mutex m_; std::condition_variable cv_;
+    std::vector<std::pair<off_t, off_t>> held_;      // [start, end)
+    bool overlaps(off_t s, off_t e) const {
+        for (auto [hs, he] : held_) if (s < he && hs < e) return true;
+        return false;
+    }
+public:
+    void lock(off_t off, off_t len) {
+        std::unique_lock lk(m_);
+        cv_.wait(lk, [&] { return !overlaps(off, off + len); });
+        held_.emplace_back(off, off + len);
+    }
+    void unlock(off_t off, off_t len) {
+        std::lock_guard lk(m_);
+        std::erase(held_, std::pair{off, off + len});
+        cv_.notify_all();               // any waiter's range may be free now
+    }
+};
+\end{lstlisting}
+  \footnotesize The mutex guards only the \emph{metadata}; disjoint ranges are then used in parallel. Costs: an $O(\text{held})$ scan per lock, a thundering herd on \texttt{notify\_all}. The pset defines its own interface.
+\end{frame}
+
+\begin{frame}{Thread safety of functions (CS:APP \S12.7)}
+  \footnotesize
+  \centering
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Class of thread-unsafe function & Example & Fix \\
+    \midrule
+    1. Does not protect shared variables & a global counter & lock or atomic \\
+    2. Keeps state across calls & \texttt{rand}, \texttt{strtok} & caller-held state: \texttt{rand\_r}, \texttt{strtok\_r} \\
+    3. Returns a pointer to a static & \texttt{ctime}, \texttt{gethostbyname} & \texttt{\_r} variants, or lock-and-copy \\
+    4. Calls a thread-unsafe function & anything that calls the above & fix the callee \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+  \begin{itemize}
+    \item \textbf{Reentrant} functions touch no shared data at all: a subset of thread-safe ones, and the only ones safe in signal handlers too.
+    \item A function can be thread-safe (locks inside) and still unsafe in a signal handler: the handler may interrupt the thread that holds the lock.
+    \item C++ standard containers: concurrent \texttt{const} calls are safe; any concurrent call that modifies needs external synchronization.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{How much can threads buy? Amdahl's law}
+  If a fraction $p$ of the work parallelizes perfectly over $n$ cores and the rest is serial,
+  \[
+    S(n) = \frac{1}{(1 - p) + p/n}, \qquad \lim_{n \to \infty} S(n) = \frac{1}{1-p}.
+  \]
+  \begin{itemize}
+    \item $p = 0.9$: no number of cores gives more than $10\times$. With $n = 8$: $S = 1/(0.1 + 0.1125) \approx 4.7$.
+    \item Time inside critical sections counts as serial when threads contend for the lock.
+    \item Real programs also pay for thread creation, load imbalance, and cache-line transfers between cores --- so measured speedup sits below this bound.
+    \item Measure speedup against the best \emph{serial} program, not the parallel program run on one thread.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{``It worked in testing.''} A race may need a rare interleaving; run TSan, and run under load.
+    \item \textbf{Passing pointers to locals} into threads that outlive the frame (\texttt{\&i} in a loop that creates threads).
+    \item \textbf{Waiting with \texttt{if} instead of \texttt{while}} on a condition variable.
+    \item \textbf{Notifying without changing the state under the mutex:} lost wake-ups.
+    \item \textbf{Inconsistent lock order} across code paths: latent deadlock.
+    \item \textbf{Holding a lock across I/O or allocation:} correct, but everything else waits.
+    \item \textbf{\texttt{volatile} as synchronization:} it is not; it neither makes operations atomic nor orders them (Class 15).
+    \item \textbf{Forgetting \texttt{join}} on \texttt{std::thread}: the destructor calls \texttt{std::terminate}.
+  \end{itemize}
+  \pitfall{A data race anywhere makes the whole program's behaviour undefined --- not just the racy variable. ``Benign races'' are bugs that have not shown up yet.}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{
+    \textbf{Lab 14 --- \texttt{Labs/lab-14-concurrency/}}
+    \begin{itemize}
+      \item CS 61 \textbf{Pset 6 Flockchain}: make the \texttt{io61} library (Class 12) thread-safe and add byte-range locks (``flocks''). \url{https://cs61.seas.harvard.edu/site/2026/Flockchain/}
+      \item Alternatives: Brown CSCI 0300 Project 5A \emph{Concurrent Store} (fine-grained locking), Cornell CS 3410 A10 \emph{Concurrent Hash Table}.
+      \item Capstone option: CMU \textbf{Proxy Lab} (a concurrent caching web proxy).
+    \end{itemize}
+    Measurable output: the pset's tests passing with zero ThreadSanitizer reports, plus throughput vs.\ thread count (1, 2, 4, \ldots\ up to your core count) for coarse and fine locking, on a stated machine.
+  }
+\end{frame}
+
+\begin{frame}{Readings}
+  \footnotesize
+  \begin{itemize}
+    \reading{CS:APP 3e ch.~12 \emph{Concurrent Programming} (\S12.3--12.5, \S12.7 first)}{main}
+    \reading{CS 61 lecture notes \emph{Synchronization 1--3}}{course notes}
+    \reading{Williams, \emph{C++ Concurrency in Action} 1e ch.~1--4 (threads, sharing data, synchronizing), ch.~6 (lock-based data structures)}{C++}
+    \reading{Stroustrup, \emph{A Tour of C++} 2e ch.~15 \emph{Concurrency}}{overview}
+    \reading{Meyers, \emph{Effective Modern C++} ch.~7 \emph{The Concurrency API}, items 35--39}{idioms}
+    \reading{Kerrisk, TLPI ch.~29--33 (POSIX threads), ch.~55 \emph{File Locking}}{pthreads, flocks}
+    \reading{Stevens \& Rago, APUE 3e ch.~11 \emph{Threads}, ch.~12 \emph{Thread Control}}{pthreads}
+    \reading{Tanenbaum \& Bos, \emph{Modern Operating Systems} 4e \S2.3--2.5, ch.~6 \emph{Deadlocks}}{OS view}
+    \reading{Guntheroth, \emph{Optimized C++} ch.~12 \emph{Optimize Concurrency}}{cost}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item Which of these are shared between threads: globals, heap, a local variable, registers, open descriptors, the stack of another thread?
+    \item Draw an interleaving of two \texttt{++counter} threads that loses an update. Why is the program UB rather than merely wrong?
+    \item Why must \texttt{cv.wait} take the mutex as an argument?
+    \item Give a lock-ordering rule that makes the byte-range lock safe when one operation must lock two ranges.
+    \item When does a reader-writer lock lose to a plain mutex?
+    \item Why is \texttt{strtok} thread-unsafe, and which class of CS:APP \S12.7 is it?
+    \item With $p = 0.95$, what is the speedup bound on 16 cores? On infinitely many?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item Threads share an address space; each has its own registers and stack.
+    \item Unsynchronized conflicting accesses are data races: undefined behaviour in C and C++.
+    \item Mutexes serialize critical sections; RAII guards make every path unlock.
+    \item Deadlock needs a cycle: a global lock order removes it.
+    \item Condition variables wait for a predicate: always in a loop, with state changed under the mutex.
+    \item ThreadSanitizer finds races; Amdahl's law bounds what fixing them can buy.
+  \end{itemize}
+\end{frame}
+
+\end{document}

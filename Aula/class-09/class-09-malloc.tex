@@ -1,0 +1,465 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 09 --- Dynamic Memory Allocation: Writing a malloc}
+\subtitle{C and C++ through Computer Systems}
+\author{Self-study course}
+\date{}
+
+\tikzset{
+  blk/.style={draw, minimum height=7mm, inner sep=1pt, font=\scriptsize},
+  hdr/.style={blk, fill=accent!25},
+  pay/.style={blk, fill=ok!15},
+  fre/.style={blk, fill=gray!10},
+  pad/.style={blk, fill=warn!15},
+}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Where this sits}
+  \begin{itemize}
+    \item \textbf{Previous (Class 08):} memory hierarchy and caches --- why layout and locality decide speed.
+    \item \textbf{This class:} the heap. What \texttt{malloc} and \texttt{free} actually do with bytes, headers and lists.
+    \item \textbf{Next (Class 10):} the kernel and virtual memory --- where the heap's pages come from.
+  \end{itemize}
+  \vspace{2mm}
+  \begin{block}{Model courses}
+    \footnotesize
+    \begin{itemize}
+      \item Harvard CS 61, Unit 1 (Data representation): dynamic allocation, CS:APP \S9.9; Pset 1 \emph{Malloc} (debugging allocator).
+      \item CMU 15-213: \emph{Dynamic Memory Allocation} lectures (CS:APP \S9.9--9.12); \emph{Malloc Lab}.
+      \item MIT 6.172: L11 \emph{Storage Allocation}, L12 \emph{Parallel Storage Allocation}.
+    \end{itemize}
+  \end{block}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  By the end of this class you can:
+  \begin{enumerate}
+    \item Draw the heap of a running process and say where \texttt{brk}/\texttt{sbrk} and \texttt{mmap} memory sit.
+    \item State an allocator's constraints and its two goals: throughput and peak utilization.
+    \item Lay out a block with header, payload, padding and footer, and compute its size for a request.
+    \item Implement an implicit free list with first fit, splitting and boundary-tag coalescing.
+    \item Explain explicit and segregated free lists and their cost per operation.
+    \item Build a \emph{debugging} allocator that catches double, wild and out-of-bounds frees.
+    \item Connect it to C++: \texttt{operator new}, placement \texttt{new}, small-object pools.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Why a heap at all?}
+  \begin{itemize}
+    \item The stack handles lifetimes that nest with calls. Many objects outlive the function that made them, or have sizes known only at run time.
+    \item \texttt{malloc(n)} returns a pointer to at least $n$ bytes, aligned for any object type (\texttt{alignof(max\_align\_t)}, 16 on x86-64 Linux).
+    \item \texttt{free(p)} gives the block back. \textbf{The caller does not pass the size} --- so the allocator must find it from \texttt{p} alone.
+    \item The kernel hands out memory in pages; the allocator carves pages into small blocks and recycles them.
+  \end{itemize}
+  \keyidea{An allocator is a data structure stored \emph{inside} the memory it manages. Every byte of bookkeeping competes with user data, and every pointer chase is a possible cache miss.}
+\end{frame}
+
+\begin{frame}{The heap in the address space}
+  \begin{columns}[T]
+    \begin{column}{0.42\textwidth}
+      \centering
+      \begin{tikzpicture}[x=1cm,y=0.62cm, font=\scriptsize]
+        \draw[fill=accent!20] (0,9) rectangle (3,10) node[midway]{kernel memory};
+        \draw[fill=ok!15] (0,7.6) rectangle (3,9) node[midway]{user stack};
+        \draw[->,thick] (1.5,7.6) -- (1.5,7.0);
+        \draw[fill=gray!10] (0,5.2) rectangle (3,6.4) node[midway, align=center]{mmap region\\(shared libs, big blocks)};
+        \draw[fill=warn!15] (0,3.0) rectangle (3,4.2) node[midway]{heap};
+        \draw[->,thick] (1.5,4.2) -- (1.5,4.8);
+        \draw[fill=gray!25] (0,1.6) rectangle (3,3.0) node[midway, align=center]{.bss, .data};
+        \draw[fill=gray!35] (0,0.4) rectangle (3,1.6) node[midway]{.text};
+        \draw[dashed] (3,4.2) -- (3.6,4.2) node[right]{\texttt{brk}};
+        \node[left] at (0,0.4) {low};
+        \node[left] at (0,10) {high};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.56\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item The heap starts after \texttt{.bss}; its top is the \emph{program break}. \texttt{sbrk(incr)} moves it and returns the old break.
+        \item glibc serves large requests with a private \texttt{mmap} instead; the threshold \texttt{M\_MMAP\_THRESHOLD} defaults to 128\,KiB and adapts (see \texttt{man mallopt}).
+        \item Both are system calls: a trap into the kernel (Class 10). An allocator asks rarely and in big chunks.
+        \item Freed memory usually stays mapped in the process; only the top of the heap or an \texttt{mmap}ed block can go back.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Constraints and goals}
+  \footnotesize
+  \textbf{Constraints} (CS:APP \S9.9.3): handle any sequence of \texttt{malloc}/\texttt{free}; answer immediately (no reordering or batching); store metadata in the heap itself; align every block; never move an allocated block.
+  \vspace{2mm}
+
+  \textbf{Two goals that pull against each other:}
+  \begin{itemize}
+    \item \textbf{Throughput:} requests completed per unit time. Want $O(1)$ or $O(\log)$ per request, not $O(\text{blocks})$.
+    \item \textbf{Peak utilization:} with $P_k$ the sum of live payloads after request $k$ and $H_k$ the heap size,
+      \[ U_k = \frac{\max_{i \le k} P_i}{H_k}. \]
+      The Malloc Lab score combines both.
+  \end{itemize}
+  \pitfall{Raising utilization (best fit, tight packing) usually costs search time. Raising throughput (bins, no splitting) usually wastes space. Every design is a point on this trade-off.}
+\end{frame}
+
+\begin{frame}{Fragmentation}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[hdr, minimum width=6mm] (h) at (0,0) {hdr};
+    \node[pay, minimum width=24mm, right=0pt of h] (p) {payload (requested)};
+    \node[pad, minimum width=12mm, right=0pt of p] (pd) {padding};
+    \node[above=1mm of p] {\textbf{internal}: block bigger than the request};
+    \node[pay, minimum width=12mm] (a1) at (0.3,-1.6) {used};
+    \node[fre, minimum width=14mm, right=0pt of a1] (f1) {free 32};
+    \node[pay, minimum width=12mm, right=0pt of f1] (a2) {used};
+    \node[fre, minimum width=14mm, right=0pt of a2] (f2) {free 32};
+    \node[pay, minimum width=12mm, right=0pt of f2] (a3) {used};
+    \node[below=1mm of f1, xshift=13mm] {\textbf{external}: 64 bytes free in total, but a 48-byte request fails};
+  \end{tikzpicture}
+  \vspace{3mm}
+  \begin{itemize}
+    \item \textbf{Internal} comes from headers, footers, alignment padding and minimum block size. It is easy to measure.
+    \item \textbf{External} depends on the \emph{future} request sequence. Allocators fight it with placement policy and coalescing.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Block format: header, payload, footer}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[hdr, minimum width=22mm] (h) at (0,0) {size $|$ 0 0 a};
+    \node[pay, minimum width=40mm, right=0pt of h] (p) {payload};
+    \node[pad, minimum width=14mm, right=0pt of p] (pd) {padding};
+    \node[hdr, minimum width=22mm, right=0pt of pd] (f) {size $|$ 0 0 a};
+    \node[above=1mm of h] {header (8 B)};
+    \node[above=1mm of f] {footer (8 B)};
+    \draw[<-, thick] (p.south west) -- ++(0,-0.6) node[below]{\texttt{bp} returned to user (16-aligned)};
+    \draw[decorate, decoration={brace, mirror, amplitude=4pt}] (h.south west) ++(0,-1.1) -- ($(f.south east)+(0,-1.1)$) node[midway, below=4pt]{block size: multiple of 16};
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item Sizes are multiples of 16, so the low 4 bits of the size are always 0: steal bit 0 for \emph{allocated}.
+    \item Adjusted size for a request of $n$ bytes: $\text{asize} = \max\bigl(32,\ \lceil (n+16)/16 \rceil \cdot 16\bigr)$.
+    \item Example: \texttt{malloc(1)} $\to$ 32 B block; \texttt{malloc(24)} $\to$ 48 B block (24 B internal fragmentation).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Implicit free list: the heap is the list}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[hdr, minimum width=8mm] (pro) at (0,0) {8/1};
+    \node[hdr, minimum width=8mm, right=0pt of pro] (pro2) {8/1};
+    \node[pay, minimum width=18mm, right=0pt of pro2] (b1) {32/1};
+    \node[fre, minimum width=26mm, right=0pt of b1] (b2) {48/0};
+    \node[pay, minimum width=16mm, right=0pt of b2] (b3) {32/1};
+    \node[fre, minimum width=34mm, right=0pt of b3] (b4) {64/0};
+    \node[hdr, minimum width=8mm, right=0pt of b4] (epi) {0/1};
+    \node[below=1mm of pro, xshift=4mm] {prologue};
+    \node[below=1mm of epi] {epilogue};
+    \draw[->, accent, thick] (b1.north) to[bend left=35] (b2.north);
+    \draw[->, accent, thick] (b2.north) to[bend left=35] (b3.north);
+    \draw[->, accent, thick] (b3.north) to[bend left=35] (b4.north);
+    \draw[->, accent, thick] (b4.north) to[bend left=35] (epi.north);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item Labels are size/allocated. The ``next'' pointer is implicit: \texttt{next = bp + size}.
+    \item Prologue (allocated) and epilogue (size 0, allocated) remove edge cases at both ends.
+    \item Search walks \emph{all} blocks, allocated or free: $O(\text{total blocks})$ per \texttt{malloc}.
+    \item Placement: \textbf{first fit} (from the start), \textbf{next fit} (resume where the last search stopped), \textbf{best fit} (smallest block that fits; full scan).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{The block macros (x86-64, 16-byte alignment)}
+\begin{lstlisting}[language=C]
+#define WSIZE 8                    /* header/footer size              */
+#define DSIZE 16                   /* alignment and minimum payload   */
+#define PACK(size, alloc)  ((size) | (alloc))
+#define GET(p)        (*(size_t *)(p))
+#define PUT(p, val)   (*(size_t *)(p) = (val))
+#define GET_SIZE(p)   (GET(p) & ~(size_t)0xF)
+#define GET_ALLOC(p)  (GET(p) & 0x1)
+#define HDRP(bp)      ((char *)(bp) - WSIZE)
+#define FTRP(bp)      ((char *)(bp) + GET_SIZE(HDRP(bp)) - DSIZE)
+#define NEXT_BLKP(bp) ((char *)(bp) + GET_SIZE(HDRP(bp)))
+#define PREV_BLKP(bp) ((char *)(bp) - GET_SIZE((char *)(bp) - DSIZE))
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item Adapted from CS:APP \S9.9.12, which uses 4-byte words and 8-byte alignment.
+    \item \texttt{PREV\_BLKP} reads the previous block's \emph{footer}, which sits just below our header. Without footers you cannot walk backwards.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{First fit and splitting}
+\begin{lstlisting}[language=C]
+static void *find_fit(size_t asize) {
+    for (char *bp = heap_listp; GET_SIZE(HDRP(bp)) > 0; bp = NEXT_BLKP(bp))
+        if (!GET_ALLOC(HDRP(bp)) && asize <= GET_SIZE(HDRP(bp)))
+            return bp;
+    return NULL;                      /* caller extends the heap (sbrk) */
+}
+static void place(void *bp, size_t asize) {
+    size_t csize = GET_SIZE(HDRP(bp));
+    if (csize - asize >= 2 * DSIZE) { /* remainder >= minimum block: split */
+        PUT(HDRP(bp), PACK(asize, 1)); PUT(FTRP(bp), PACK(asize, 1));
+        bp = NEXT_BLKP(bp);
+        PUT(HDRP(bp), PACK(csize - asize, 0)); PUT(FTRP(bp), PACK(csize - asize, 0));
+    } else {                          /* too small to split: take it all */
+        PUT(HDRP(bp), PACK(csize, 1)); PUT(FTRP(bp), PACK(csize, 1));
+    }
+}
+\end{lstlisting}
+  \footnotesize Splitting saves space but leaves small slivers near the front of the list; first fit then slows down as it walks past them.
+\end{frame}
+
+\begin{frame}{Coalescing with boundary tags: four cases}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, x=1cm, y=1cm]
+    \foreach \y/\l/\p/\pc/\n/\nc/\r in {0/1/used/ok!15/used/ok!15/{no merge},-0.9/2/used/ok!15/free/gray!10/{merge with next},-1.8/3/free/gray!10/used/ok!15/{merge with prev},-2.7/4/free/gray!10/free/gray!10/{merge all three}} {
+      \node at (-0.6,\y) {case \l};
+      \node[blk, minimum width=16mm, fill=\pc] (a) at (1.2,\y) {\p};
+      \node[blk, minimum width=16mm, fill=warn!20, right=0pt of a] (b) {freed};
+      \node[blk, minimum width=16mm, fill=\nc, right=0pt of b] (c) {\n};
+      \node[right=3mm of c] {$\Rightarrow$ \r};
+    }
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item On \texttt{free(bp)}: read the previous block's footer and the next block's header. Both are one load away.
+    \item Each case is $O(1)$. Without footers, case 3 needs a scan from the start of the heap.
+    \item Optimization: only \emph{free} blocks need footers. Keep a ``previous is allocated'' bit in the header and drop footers from allocated blocks.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{coalesce} in C}
+\begin{lstlisting}[language=C]
+static void *coalesce(void *bp) {
+    size_t prev_alloc = GET_ALLOC((char *)bp - DSIZE);    /* previous footer */
+    size_t next_alloc = GET_ALLOC(HDRP(NEXT_BLKP(bp)));
+    size_t size = GET_SIZE(HDRP(bp));
+    if (prev_alloc && next_alloc) return bp;                         /* case 1 */
+    if (prev_alloc && !next_alloc) {                                 /* case 2 */
+        size += GET_SIZE(HDRP(NEXT_BLKP(bp)));
+    } else if (!prev_alloc && next_alloc) {                          /* case 3 */
+        size += GET_SIZE(HDRP(PREV_BLKP(bp)));
+        bp = PREV_BLKP(bp);
+    } else {                                                         /* case 4 */
+        size += GET_SIZE(HDRP(PREV_BLKP(bp))) + GET_SIZE(HDRP(NEXT_BLKP(bp)));
+        bp = PREV_BLKP(bp);
+    }
+    PUT(HDRP(bp), PACK(size, 0));
+    PUT(FTRP(bp), PACK(size, 0));      /* FTRP uses the new size */
+    return bp;
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{Explicit free lists: link only the free blocks}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[pay, minimum width=14mm] (a) at (0,0) {used};
+    \node[fre, minimum width=22mm, right=0pt of a, align=center] (f1) {hdr$|$pred$|$succ};
+    \node[pay, minimum width=18mm, right=0pt of f1] (b) {used};
+    \node[fre, minimum width=22mm, right=0pt of b, align=center] (f2) {hdr$|$pred$|$succ};
+    \node[pay, minimum width=12mm, right=0pt of f2] (c) {used};
+    \node[fre, minimum width=22mm, right=0pt of c, align=center] (f3) {hdr$|$pred$|$succ};
+    \node[draw, fill=accent!25, font=\scriptsize] (root) at (-1.6,-1.3) {free\_list};
+    \draw[->, thick, accent] (root) to[bend right=15] (f2.south);
+    \draw[->, thick, accent] (f2.south) to[bend left=25] (f1.south);
+    \draw[->, thick, accent] (f1.north) to[bend left=30] (f3.north);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item \texttt{pred}/\texttt{succ} live in the payload of \emph{free} blocks, so they cost no space for live data. They raise the minimum block size.
+    \item Search is $O(\text{free blocks})$, not $O(\text{all blocks})$: a big win when the heap is mostly full.
+    \item \textbf{LIFO} insertion: $O(1)$ free, good temporal locality. \textbf{Address-ordered} insertion: $O(\text{free})$ free, but lower fragmentation in studies cited by CS:APP \S9.9.13.
+    \item List order no longer matches address order: neighbors for coalescing still come from boundary tags.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Segregated fits: one list per size class}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, y=0.75cm]
+        \foreach \i/\c/\n in {0/{32}/3,1/{48--64}/2,2/{65--128}/1,3/{129--256}/2,4/{257--$\infty$}/1} {
+          \node[draw, fill=accent!20, minimum width=18mm, minimum height=5mm] (s\i) at (0,-\i) {\c};
+          \foreach \k in {1,...,\n} {
+            \node[draw, fill=gray!10, minimum width=7mm, minimum height=4mm] (b\i\k) at (0.6+1.0*\k,-\i) {};
+          }
+          \draw[->] (s\i.east) -- (b\i1.west);
+        }
+        \foreach \i/\n in {0/3,1/2,3/2} {
+          \foreach \k [evaluate=\k as \kk using int(\k+1)] in {1,...,\n} {
+            \ifnum\k<\n \draw[->] (b\i\k.east) -- (b\i\kk.west); \fi
+          }
+        }
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item An array of free lists indexed by size class (often powers of two).
+        \item \texttt{malloc}: go to the class for \texttt{asize}, search it; if empty, try the next class up.
+        \item First fit inside a class approximates best fit over the whole heap, at the cost of a short search.
+        \item \textbf{Simple segregated storage}: one block size per class, no splitting or coalescing; $O(1)$ but more fragmentation.
+        \item \textbf{Buddy system}: sizes are powers of two; a block's buddy address is one XOR away.
+        \item Production allocators (glibc, jemalloc, tcmalloc) are variants, plus per-thread caches (MIT 6.172 L12).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Cost model: what each design pays}
+  \footnotesize
+  \centering
+  \begin{tabular}{@{}lllll@{}}
+    \toprule
+    Design & \texttt{malloc} search & \texttt{free} & Overhead / block & Fragmentation \\
+    \midrule
+    Implicit list, first fit & $O(\text{all blocks})$ & $O(1)$ & hdr + ftr & moderate \\
+    Implicit list, best fit & $O(\text{all blocks})$, full scan & $O(1)$ & hdr + ftr & lower \\
+    Explicit list, LIFO & $O(\text{free blocks})$ & $O(1)$ & hdr + ftr; min 32 B & moderate \\
+    Segregated fits & $\approx O(\text{one class})$ & $O(1)$ & hdr (+ ftr) & close to best fit \\
+    Simple segregated & $O(1)$ & $O(1)$ & can be none & high \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+  \begin{itemize}
+    \item The asymptotic count hides the machine cost: each step of a list walk is a dependent load, so a cold walk pays one cache miss per node (Class 08).
+    \item Do not trust a table like this for numbers. Measure your allocator on the lab traces: throughput (ops/s) and utilization $U_k$.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{A debugging allocator (CS 61 Pset 1)}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[hdr, minimum width=46mm, align=center] (m) at (0,0) {metadata: size, magic,\\ file, line (32 B)};
+    \node[pay, minimum width=40mm, right=0pt of m] (p) {payload ($n$ bytes)};
+    \node[pad, minimum width=20mm, right=0pt of p] (c) {canary};
+    \draw[<-, thick] (p.south west) -- ++(0,-0.5) node[below]{pointer returned};
+  \end{tikzpicture}
+  \vspace{2mm}
+  \footnotesize
+  \begin{itemize}
+    \item Wraps a base allocator and records every allocation, so it can answer: how many bytes are live? which blocks leaked, and where were they allocated?
+    \item \textbf{Wild free:} the pointer is not inside the heap, or is not the start of a live block.
+    \item \textbf{Double free:} the block is already marked free.
+    \item \textbf{Boundary write:} the canary bytes after the payload were changed.
+    \item Robust detection keeps an \emph{out-of-band} table of live blocks (e.g., a \texttt{std::map} keyed by address); an in-band magic number alone can be faked by a stray write.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Checking a free in the debugging allocator}
+\begin{lstlisting}[language=C]
+struct meta { size_t size; uint64_t magic; const char *file; long line; };
+_Static_assert(sizeof(struct meta) % 16 == 0, "keep payload 16-aligned");
+enum { LIVE = 0x4C495645, FREED = 0x46524545 };
+static const unsigned char CANARY[8] = {0xDE,0xAD,0xBE,0xEF,0xDE,0xAD,0xBE,0xEF};
+
+void dbg_free(void *ptr, const char *file, long line) {
+    if (!ptr) return;                                  /* free(NULL) is legal */
+    if (!in_heap(ptr) || !is_live_block(ptr))          /* out-of-band lookup  */
+        die(file, line, "invalid free of pointer %p", ptr);
+    struct meta *m = (struct meta *)ptr - 1;
+    if (m->magic == FREED) die(file, line, "double free of %p", ptr);
+    if (memcmp((char *)ptr + m->size, CANARY, sizeof CANARY) != 0)
+        die(file, line, "boundary write after %p", ptr);
+    m->magic = FREED;
+    base_free(m);
+}
+\end{lstlisting}
+  \footnotesize \texttt{in\_heap}, \texttt{is\_live\_block}, \texttt{die}, \texttt{base\_free} are yours to write. The order matters: never dereference \texttt{ptr - 1} before you know \texttt{ptr} is a block you handed out.
+\end{frame}
+
+\begin{frame}[fragile]{The C++ view: \texttt{operator new} is an allocator hook}
+\begin{lstlisting}[language=C++]
+struct Node {
+    int key; Node* left; Node* right;
+    static void* operator new(std::size_t n) {
+        if (n != sizeof(Node) || !free_) return ::operator new(n);
+        Slot* s = free_; free_ = s->next; return s;            // O(1), no header
+    }
+    static void operator delete(void* p, std::size_t n) {
+        if (n != sizeof(Node)) { ::operator delete(p); return; }
+        auto* s = static_cast<Slot*>(p); s->next = free_; free_ = s;
+    }
+private:
+    struct Slot { Slot* next; };
+    static inline Slot* free_ = nullptr;   // not thread-safe
+};
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item \texttt{new T(args)} = \texttt{operator new(sizeof(T))} (raw bytes) + constructor. Placement \texttt{new (p) T(args)} runs only the constructor.
+    \item A per-class free list is simple segregated storage for one size: the idea behind MCD ch.~4 \emph{Small-Object Allocation}. \texttt{std::pmr} resources package the same idea.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{Forgetting alignment:} payloads must be 16-aligned on x86-64; a 24-byte header breaks every \texttt{double}/SSE store into the block.
+    \item \textbf{Stale footer:} after changing a header size, rewrite the footer; \texttt{FTRP} reads the \emph{header} to find it.
+    \item \textbf{Coalescing past the ends:} without a prologue/epilogue, case 2/3 reads outside the heap.
+    \item \textbf{Free-list corruption:} a use-after-free write lands on \texttt{pred}/\texttt{succ} and the next \texttt{malloc} follows a garbage pointer --- far from the real bug.
+    \item \textbf{Mixing allocators:} \texttt{delete} on \texttt{malloc} memory, \texttt{free} on \texttt{new[]} memory: undefined behaviour.
+    \item \textbf{Measuring only throughput:} a fast allocator that never reuses memory scores badly on utilization.
+  \end{itemize}
+  \pitfall{Write a heap checker (\texttt{mm\_checkheap}) first: every block aligned, header equals footer, no two adjacent free blocks, every free block on exactly one list. Run it after each operation while debugging.}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{
+    \textbf{Lab 09 --- \texttt{Labs/lab-09-malloc/}}
+    \begin{itemize}
+      \item CS 61 \textbf{Pset 1 Malloc}: a debugging allocator (\texttt{m61\_malloc}/\texttt{m61\_free}, statistics, leak report, detection of double, invalid and boundary-write frees), phases A/B/C. \url{https://cs61.seas.harvard.edu/site/2026/Malloc/}
+      \item Then CMU \textbf{Malloc Lab}: a performance allocator scored on utilization and throughput (self-study handout at \url{http://csapp.cs.cmu.edu/3e/labs.html}).
+      \item Optional: MIT 6.172 Project 3, Stanford CS107 assign6 Heap Allocator.
+    \end{itemize}
+    Measurable output: the pset's test suite passing; for Malloc Lab, the driver's utilization and throughput figures for implicit vs.\ segregated versions on the same machine.
+  }
+\end{frame}
+
+\begin{frame}{Readings}
+  \footnotesize
+  \begin{itemize}
+    \reading{CS:APP 3e \S9.9 \emph{Dynamic Memory Allocation} (9.9.1--9.9.14)}{main}
+    \reading{CS:APP 3e \S9.10 \emph{Garbage Collection}, \S9.11 \emph{Common Memory-Related Bugs in C Programs}}{main}
+    \reading{K\&R 2e \S8.7 \emph{Example---A Storage Allocator}}{classic first-fit allocator}
+    \reading{Kerrisk, TLPI ch.~7 \emph{Memory Allocation}}{\texttt{brk}, \texttt{malloc} internals}
+    \reading{Alexandrescu, \emph{Modern C++ Design} ch.~4 \emph{Small-Object Allocation}}{pools}
+    \reading{Meyers, \emph{Effective C++} 3e items 49--52 (customizing \texttt{new} and \texttt{delete})}{C++ hooks}
+    \reading{Guntheroth, \emph{Optimized C++} ch.~6 \emph{Optimize Dynamically Allocated Variables}, ch.~13 \emph{Optimize Memory Management}}{cost}
+    \reading{Andrist \& Sehr, \emph{C++ High Performance} 2e ch.~7 \emph{Memory Management}}{arenas, \texttt{pmr}}
+    \reading{Meyers, \emph{More Effective C++} item 8; Seacord, \emph{Secure Coding in C and C++} 2e ch.~4 \emph{Dynamic Memory Management}}{\texttt{new} forms; heap bugs}
+    \reading{MIT 6.172 L11 \emph{Storage Allocation}, L12 \emph{Parallel Storage Allocation}}{lectures}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item Why can \texttt{free} take only a pointer, while the allocator still knows the block size?
+    \item With 8-byte headers and footers and 16-byte alignment, what block does \texttt{malloc(40)} get, and how much is internal fragmentation?
+    \item Which coalescing case needs the footer, and what would it cost without one?
+    \item Why does an explicit free list raise the minimum block size?
+    \item Give a request sequence where first fit leaves more external fragmentation than best fit.
+    \item Why must a debugging allocator check that a pointer is a live block \emph{before} reading its metadata?
+    \item What does a per-class \texttt{operator new} save, and what does it give up?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item The allocator is a data structure living in the memory it manages; headers give \texttt{free} the size.
+    \item Implicit list: simple, $O(\text{all blocks})$ search. Boundary tags make coalescing $O(1)$.
+    \item Explicit lists cut search to free blocks; segregated fits approximate best fit at near-constant cost.
+    \item Throughput vs.\ peak utilization is the core trade-off; measure both, and count cache misses, not just steps.
+    \item Debugging allocators trade speed for metadata and canaries to catch double, wild and out-of-bounds frees.
+    \item In C++, \texttt{operator new} and placement \texttt{new} split allocation from construction, which is where pools plug in.
+  \end{itemize}
+\end{frame}
+
+\end{document}

@@ -1,0 +1,409 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 10 --- Exceptions, the Kernel and Virtual Memory}
+\subtitle{C and C++ through Computer Systems}
+\author{Self-study course}
+\date{}
+
+\tikzset{
+  box/.style={draw, rounded corners=2pt, minimum height=7mm, inner sep=3pt, font=\scriptsize, align=center},
+  cell/.style={draw, minimum height=5mm, minimum width=14mm, font=\scriptsize, inner sep=1pt},
+  arr/.style={->, thick, >=Stealth},
+}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Where this sits}
+  \begin{itemize}
+    \item \textbf{Previous (Class 09):} the allocator asked for memory with \texttt{sbrk}/\texttt{mmap}. Who answers?
+    \item \textbf{This class:} the kernel --- exceptions, system calls, and the page tables that give each process its own address space.
+    \item \textbf{Next (Class 11):} processes, signals and the shell, built on \texttt{fork}, \texttt{exec} and \texttt{wait}.
+  \end{itemize}
+  \vspace{2mm}
+  \begin{block}{Model courses}
+    \footnotesize
+    \begin{itemize}
+      \item Harvard CS 61, Unit 3 (Kernel): CS:APP \S1.7, \S8.1--8.3, \S9--9.3, \S9.5--9.8; Pset 3a \emph{WeensyOS}, Pset 3b \emph{Fork}.
+      \item CMU 15-213: \emph{Exceptional Control Flow} and \emph{Virtual Memory} lectures (CS:APP \S8.1, \S9.1--9.8).
+      \item Brown CSCI 0300: Lab 4 and Project 4 (WeensyOS, same codebase, public schedule).
+    \end{itemize}
+  \end{block}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  \begin{enumerate}
+    \item Classify exceptions (interrupt, trap, fault, abort) and say where control returns.
+    \item Trace a system call on x86-64 Linux from the \texttt{syscall} instruction to the return value and \texttt{errno}.
+    \item Explain virtual addressing: pages, page tables, PTEs, page hits and page faults.
+    \item Translate a 48-bit virtual address through x86-64's 4-level page table by hand.
+    \item Reason about the TLB: what it caches, its reach, and what a miss costs.
+    \item Explain how copy-on-write makes \texttt{fork} cheap, and use \texttt{mmap}.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Why a kernel? Protection needs hardware help}
+  \begin{itemize}
+    \item Processes must not read each other's memory, touch devices directly, or stop the scheduler. Software alone cannot enforce this: the CPU has to.
+    \item The CPU runs in \textbf{user mode} or \textbf{kernel mode}. Privileged instructions (load the page-table base \texttt{CR3}, disable interrupts, talk to devices) fault in user mode.
+    \item The only ways into kernel mode are \emph{exceptions}: the hardware jumps to a handler the kernel registered at boot.
+    \item The kernel is not a process. It is code that runs on behalf of processes, entered through those gates.
+  \end{itemize}
+  \keyidea{Isolation is built from two hardware pieces: a mode bit that guards privileged instructions, and an MMU that checks every memory access against page tables only the kernel can change.}
+\end{frame}
+
+\begin{frame}{Four classes of exceptions (CS:APP \S8.1.2)}
+  \centering
+  \footnotesize
+  \begin{tabular}{@{}lllll@{}}
+    \toprule
+    Class & Cause & Sync? & Returns to & Example \\
+    \midrule
+    Interrupt & I/O device or timer & async & next instruction & timer tick, NIC packet \\
+    Trap & intentional, by the program & sync & next instruction & \texttt{syscall} \\
+    Fault & maybe-recoverable error & sync & same instr.\ or abort & page fault, protection fault \\
+    Abort & fatal hardware error & sync & never & machine check \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+  \begin{itemize}
+    \item A page fault that the kernel fixes (loads the page) \emph{re-executes} the faulting instruction: the program never notices.
+    \item A fault the kernel cannot fix becomes a signal to the process (\texttt{SIGSEGV}, \texttt{SIGFPE}; Class 11).
+    \item The timer interrupt is what lets the kernel take the CPU back and switch processes.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Exceptional control flow}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[box, fill=ok!15, minimum width=30mm] (u) at (0,0) {user code\\ $I_{\text{curr}}$, $I_{\text{next}}$};
+    \node[box, fill=gray!10, minimum width=30mm] (t) at (6,0) {exception table\\ (vector $k$ $\to$ handler)};
+    \node[box, fill=accent!20, minimum width=26mm] (h) at (11,0) {kernel handler $k$};
+    \draw[arr] (u) -- node[above, align=center]{event $k$: save state,\\ mode $\to$ kernel} (t);
+    \draw[arr] (t) -- (h);
+    \draw[arr] (h.south) to[bend left=25] node[below]{\texttt{iret}/\texttt{sysret}: restore state, mode $\to$ user} (u.south);
+  \end{tikzpicture}
+  \vspace{3mm}
+  \begin{itemize}
+    \item The table's base address lives in a register the kernel sets at boot (on x86-64, the IDT; \texttt{syscall} uses a separate model-specific register).
+    \item The hardware pushes enough state (instruction pointer, flags, stack pointer) to resume, and switches to the kernel stack.
+    \item Cost: mode switch, register save and restore, and the cache and TLB pollution the handler causes. Measure it in the lab; do not guess it.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{The system call path on x86-64 Linux}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language={[x86masm]Assembler}]
+# write(1, msg, len) without libc
+    movq  $1, %rax        # syscall number: write
+    movq  $1, %rdi        # arg1: fd
+    leaq  msg(%rip), %rsi # arg2: buffer
+    movq  $len, %rdx      # arg3: count
+    syscall               # trap into the kernel
+    # %rax = bytes written, or -errno
+\end{lstlisting}
+\begin{lstlisting}[language=C]
+#include <unistd.h>
+#include <sys/syscall.h>
+long n = syscall(SYS_write, 1, "hi\n", 3);
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item Number in \texttt{\%rax}; arguments in \texttt{\%rdi}, \texttt{\%rsi}, \texttt{\%rdx}, \texttt{\%r10}, \texttt{\%r8}, \texttt{\%r9} (\texttt{\%r10} replaces \texttt{\%rcx}, which \texttt{syscall} overwrites).
+        \item The kernel returns $-\text{errno}$ in \texttt{\%rax} on failure. The libc wrapper stores it in \texttt{errno} and returns $-1$.
+        \item Always check: \texttt{if (n < 0) perror("write");} --- CS:APP \S8.3 wraps this in \texttt{Write}, \texttt{Fork}, \ldots
+        \item \texttt{strace ./prog} shows every system call a program makes.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Virtual addressing}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[box, fill=ok!15, minimum width=18mm] (cpu) at (0,0) {CPU core};
+    \node[box, fill=accent!20, minimum width=18mm] (mmu) at (4,0) {MMU\\(+ TLB)};
+    \node[box, fill=gray!10, minimum width=22mm, minimum height=24mm] (mem) at (8.5,0) {physical\\ memory\\ (DRAM)};
+    \node[box, fill=warn!10, minimum width=22mm] (pt) at (4,-1.8) {page table\\(in memory, per process)};
+    \draw[arr] (cpu) -- node[above]{VA} (mmu);
+    \draw[arr] (mmu) -- node[above]{PA} (mem);
+    \draw[arr, dashed] (mmu) -- node[right]{walk on TLB miss} (pt);
+    \draw[arr, dashed] (pt.east) -- (mem.south west);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item Every load, store and instruction fetch uses a \textbf{virtual address} (VA). The MMU turns it into a \textbf{physical address} (PA).
+    \item Memory is split into \textbf{pages} (4\,KiB on x86-64; 2\,MiB and 1\,GiB huge pages exist). A VA is (virtual page number, offset); only the page number is translated.
+    \item Each process has its own page table, so the same VA in two processes can map to different frames --- or to the same one, when sharing is wanted.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Page tables, PTEs, hits and faults}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, y=0.55cm]
+        \foreach \i/\v/\t in {0/1/{PP 3},1/0/{null},2/1/{PP 0},3/0/{on disk},4/1/{PP 5},5/0/{on disk}} {
+          \node[cell, minimum width=6mm] (v\i) at (0,-\i) {\v};
+          \node[cell, minimum width=16mm, right=0pt of v\i] (p\i) {\t};
+          \node[left=1pt of v\i] {VP \i};
+        }
+        \node[above=0pt of v0] {valid};
+        \node[draw, fill=gray!10, minimum width=12mm, minimum height=5mm] (f0) at (3.6,0) {PP 0};
+        \node[draw, fill=gray!10, minimum width=12mm, minimum height=5mm] (f3) at (3.6,-1.5) {PP 3};
+        \node[draw, fill=gray!10, minimum width=12mm, minimum height=5mm] (f5) at (3.6,-3) {PP 5};
+        \draw[->] (p0.east) -- (f3.west);
+        \draw[->] (p2.east) -- (f0.west);
+        \draw[->] (p4.east) -- (f5.west);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.53\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item A \textbf{page table entry} (PTE) holds a valid bit, a physical page number, and permission bits.
+        \item \textbf{Page hit:} valid PTE; the MMU forms PA = (PPN, offset).
+        \item \textbf{Page fault:} invalid PTE. The kernel's handler checks the address is legal, finds or frees a frame (evicting a victim if needed), loads the page, fixes the PTE, and restarts the instruction.
+        \item An illegal address or a permission violation ends in \texttt{SIGSEGV} instead.
+        \item Demand paging: nothing is loaded until it is touched. That is why a fresh \texttt{malloc} of a large buffer is cheap and the first touch of each page is not.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{x86-64: a four-level page table}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \foreach \x/\l/\w in {0/{L4 index}/16, 1.6/{L3 index}/16, 3.2/{L2 index}/16, 4.8/{L1 index}/16, 6.4/{offset}/20} {
+      \node[cell, minimum width=\w mm, fill=accent!15] at (\x+0.8,0) {\l};
+    }
+    \foreach \x/\b in {0.8/{9 bits},2.4/{9 bits},4.0/{9 bits},5.6/{9 bits},7.4/{12 bits}} { \node at (\x,0.45) {\b}; }
+    \node at (3.6,0.95) {48-bit virtual address (bits 63--48 copy bit 47)};
+    \node[box, fill=warn!10] (cr3) at (-1.2,-1.6) {\texttt{CR3}};
+    \foreach \i/\x in {1/0.8,2/2.4,3/4.0,4/5.6} {
+      \node[draw, fill=gray!10, minimum width=11mm, minimum height=12mm] (t\i) at (\x+0.4,-1.9) {};
+      \node[font=\tiny] at (\x+0.4,-2.75) {512 PTEs};
+    }
+    \node[draw, fill=ok!15, minimum width=12mm, minimum height=12mm] (pg) at (7.6,-1.9) {4\,KiB page};
+    \draw[arr] (cr3) -- (t1.west);
+    \draw[arr] (t1.east) -- (t2.west);
+    \draw[arr] (t2.east) -- (t3.west);
+    \draw[arr] (t3.east) -- (t4.west);
+    \draw[arr] (t4.east) -- (pg.west);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item Each table is one 4\,KiB page holding 512 eight-byte entries: $9$ index bits per level, $4 \times 9 + 12 = 48$.
+    \item Unused regions cost nothing below the first level: a null L4 entry covers 512\,GiB of address space.
+    \item A full walk is four dependent memory loads before the data load itself (CS:APP \S9.7.1 covers the Core i7 case).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{PTE bits that matter}
+  \centering
+  \footnotesize
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Bit & Meaning & Who uses it \\
+    \midrule
+    P (present) & entry is valid; otherwise any access faults & kernel: demand paging, swap \\
+    R/W & 0 = read-only & copy-on-write, \texttt{const} sections \\
+    U/S & 0 = kernel only & isolating the kernel's own mappings \\
+    A (accessed) & set by hardware on any access & page replacement (``clock'') \\
+    D (dirty) & set by hardware on a write & write back only dirty pages \\
+    XD / NX & no instruction fetch & stack and heap are not executable \\
+    PS (page size) & entry maps a huge page directly & 2\,MiB / 1\,GiB pages \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+  \begin{itemize}
+    \item The PPN field plus these bits fit in one 64-bit word; the low 12 bits of a page address are always zero, so flags live there.
+    \item WeensyOS names these \texttt{PTE\_P}, \texttt{PTE\_W}, \texttt{PTE\_U}: you set exactly these three for user pages.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Worked example: translate \texttt{0x7f1234567abc}}
+  \footnotesize
+  Write the 48 bits in groups of 9, 9, 9, 9, 12:
+  \[
+  \underbrace{011111110}_{254}\;\underbrace{001001000}_{72}\;\underbrace{110100010}_{418}\;\underbrace{101100111}_{359}\;\underbrace{101010111100}_{\texttt{0xabc}}
+  \]
+  \begin{enumerate}
+    \item Read L4 entry 254 of the table at \texttt{CR3}: gives the L3 table's frame.
+    \item Read L3 entry 72, then L2 entry 418, then L1 entry 359: gives the data page's PPN.
+    \item PA $= \text{PPN} \times 4096 + \texttt{0xabc}$. The offset never changes.
+  \end{enumerate}
+  In C, with \texttt{va} as \texttt{uint64\_t}:
+  \[
+  \text{idx}_{\ell} = (\texttt{va} \gg (12 + 9(\ell-1)))\ \&\ \texttt{0x1ff},\quad \ell = 1,\dots,4; \qquad \text{off} = \texttt{va}\ \&\ \texttt{0xfff}.
+  \]
+  \pitfall{Index bits come from the \emph{virtual} address; the frame numbers you follow are \emph{physical}. The kernel must keep a way to reach page-table pages by a virtual address of its own (Linux maps all of physical memory; WeensyOS uses an identity map).}
+\end{frame}
+
+\begin{frame}{The TLB: caching translations}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[box, fill=ok!15] (cpu) at (0,0) {CPU};
+    \node[box, fill=accent!20, minimum width=20mm] (tlb) at (3.2,0) {TLB\\ VPN $\to$ PTE};
+    \node[box, fill=gray!10] (c) at (7,0) {L1 cache\\(physically tagged)};
+    \node[box, fill=warn!10] (w) at (3.2,-1.6) {page walk\\4 loads (may hit in cache)};
+    \draw[arr] (cpu) -- node[above]{VA} (tlb);
+    \draw[arr] (tlb) -- node[above]{hit: PA} (c);
+    \draw[arr, dashed] (tlb) -- node[right]{miss} (w);
+    \draw[arr, dashed] (w.east) -| (c.south);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item The TLB is a small set-associative cache of PTEs, indexed by virtual page number. A hit adds almost nothing to a load; a miss adds a page walk.
+    \item \textbf{TLB reach} = entries $\times$ page size. Example arithmetic: 64 entries $\times$ 4\,KiB $=$ 256\,KiB; the same 64 entries with 2\,MiB pages cover 128\,MiB.
+    \item A random access pattern over a working set much larger than the reach misses in the TLB on most accesses, even if the data hits in L2/L3.
+    \item Switching \texttt{CR3} (process switch) invalidates non-global entries unless the CPU tags entries with an address-space ID (PCID on x86-64).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Virtual memory as a tool}
+  \begin{itemize}
+    \item \textbf{Caching} (CS:APP \S9.3): DRAM caches pages from disk; misses are page faults; pages are large because a disk miss is very expensive.
+    \item \textbf{Memory management} (\S9.4): every process sees the same layout (text at a fixed place, stack at the top), so linking and loading are simple; shared libraries map the same frames into many processes.
+    \item \textbf{Protection} (\S9.5): permission bits per page; the U/S bit hides the kernel; NX stops code injection (Class 06).
+    \item \textbf{Linux view} (\S9.7.2): an address space is a list of \emph{areas} (\texttt{vm\_area\_struct}: text, data, heap, mmap regions, stack). A fault outside every area is a segmentation fault; inside an area but violating its permissions is a protection fault.
+  \end{itemize}
+  \keyidea{One mechanism --- a per-process map from virtual pages to physical frames, with permission bits --- gives caching, sharing, isolation and lazy allocation.}
+\end{frame}
+
+\begin{frame}{Copy-on-write \texttt{fork}}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[box, fill=ok!15, minimum width=22mm] (pa) at (0,0.6) {parent PT\\ VP 7: R/O};
+    \node[box, fill=ok!15, minimum width=22mm] (ch) at (0,-0.9) {child PT\\ VP 7: R/O};
+    \node[box, fill=gray!10, minimum width=16mm] (f) at (4,-0.15) {frame A};
+    \draw[arr] (pa.east) -- (f.west);
+    \draw[arr] (ch.east) -- (f.west);
+    \node at (6.2,-0.15) {\Large $\Rightarrow$};
+    \node[font=\scriptsize] at (6.2,-0.75) {child writes};
+    \node[box, fill=ok!15, minimum width=22mm] (pa2) at (8.6,0.6) {parent PT\\ VP 7: R/W};
+    \node[box, fill=ok!15, minimum width=22mm] (ch2) at (8.6,-0.9) {child PT\\ VP 7: R/W};
+    \node[box, fill=gray!10, minimum width=16mm] (f2) at (12,0.6) {frame A};
+    \node[box, fill=warn!15, minimum width=16mm] (f3) at (12,-0.9) {frame B (copy)};
+    \draw[arr] (pa2.east) -- (f2.west);
+    \draw[arr] (ch2.east) -- (f3.west);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item \texttt{fork} copies the page tables, not the pages, and marks private writable pages read-only in \emph{both} processes (CS:APP \S9.8.2).
+    \item The first write by either side is a protection fault; the kernel sees a copy-on-write area, copies the frame, and makes the writer's PTE writable again.
+    \item So \texttt{fork} + immediate \texttt{exec} copies almost nothing (Class 11). WeensyOS Pset 3b makes you write the eager version first: copy every user page.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{mmap}: mapping a file into the address space}
+\begin{lstlisting}[language=C]
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+size_t count_newlines(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) { perror("open"); exit(1); }
+    struct stat st;
+    if (fstat(fd, &st) < 0) { perror("fstat"); exit(1); }
+    if (st.st_size == 0) { close(fd); return 0; }     /* mmap of length 0 fails */
+    const char *p = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (p == MAP_FAILED) { perror("mmap"); exit(1); }
+    close(fd);                                        /* mapping stays valid */
+    size_t n = 0;
+    for (off_t i = 0; i < st.st_size; i++) n += (p[i] == '\n');
+    munmap((void *)p, st.st_size);
+    return n;
+}
+\end{lstlisting}
+  \footnotesize No \texttt{read} calls and no copy into a user buffer: each first touch of a page faults it in from the page cache (Class 12 compares this with \texttt{read}). \texttt{MAP\_SHARED} writes go back to the file; \texttt{MAP\_ANONYMOUS} gives zeroed memory (what \texttt{malloc} uses for big blocks).
+\end{frame}
+
+\begin{frame}{WeensyOS: what you will build (CS 61 Pset 3)}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{Kernel isolation:} kernel memory mapped without \texttt{PTE\_U}, so user processes fault on it.
+    \item \textbf{Isolated address spaces:} each process gets its own page table (allocate L4--L1 pages, copy the kernel mappings).
+    \item \textbf{Virtual page allocation:} \texttt{sys\_page\_alloc} picks \emph{any} free physical page and maps it at the requested VA.
+    \item \textbf{Overlapping address spaces:} every process uses the same virtual layout; only the page tables differ.
+    \item \textbf{Fork} (Pset 3b): copy the parent's page table, allocating and copying each writable user page.
+  \end{itemize}
+  \vspace{1mm}
+  Fork in pseudocode (not the WeensyOS API):
+  \begin{block}{}
+    \scriptsize\ttfamily
+    for each user VA page v in parent:\\
+    \quad if v not present: continue\\
+    \quad if writable: pa $\leftarrow$ alloc\_page(); copy 4096 bytes; map(child, v, pa, P|W|U)\\
+    \quad else: map(child, v, same pa, P|U); refcount[pa]++\quad // read-only pages may be shared\\
+    on any allocation failure: free everything the child got, return -1
+  \end{block}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{Mixing VA and PA:} page-table entries hold physical addresses; the kernel needs a virtual alias to read them.
+    \item \textbf{Forgetting permission bits:} a page mapped without \texttt{PTE\_U} faults in user mode; one mapped with \texttt{PTE\_W} where it should not be breaks isolation silently.
+    \item \textbf{Leaking on failure:} a half-built child (\texttt{fork} out of memory) must give back every page and page-table page.
+    \item \textbf{Assuming \texttt{malloc} memory is resident:} pages appear on first touch; timing the first pass of a loop measures page faults.
+    \item \textbf{Ignoring \texttt{errno}:} the raw syscall returns $-\text{errno}$; the libc wrapper returns $-1$. Check both forms correctly.
+    \item \textbf{Mapping length 0 or past EOF:} \texttt{mmap} of 0 bytes fails; touching a mapped page wholly past end-of-file raises \texttt{SIGBUS}.
+  \end{itemize}
+  \pitfall{The TLB is not coherent with your page-table writes by magic: after changing a PTE, the kernel must invalidate the stale entry (\texttt{invlpg}, or reload \texttt{CR3}).}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{
+    \textbf{Lab 10 --- \texttt{Labs/lab-10-kernel-virtual-memory/}}
+    \begin{itemize}
+      \item CS 61 \textbf{Pset 3a WeensyOS} (kernel isolation, isolated address spaces, virtual page allocation, overlapping address spaces) and \textbf{Pset 3b Fork}. \url{https://cs61.seas.harvard.edu/site/2026/WeensyOS/}
+      \item Alternative with a public schedule: Brown CSCI 0300 Lab 4 and Project 4 (same WeensyOS codebase).
+      \item Runs in QEMU inside the course Docker image (x86-64).
+    \end{itemize}
+    Measurable output: each phase's memory-viewer display matching the handout's expected picture, and the pset's checks passing; no process can read another's memory.
+  }
+\end{frame}
+
+\begin{frame}{Readings}
+  \footnotesize
+  \begin{itemize}
+    \reading{CS:APP 3e \S8.1 \emph{Exceptions}, \S8.2 \emph{Processes}, \S8.3 \emph{System Call Error Handling}}{main}
+    \reading{CS:APP 3e \S9.1--9.8 (addressing, VM as cache/management/protection, translation, Core i7/Linux, memory mapping)}{main}
+    \reading{Zhirkov, \emph{Low-Level Programming} ch.~4 \emph{Virtual Memory}, ch.~6 \emph{Interrupts and System Calls}}{x86-64 detail}
+    \reading{Tanenbaum \& Bos, \emph{Modern Operating Systems} 4e ch.~3 \emph{Memory Management}}{OS view}
+    \reading{Kerrisk, TLPI ch.~49 \emph{Memory Mappings}, ch.~50 \emph{Virtual Memory Operations}}{\texttt{mmap}, \texttt{mprotect}}
+    \reading{Love, \emph{Linux Kernel Development} 3e ch.~5 \emph{System Calls}, ch.~12 \emph{Memory Management}, ch.~15 \emph{The Process Address Space}}{Linux view}
+    \reading{Stallings, \emph{Computer Organization and Architecture} 8e ch.~8 \emph{Operating System Support}}{hardware view}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item Why does a page fault return to the \emph{same} instruction while a \texttt{syscall} returns to the next one?
+    \item Which register carries the fourth system-call argument on x86-64 Linux, and why not \texttt{\%rcx}?
+    \item Split \texttt{0x00007ffd00001008} into its four page-table indices and offset.
+    \item How much memory does a 4-level page table need to map a single 4\,KiB page? A contiguous 1\,GiB?
+    \item What is the TLB reach of 1536 entries with 4\,KiB pages? With 2\,MiB pages?
+    \item After \texttt{fork}, which PTEs change in the parent, and why?
+    \item Why can \texttt{close(fd)} follow \texttt{mmap} without breaking the mapping?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item Exceptions (interrupts, traps, faults, aborts) are the only doors into kernel mode.
+    \item A system call is a trap: number and arguments in registers, $-\text{errno}$ back in \texttt{\%rax}.
+    \item The MMU translates every address through a per-process page table; x86-64 uses four 9-bit levels and a 12-bit offset.
+    \item The TLB caches translations; its reach, not just cache size, bounds random-access performance.
+    \item Page faults implement demand paging, copy-on-write \texttt{fork} and \texttt{mmap}ed files.
+    \item WeensyOS makes you build all of this in a few hundred lines of kernel code.
+  \end{itemize}
+\end{frame}
+
+\end{document}

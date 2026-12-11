@@ -1,0 +1,547 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 01 --- The C Toolchain and the C Abstract Machine}
+\subtitle{C and C++ through Computer Systems}
+\author{Self-study course}
+\date{}
+
+\begin{document}
+
+\frame{\titlepage}
+
+% ------------------------------------------------------------------
+\begin{frame}{Where this sits}
+\begin{itemize}
+  \item \textbf{Previous class:} none --- this is the entry point of the course.
+  \item \textbf{This class:} what happens between \texttt{hello.c} and a running process, and
+        what the C standard actually promises about your program.
+  \item \textbf{Next class (02):} bits, integers and floating point --- what the bytes mean.
+  \item \textbf{Model course:} Harvard CS 61 (Fall 2026), Unit 1 \emph{Data representation};
+        textbook map CS:APP3e \S1.1--1.4. Pset 0 (C++ warm-up).
+  \item \textbf{Also mirrors:} CMU 15-213 (Spring 2026) ``Overview'' lecture and
+        L0 C Programming Lab.
+  \item \textbf{Environment:} Linux x86-64 (container or VM), gcc and clang, gdb, make.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Learning goals}
+By the end of this class you can:
+\begin{enumerate}
+  \item Run each stage of the toolchain by hand (\texttt{-E}, \texttt{-S}, \texttt{-c}, link)
+        and say what each output file contains.
+  \item Tell which stage produced a given error message.
+  \item Sketch the hardware a program runs on (CPU, buses, memory, disk) and trace
+        \texttt{hello} through it.
+  \item State what the \emph{C abstract machine} is and why the compiler may delete,
+        reorder or fold your code under the \emph{as-if} rule.
+  \item Distinguish implementation-defined, unspecified and undefined behaviour.
+  \item Build with sensible warnings and sanitizers; drive \texttt{make} and \texttt{gdb}.
+\end{enumerate}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}[fragile]{Motivation: a program is bits plus context}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C]
+#include <stdio.h>
+
+int main(void)
+{
+    printf("hello, world\n");
+    return 0;
+}
+\end{lstlisting}
+\small
+On disk this file is just a sequence of bytes. The first bytes are the ASCII codes of
+\texttt{\#include}:
+\end{column}
+\begin{column}{0.48\textwidth}
+\scriptsize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+char & \texttt{\#} & \texttt{i} & \texttt{n} & \texttt{c} & \texttt{l} & \texttt{u} & \texttt{d} & \texttt{e}\\
+dec & 35 & 105 & 110 & 99 & 108 & 117 & 100 & 101\\
+hex & \texttt{23} & \texttt{69} & \texttt{6e} & \texttt{63} & \texttt{6c} & \texttt{75} & \texttt{64} & \texttt{65}\\
+\bottomrule
+\end{tabular}
+
+\vspace{1em}
+\keyidea{The same bytes can be text, an integer, a float, or an instruction.
+Only the \emph{context} --- the program that reads them --- decides
+(CS:APP \S1.1).}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{The compilation system}
+\begin{center}
+\begin{tikzpicture}[
+  font=\footnotesize,
+  file/.style={draw=gray, rounded corners=1pt, fill=gray!8, minimum height=6mm, align=center},
+  tool/.style={draw=accent, thick, fill=accent!10, minimum height=9mm, minimum width=17mm, align=center},
+  >=Stealth, node distance=4mm]
+  \node[file] (c) {\texttt{hello.c}\\source};
+  \node[tool, right=of c] (cpp) {Preprocessor\\\texttt{cpp}};
+  \node[file, right=of cpp] (i) {\texttt{hello.i}\\text};
+  \node[tool, right=of i] (cc1) {Compiler\\\texttt{cc1}};
+  \node[file, right=of cc1] (s) {\texttt{hello.s}\\asm text};
+  \node[tool, right=of s] (as) {Assembler\\\texttt{as}};
+  \node[file, below=12mm of as] (o) {\texttt{hello.o}\\relocatable\\object};
+  \node[tool, left=10mm of o] (ld) {Linker\\\texttt{ld}};
+  \node[file, left=10mm of ld] (exe) {\texttt{hello}\\executable\\object};
+  \node[file, below=5mm of ld] (lib) {\texttt{libc} (\texttt{puts}, startup code)};
+  \draw[->] (c) -- (cpp); \draw[->] (cpp) -- (i); \draw[->] (i) -- (cc1);
+  \draw[->] (cc1) -- (s); \draw[->] (s) -- (as); \draw[->] (as) -- (o);
+  \draw[->] (o) -- (ld); \draw[->] (ld) -- (exe); \draw[->] (lib) -- (ld);
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item \texttt{gcc} is a \emph{driver}: it runs these programs in order (see them with \texttt{gcc -v}).
+  \item Text until \texttt{hello.s}; binary from \texttt{hello.o} on.
+  \item Each arrow is a place where a different kind of error can appear.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Running each stage by hand}
+\begin{lstlisting}[language=bash]
+gcc -E hello.c -o hello.i      # preprocess only: headers pasted, macros expanded
+gcc -S -O2 hello.i -o hello.s  # compile to assembly text
+gcc -c hello.s -o hello.o      # assemble to a relocatable object
+gcc hello.o -o hello           # link with libc and the startup files
+./hello
+\end{lstlisting}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+File & Inspect with & What you see\\
+\midrule
+\texttt{hello.i} & \texttt{wc -l}, an editor & hundreds of lines from \texttt{stdio.h}, then your 4 lines\\
+\texttt{hello.s} & an editor & instructions plus assembler directives (\texttt{.text}, \texttt{.globl})\\
+\texttt{hello.o} & \texttt{nm}, \texttt{objdump -dr} & machine code; \texttt{puts} still \emph{undefined} (\texttt{U})\\
+\texttt{hello} & \texttt{objdump -d}, \texttt{ldd} & addresses filled in; dynamic link to \texttt{libc.so}\\
+\bottomrule
+\end{tabular}
+\end{frame}
+
+\begin{frame}[fragile]{The compiler stage: what \texttt{hello.s} looks like}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+main:                      # AT&T syntax
+    subq  $8, %rsp         # align stack
+    leaq  .LC0(%rip), %rdi # arg 1: string
+    call  puts@PLT         # printf -> puts
+    xorl  %eax, %eax       # return 0
+    addq  $8, %rsp
+    ret
+.LC0:
+    .string "hello, world"
+\end{lstlisting}
+{\footnotesize Typical Linux gcc \texttt{-O2} output, directives trimmed.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item gcc replaced \texttt{printf("...\textbackslash n")} with \texttt{puts("...")}: same
+        observable output, cheaper call. That is the \emph{as-if} rule at work.
+  \item The newline vanished from the string because \texttt{puts} adds it.
+  \item \texttt{\%rdi} carries the first argument (System V ABI, Class 06).
+  \item \texttt{@PLT}: the call goes through a stub that the dynamic linker
+        patches (Class 07).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{The preprocessor is textual}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+#define SQUARE(x) x * x
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+
+int a = SQUARE(1 + 2);   // 1 + 2 * 1 + 2  == 5
+int i = 3;
+int m = MAX(i++, 0);     // i++ evaluated twice
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{cpp} knows tokens, not types or values.
+  \item Parenthesise every parameter and the whole body:
+        \texttt{((x) * (x))}.
+  \item Side effects in arguments run once per use --- prefer
+        \texttt{static inline} functions (C) or \texttt{constexpr} functions (C++).
+  \item \texttt{gcc -E} shows exactly what the compiler will see.
+\end{itemize}
+\end{column}
+\end{columns}
+\pitfall{A missing header is a \emph{preprocessor} error (\texttt{fatal error: foo.h: No such
+file or directory}); it stops the build before any C is parsed.}
+\end{frame}
+
+\begin{frame}[fragile]{Assembler and linker: symbols left open, then resolved}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=bash]
+$ nm hello.o
+0000000000000000 T main
+                 U puts
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \texttt{T}: defined in this object's text section.
+  \item \texttt{U}: referenced but undefined --- the assembler left a
+        \emph{relocation entry} saying ``patch this call once you know where
+        \texttt{puts} lives''.
+\end{itemize}
+\end{column}
+\begin{column}{0.52\textwidth}
+\small
+\begin{itemize}
+  \item The \textbf{linker} merges sections from all objects and libraries, picks one
+        definition per symbol, assigns run-time addresses and patches every
+        relocation.
+  \item It also adds the startup code (\texttt{\_start}) that sets up the stack and calls
+        \texttt{main}.
+  \item \texttt{undefined reference to `foo'} and
+        \texttt{multiple definition of `foo'} are \emph{linker} errors: every file compiled
+        fine on its own.
+  \item The \textbf{loader} (\texttt{execve} + \texttt{ld-linux.so}) maps the executable
+        into memory and resolves shared-library calls. Full story: Class 07.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{The machine under the program}
+\begin{center}
+\begin{tikzpicture}[font=\footnotesize, >=Stealth,
+  box/.style={draw, thick, minimum height=7mm, align=center, fill=white}]
+  \node[draw=accent, thick, rounded corners, minimum width=40mm, minimum height=26mm] (cpu) at (0,0) {};
+  \node[anchor=north west, accent] at (cpu.north west) {\textbf{CPU}};
+  \node[box, minimum width=12mm] (pc) at (-1.2,0.35) {PC};
+  \node[box, minimum width=16mm] (rf) at (0.8,0.35) {Register\\file};
+  \node[box, minimum width=12mm] (alu) at (-1.2,-0.75) {ALU};
+  \node[box, minimum width=14mm] (bi) at (0.9,-0.75) {Bus\\interface};
+  \node[box, minimum width=16mm] (iob) at (4.2,-0.75) {I/O\\bridge};
+  \node[box, minimum width=20mm] (mem) at (8.0,-0.75) {Main\\memory (DRAM)};
+  \draw[<->, thick] (bi.east) -- node[above, font=\scriptsize]{system bus} (iob.west);
+  \draw[<->, thick] (iob.east) -- node[above, font=\scriptsize]{memory bus} (mem.west);
+  \draw[<->, thick] (iob.south) -- ++(0,-0.8) coordinate (b) ;
+  \draw[thick] ($(b)+(-4.5,0)$) -- node[above, pos=0.05, font=\scriptsize]{I/O bus} ($(b)+(4.8,0)$);
+  \node[box] (kbd) at ($(b)+(-3.6,-0.9)$) {USB: mouse,\\keyboard};
+  \node[box] (gpu) at ($(b)+(-0.3,-0.9)$) {Graphics\\adapter};
+  \node[box] (disk) at ($(b)+(3.4,-0.9)$) {Disk / SSD\\\texttt{hello} lives here};
+  \draw[<->] (kbd.north) -- (kbd.north |- b);
+  \draw[<->] (gpu.north) -- (gpu.north |- b);
+  \draw[<->] (disk.north) -- (disk.north |- b);
+\end{tikzpicture}
+\end{center}
+\small After CS:APP \S1.4.1. Running \texttt{./hello}: the shell reads the command from the
+keyboard, the OS copies code and data from disk to DRAM (DMA, bypassing the CPU), the CPU
+fetches instructions at the PC, and the string bytes travel from memory to the display.
+\end{frame}
+
+\begin{frame}{Fetch--decode--execute and why caches matter}
+\begin{itemize}
+  \item The \textbf{program counter} (PC, \texttt{\%rip} on x86-64) holds the address of the
+        next instruction. The CPU repeats: fetch at PC, decode, execute, update PC.
+  \item An instruction only does a few simple things: load from memory to a register, store
+        a register to memory, operate on registers, or jump.
+  \item \textbf{Most of the time is spent moving bytes}, not computing: disk $\to$ DRAM
+        $\to$ cache $\to$ registers.
+  \item Larger storage is slower per byte accessed; so machines keep small, fast copies
+        (caches) of the data in use (CS:APP \S1.5--1.6, and Class 08).
+  \item The operating system sits between the program and this hardware: processes,
+        virtual memory and files are its abstractions (CS:APP \S1.7, Classes 10--12).
+\end{itemize}
+\keyidea{Two models of the same program: the \emph{hardware} model (bytes, registers,
+instructions) and the \emph{language} model (objects, values, the abstract machine). This
+course keeps both in view.}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{The C abstract machine}
+\begin{itemize}
+  \item The C standard does \textbf{not} describe x86-64. It describes an
+        \emph{abstract machine}: objects with types and lifetimes, values, and evaluation
+        rules (C17 \S5.1.2.3 ``Program execution'').
+  \item \textbf{Observable behaviour} is all a conforming implementation must reproduce:
+        accesses to \texttt{volatile} objects, data written to files at program end, and the
+        input/output dynamics of interactive devices.
+  \item \textbf{As-if rule:} the compiler may emit \emph{any} code whose observable behaviour
+        matches some allowed execution of the abstract machine.
+  \item So variables may live only in registers, loops may be folded, calls inlined or
+        replaced (\texttt{printf} $\to$ \texttt{puts}), stores reordered or removed.
+  \item The same idea runs C++ (``[intro.abstract]'').
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{The as-if rule in action}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+int sum45(void) {
+    int x = 0;
+    for (int i = 0; i < 10; i++)
+        x += i;
+    return x;
+}
+
+int gt(int x) {          // x + 1 > x ?
+    return x + 1 > x;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+sum45:                  # gcc 15.2 -O2, AT&T
+    movl  $45, %eax     # loop folded away
+    ret
+gt:
+    movl  $1, %eax      # always true!
+    ret
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item The loop has no observable effect except its result: computed at compile time.
+  \item \texttt{gt}: \texttt{x + 1} overflows for \texttt{INT\_MAX} --- UB. The compiler
+        assumes it never happens: always 1.
+\end{itemize}
+{\footnotesize gcc 15.2 \texttt{-O2}, x86-64 System V ABI, directives removed.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Three kinds of ``the standard does not say exactly''}
+\small
+\begin{tabular}{@{}p{0.2\textwidth}p{0.38\textwidth}p{0.34\textwidth}@{}}
+\toprule
+Category & Meaning & Examples\\
+\midrule
+\textbf{Implementation-defined} & Each implementation picks a behaviour and
+\emph{documents} it. & \texttt{sizeof(int)}; whether \texttt{char} is signed; right shift of a
+negative \texttt{int}.\\
+\addlinespace
+\textbf{Unspecified} & Several behaviours allowed; no need to document or be consistent. &
+Order of evaluation of function arguments \texttt{f(g(), h())}.\\
+\addlinespace
+\textbf{Undefined (UB)} & The standard imposes \emph{no requirements} on the whole execution. &
+Signed overflow; out-of-bounds access; use after \texttt{free}; data race; null dereference.\\
+\bottomrule
+\end{tabular}
+\vspace{0.6em}
+\pitfall{UB is not ``whatever the hardware does''. The optimizer reasons \emph{assuming} UB
+never occurs, so the effect can appear far from the faulty line, or only at \texttt{-O2}.
+Class 03 is devoted to it.}
+\end{frame}
+
+\begin{frame}{Hardware view versus abstract-machine view}
+\small
+\begin{tabular}{@{}p{0.27\textwidth}p{0.32\textwidth}p{0.34\textwidth}@{}}
+\toprule
+Concept & Hardware (x86-64) & C abstract machine\\
+\midrule
+Memory & flat array of bytes, any address & distinct \emph{objects} with type, size, lifetime\\
+Pointer & a 64-bit integer & refers into one object (or one past its end)\\
+\texttt{int} add & wraps modulo $2^{32}$ & overflow is UB\\
+Uninitialised local & whatever was in the register or stack slot & indeterminate value; reading it may be UB\\
+Instruction order & out-of-order inside the core & sequenced-before relations; as-if\\
+Threads & cache coherence, TSO ordering & data race $\Rightarrow$ UB (Classes 14--15)\\
+\bottomrule
+\end{tabular}
+\vspace{0.6em}
+\keyidea{Write code that is correct for the abstract machine; use the hardware model to
+predict its \emph{cost}.}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}[fragile]{Build flags you should use every day}
+\begin{lstlisting}[language=bash]
+# development build: warnings, debug info, sanitizers
+gcc -std=c17 -Wall -Wextra -Wpedantic -g -O1 \
+    -fsanitize=address,undefined -fno-omit-frame-pointer prog.c -o prog
+# release-style build: optimise, keep warnings
+gcc -std=c17 -Wall -Wextra -O2 prog.c -o prog
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \texttt{-Wall -Wextra} catch implicit declarations, sign comparisons,
+        unused results, format mismatches. Treat new warnings as bugs (\texttt{-Werror} in CI).
+  \item \texttt{-g} adds DWARF debug info: line numbers and variable names for gdb.
+  \item \texttt{-fsanitize=address,undefined}: run-time checks for memory errors and many
+        kinds of UB (Class 03). Not for release builds.
+  \item Some warnings only fire with optimisation on, because they need data-flow analysis
+        (for example \texttt{-Wmaybe-uninitialized}); compile at \texttt{-O0} \emph{and}
+        \texttt{-O2}.
+  \item C++: same flags with \texttt{g++ -std=c++20}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{make}: rebuild only what changed}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=make]
+CC     = gcc
+CFLAGS = -std=c17 -Wall -Wextra -g -O1
+
+prog: main.o queue.o
+	$(CC) $(CFLAGS) -o $@ $^
+
+main.o: main.c queue.h
+	$(CC) $(CFLAGS) -c main.c
+
+queue.o: queue.c queue.h
+	$(CC) $(CFLAGS) -c queue.c
+
+clean:
+	rm -f prog *.o
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item A rule is \emph{target: prerequisites}, then a recipe; the recipe line must start
+        with a \textbf{tab}.
+  \item \texttt{make} rebuilds a target when a prerequisite is newer (timestamps).
+  \item \texttt{\$@} = target, \texttt{\$\textasciicircum} = all prerequisites.
+  \item Forgetting \texttt{queue.h} as a prerequisite gives stale objects after a header
+        change: let the compiler write dependencies (\texttt{-MMD -MP}).
+  \item Larger projects: CMake generates the build (Class 07).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{gdb}: watch the machine run your program}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=bash]
+$ gdb ./prog
+(gdb) break main         # or: break queue.c:42
+(gdb) run arg1 arg2
+(gdb) next               # step over a line
+(gdb) step               # step into a call
+(gdb) print *q           # C expression
+(gdb) x/4gx $rsp         # 4 giant words, hex
+(gdb) info registers rip rsp
+(gdb) backtrace
+(gdb) disassemble        # asm of current function
+(gdb) stepi              # one instruction
+\end{lstlisting}
+\end{column}
+\begin{column}{0.49\textwidth}
+\small
+\begin{itemize}
+  \item Build with \texttt{-g}; at \texttt{-O2} variables may show as
+        \texttt{<optimized out>} --- the as-if rule again.
+  \item \texttt{x/}\emph{NFU}: count, format (\texttt{x} hex, \texttt{d}, \texttt{s}, \texttt{i}
+        instructions), unit (\texttt{b}, \texttt{h}, \texttt{w}, \texttt{g}).
+  \item \texttt{layout asm} / \texttt{layout regs} show source, assembly and registers.
+  \item \texttt{set disassembly-flavor intel} switches syntax (we use AT\&T, like CS:APP).
+  \item A crash under gdb stops at the faulting instruction: \texttt{bt} gives the call chain.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{Worked exercise: which stage failed?}
+\small
+For each message, name the stage (preprocessor, compiler, assembler, linker, run time) and
+the fix.
+\begin{enumerate}
+  \item \texttt{fatal error: queue.h: No such file or directory}
+  \item \texttt{error: implicit declaration of function 'q\_new'} (C99 and later)
+  \item \texttt{undefined reference to `q\_free'}
+  \item \texttt{multiple definition of `count'} (a global defined in a header included twice)
+  \item \texttt{Segmentation fault (core dumped)}
+\end{enumerate}
+\pause
+\textbf{Answers.}
+(1) preprocessor: add \texttt{-I dir} or fix the include path.
+(2) compiler: include the header that declares \texttt{q\_new}.
+(3) linker: \texttt{queue.o} (or the library) is missing from the link line, or the function was
+never defined.
+(4) linker: put \texttt{extern int count;} in the header and define it in exactly one
+\texttt{.c} file.
+(5) run time: the OS killed the process for an invalid memory access; rerun under gdb or with
+\texttt{-fsanitize=address}.
+\end{frame}
+
+\begin{frame}{Pitfalls}
+\begin{itemize}
+  \item ``It works at \texttt{-O0}'' proves nothing: UB often only shows at \texttt{-O2}.
+  \item Ignoring warnings: \texttt{-Wall -Wextra} flag most beginner bugs before they run.
+  \item Reading assembly from \texttt{-O0} as if it were the real program: it spills every
+        variable to the stack; read \texttt{-O1}/\texttt{-O2} output.
+  \item Function-like macros with side-effecting arguments.
+  \item Definitions (not declarations) of globals in headers.
+  \item Assuming \texttt{sizeof(long) == 8} everywhere: it is 4 on 64-bit Windows (LLP64);
+        use \texttt{<stdint.h>} types when width matters.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+\labbox{\textbf{Lab 01} --- \texttt{Labs/lab-01-toolchain-abstract-machine/}
+\begin{itemize}
+  \item CS 61 \textbf{Pset 0} (C++ warm-up, ungraded, solutions provided):
+        \url{https://cs61.seas.harvard.edu/site/2026/Pset0/}
+  \item CMU 15-213 \textbf{L0 C Programming Lab}: a queue in C (handout linked from the
+        Jan 13 ``Overview'' row of the Spring 2026 schedule page).
+  \item Selected K\&R exercises from ch.\ 1--4, checked against Tondo \& Gimpel.
+  \item Build every exercise with the flags of this class; the lab README gives the
+        measurable target and deliverable.
+\end{itemize}}
+\small Before starting: run \texttt{-E}, \texttt{-S}, \texttt{-c} on one of your files and read
+each output.
+\end{frame}
+
+\begin{frame}{Readings}
+\begin{itemize}
+  \reading{CS:APP3e, ch.\ 1 \emph{A Tour of Computer Systems}}{\S1.1--1.4 (skim \S1.5--1.10)}
+  \reading{Kernighan \& Ritchie, \emph{The C Programming Language} 2e}{ch.\ 1--4}
+  \reading{Tondo \& Gimpel, \emph{The C Answer Book}}{solutions to K\&R ch.\ 1--4}
+  \reading{Gustedt, \emph{Modern C}}{Levels 0--1 (ch.\ 1--8)}
+  \reading{Seacord, \emph{Effective C}}{ch.\ 1 \emph{Getting Started with C}, ch.\ 2 \emph{Objects, Functions, and Types}}
+  \reading{Scott, \emph{Professional CMake}}{introductory chapters on targets and builds (chapter to confirm)}
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+\begin{enumerate}
+  \item Which file in the pipeline first contains machine code? Which first has final
+        addresses?
+  \item Why does \texttt{nm hello.o} show \texttt{U puts} even though the source calls
+        \texttt{printf}?
+  \item State the as-if rule. Give two transformations it allows.
+  \item Why may gcc compile \texttt{return x + 1 > x;} to \texttt{return 1;} for \texttt{int x}
+        but not for \texttt{unsigned x}?
+  \item Classify: order of argument evaluation; \texttt{sizeof(long)}; reading
+        \texttt{a[10]} of \texttt{int a[10]}.
+  \item A header change does not trigger a rebuild. What is wrong in the Makefile?
+  \item What does \texttt{x/8xb \$rsp} print in gdb?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+\begin{itemize}
+  \item \texttt{gcc} drives four tools: preprocessor (text), compiler (C $\to$ asm), assembler
+        (asm $\to$ relocatable object), linker (objects + libraries $\to$ executable).
+  \item Each stage has its own error vocabulary; knowing which one complained halves the
+        debugging time.
+  \item Hardware: PC, registers, ALU, buses, DRAM, disk --- programs mostly move bytes.
+  \item The C standard specifies an abstract machine; the compiler only preserves
+        observable behaviour (as-if rule).
+  \item UB removes all requirements and the optimizer exploits that.
+  \item Daily tools: \texttt{-Wall -Wextra -g}, sanitizers, \texttt{make}, \texttt{gdb}.
+\end{itemize}
+\end{frame}
+
+\end{document}

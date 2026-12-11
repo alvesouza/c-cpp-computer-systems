@@ -1,0 +1,662 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 04 --- C++ for C Programmers I: the Object Model, RAII and Move Semantics}
+\subtitle{C and C++ through Computer Systems}
+\author{Self-study course}
+\date{}
+
+\begin{document}
+
+\frame{\titlepage}
+
+\begin{frame}{Where this sits}
+\begin{itemize}
+  \item \textbf{Previous class (03):} objects in memory, lifetimes, UB, sanitizers --- in C.
+  \item \textbf{This class:} C++ makes lifetimes \emph{executable}: the compiler inserts
+        constructor and destructor calls. We look at what it inserts and what it costs.
+  \item \textbf{Next class (05):} x86-64 assembly, so we can read that inserted code.
+  \item \textbf{Model course:} Columbia COMS W4995 \emph{C++ Deep Dive for C Programmers}
+        (Spring 2026, Jae Woo Lee), lectures 01--07: C to C++, the Basic-4, MyString,
+        templates, growable array, move semantics, \texttt{Vec<T>}.
+  \item CS 61 is written in C++ but does not teach the object model; Columbia fills that gap.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Learning goals}
+\begin{enumerate}
+  \item Explain member functions, \texttt{this}, and class layout in terms of C structs and
+        functions; read mangled names.
+  \item Predict every constructor, destructor, copy and move a snippet performs.
+  \item Apply RAII and the rule of 0/3/5; write a correct resource-owning class.
+  \item Explain value categories, rvalue references, \texttt{std::move} and copy elision.
+  \item State the basic/strong/nothrow guarantees and why \texttt{noexcept} moves matter for
+        \texttt{std::vector}.
+  \item Sketch \texttt{Vec<T>}: three pointers, placement \texttt{new}, explicit destruction.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Motivation: cleanup in C versus C++}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C]
+int process(const char *path) {
+    int rc = -1;
+    FILE *f = fopen(path, "r");
+    if (!f) goto out;
+    char *buf = malloc(4096);
+    if (!buf) goto close_f;
+    if (parse(f, buf) < 0) goto free_buf;
+    rc = 0;
+free_buf: free(buf);
+close_f:  fclose(f);
+out:      return rc;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.49\textwidth}
+\begin{lstlisting}[language=C++]
+int process(const char *path) {
+    File f(path, "r");     // throws on failure
+    auto buf = std::make_unique<char[]>(4096);
+    if (parse(f, buf.get()) < 0) return -1;
+    return 0;
+}   // ~unique_ptr, then ~File, on EVERY
+    // exit path, exceptions included
+\end{lstlisting}
+\small
+\keyidea{RAII: tie each resource to an object whose destructor releases it. The compiler
+then emits the cleanup on every path --- you cannot forget one.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{A member function is a function with a hidden pointer}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C++]
+struct Counter {
+    long long n;
+    void inc();
+};
+void Counter::inc() { ++n; }
+
+// the same thing in C:
+// void Counter_inc(struct Counter *this)
+// { ++this->n; }
+\end{lstlisting}
+\begin{lstlisting}
+_ZN7Counter3incEv:   # g++ 15.2 -O2
+    addq  $1, (%rdi) # this->n += 1
+    ret
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{this} arrives in \texttt{\%rdi}, exactly like a first pointer argument.
+  \item The object holds only the data members: \texttt{sizeof(Counter) == 8}.
+        Functions and \texttt{static} members are not in the object.
+  \item \emph{Name mangling} encodes scope and parameter types:
+        \texttt{\_ZN7Counter3incEv} = \texttt{Counter::inc()} (decode with
+        \texttt{c++filt}). That is how overloading survives a linker that only knows names
+        (Class 07).
+  \item A class without virtual functions has the same layout as the C struct with the same
+        members (standard-layout).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Layout with virtual functions: the vptr}
+\begin{columns}[T]
+\begin{column}{0.4\textwidth}
+\begin{lstlisting}[language=C++]
+struct Base {
+    virtual ~Base();
+    virtual int f() const;
+    long long x;
+};                 // sizeof 16
+struct Der : Base {
+    int f() const override;
+    long long y;
+};                 // sizeof 24
+int callf(const Base *b)
+{ return b->f(); }
+\end{lstlisting}
+\end{column}
+\begin{column}{0.57\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  m/.style={draw, minimum width=20mm, minimum height=5mm},
+  v/.style={draw, minimum width=30mm, minimum height=5mm, fill=accent!8}]
+  \node[anchor=south] at (0,0.3) {\textbf{a \texttt{Der} object}};
+  \node[m, fill=warn!15] (vp) at (0,0) {vptr};
+  \node[m, below=0pt of vp] (x) {\texttt{x} (Base part)};
+  \node[m, below=0pt of x] (y) {\texttt{y}};
+  \foreach \o/\n in {0/vp,8/x,16/y} \node[left] at (\n.west) {\o};
+  \node[v] (t0) at (4.2,0.8) {offset-to-top (0)};
+  \node[v, below=0pt of t0] (t1) {\texttt{\&typeinfo for Der}};
+  \node[v, below=0pt of t1, fill=ok!15] (t2) {\texttt{Der::\~{}Der} (complete)};
+  \node[v, below=0pt of t2, fill=ok!15] (t3) {\texttt{Der::\~{}Der} (deleting)};
+  \node[v, below=0pt of t3, fill=ok!15] (t4) {\texttt{Der::f}};
+  \node[anchor=south] at (t0.north) {\textbf{vtable for \texttt{Der}} (in \texttt{.rodata})};
+  \draw[->, thick] (vp.east) -- (t2.west);
+  \foreach \o/\n in {0/t2,8/t3,16/t4} \node[right] at (\n.east) {+\o};
+\end{tikzpicture}
+\begin{lstlisting}
+_Z5callfPK4Base:          # g++ 15.2 -O2
+    movq  (%rdi), %rax    # load vptr
+    jmp   *16(%rax)       # tail-call slot 2
+\end{lstlisting}
+\end{column}
+\end{columns}
+\small One pointer per object, one table per class; the call costs two dependent loads plus an
+indirect jump, and usually blocks inlining. Instruction-level detail: Class 06.
+\end{frame}
+
+\begin{frame}[fragile]{Constructors and destructors are inserted calls}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C++]
+void g() {
+    A a;            // A::A(&a)
+    {
+        B b(a);     // B::B(&b, a)
+        if (cond())
+            return; // ~B, ~A
+        C c;        // C::C(&c)
+        work(c);    // throws?
+                    //   ~C, ~B, ~A
+    }               // ~C, ~B
+    more();
+}                   // ~A
+\end{lstlisting}
+\end{column}
+\begin{column}{0.52\textwidth}
+\small
+\begin{itemize}
+  \item A constructor runs when the object's lifetime begins; it turns raw storage into an
+        object satisfying its invariant.
+  \item Destructors run in \textbf{reverse order of construction} at every scope exit:
+        fall-through, \texttt{return}, \texttt{break}, or exception unwinding.
+  \item Members are constructed in \emph{declaration order} (not initialiser-list order)
+        and destroyed in reverse; bases before members.
+  \item Unwinding uses tables (\texttt{.eh\_frame}, \texttt{.gcc\_except\_table}): no cost
+        on the non-throwing path, an expensive search when an exception is thrown.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{An RAII class for a C resource}
+\begin{columns}[T]
+\begin{column}{0.56\textwidth}
+\begin{lstlisting}[language=C++]
+class File {
+    std::FILE *fp_;
+public:
+    File(const char *path, const char *mode)
+        : fp_(std::fopen(path, mode)) {
+        if (!fp_) throw std::runtime_error(path);
+    }
+    ~File() { if (fp_) std::fclose(fp_); }
+
+    File(const File &) = delete;   // no copies
+    File &operator=(const File &) = delete;
+
+    File(File &&o) noexcept        // transfer
+        : fp_(std::exchange(o.fp_, nullptr)) {}
+
+    std::FILE *get() const { return fp_; }
+};
+\end{lstlisting}
+\end{column}
+\begin{column}{0.41\textwidth}
+\small
+\begin{itemize}
+  \item Invariant: \texttt{fp\_} is open, or null after a move.
+  \item Copying a file handle has no sensible meaning: delete copy.
+  \item Moving transfers ownership; the source is left empty so its destructor does
+        nothing. (A move assignment would \texttt{swap} the pointers.)
+  \item Alternative with zero code: \texttt{std::unique\_ptr<FILE, Closer>} with a custom
+        deleter --- prefer the rule of zero.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{The special member functions and the rule of 0/3/5}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Member & Signature & Default behaviour\\
+\midrule
+default ctor & \texttt{T()} & default-initialise members\\
+destructor & \texttt{\~{}T()} & destroy members in reverse\\
+copy ctor & \texttt{T(const T\&)} & member-wise copy\\
+copy assignment & \texttt{T\& operator=(const T\&)} & member-wise copy-assign\\
+move ctor & \texttt{T(T\&\&)} & member-wise move\\
+move assignment & \texttt{T\& operator=(T\&\&)} & member-wise move-assign\\
+\bottomrule
+\end{tabular}
+\vspace{0.5em}
+\begin{itemize}
+  \item \textbf{Rule of zero:} members that manage themselves (\texttt{std::string},
+        \texttt{std::vector}, \texttt{unique\_ptr}) $\Rightarrow$ declare none of the five.
+  \item \textbf{Rule of three/five:} if you write a destructor, you almost certainly own a
+        raw resource and need the copy operations (and the moves) too.
+  \item Declaring a destructor or a copy operation \emph{suppresses} the implicit moves:
+        the class silently copies instead of moving.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{MyString: owning a buffer, deep copy}
+\begin{columns}[T]
+\begin{column}{0.53\textwidth}
+\begin{lstlisting}[language=C++]
+class MyString {
+    char  *data_;
+    size_t len_;
+public:
+    MyString(const char *s = "")
+        : data_(new char[std::strlen(s) + 1]),
+          len_(std::strlen(s)) {
+        std::memcpy(data_, s, len_ + 1);
+    }
+    ~MyString() { delete[] data_; }
+
+    MyString(const MyString &o)     // deep copy
+        : data_(new char[o.len_ + 1]),
+          len_(o.len_) {
+        std::memcpy(data_, o.data_, len_ + 1);
+    }
+};
+\end{lstlisting}
+\end{column}
+\begin{column}{0.44\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  o/.style={draw, minimum width=16mm, minimum height=5mm},
+  h/.style={draw, fill=ok!15, minimum width=16mm, minimum height=5mm}]
+  \node[anchor=west] at (-0.8,1.0) {\textbf{shallow (default) copy}};
+  \node[o] (a) at (0,0.4) {a.data\_};
+  \node[o] (b) at (0,-0.3) {b.data\_};
+  \node[h] (ha) at (2.5,0.05) {\texttt{"hi\textbackslash 0"}};
+  \draw[->] (a.east) -- (ha.west); \draw[->] (b.east) -- (ha.west);
+  \node[warn, anchor=west] at (-0.8,-0.8) {two owners $\Rightarrow$ double \texttt{delete[]}};
+  \node[anchor=west] at (-0.8,-1.5) {\textbf{deep copy}};
+  \node[o] (c) at (0,-2.1) {a.data\_};
+  \node[o] (d) at (0,-2.8) {b.data\_};
+  \node[h] (hc) at (2.5,-2.1) {\texttt{"hi\textbackslash 0"}};
+  \node[h] (hd) at (2.5,-2.8) {\texttt{"hi\textbackslash 0"}};
+  \draw[->] (c.east) -- (hc.west); \draw[->] (d.east) -- (hd.west);
+\end{tikzpicture}
+
+\vspace{0.3em}
+\small Without the user-written copy constructor, \texttt{MyString b = a;} copies the
+pointer: both destructors free the same buffer.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Copy assignment: copy-and-swap}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C++]
+// inside class MyString
+// o is passed BY VALUE: it is a copy
+MyString &operator=(MyString o) {
+    swap(o);
+    return *this;
+}   // ~o frees the OLD buffer
+
+void swap(MyString &o) noexcept {
+    std::swap(data_, o.data_);
+    std::swap(len_, o.len_);
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item The copy happens while building the parameter. If \texttt{new} throws there,
+        \texttt{*this} has not been touched: \textbf{strong guarantee}.
+  \item The swap cannot throw: it exchanges two pointers and two sizes.
+  \item Self-assignment \texttt{a = a} works with no special test.
+  \item The same operator also serves as move assignment: for an rvalue argument the
+        parameter is move-constructed instead of copied.
+  \item Cost: one allocation even when the old buffer is big enough.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Value categories and rvalue references}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C++]
+MyString a("x");
+MyString &r1 = a;          // lvalue ref
+MyString &&r2 = MyString("y"); // temp
+MyString &&r3 = a;         // error
+MyString &&r4 = std::move(a); // xvalue
+
+void take(MyString &&s);      // chosen by
+void take(const MyString &s); // category
+\end{lstlisting}
+\end{column}
+\begin{column}{0.49\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{lvalue}: has identity, you can take its address (\texttt{a}, \texttt{*p},
+        \texttt{v[i]}).
+  \item \textbf{prvalue}: a pure value that initialises an object (\texttt{MyString("y")},
+        \texttt{f()} returning by value, \texttt{42}).
+  \item \textbf{xvalue}: an object whose resources may be reused --- the result of
+        \texttt{std::move(a)}.
+  \item \texttt{T\&\&} binds to rvalues (prvalues and xvalues); overload resolution sends
+        ``about to die'' objects to the move overload.
+  \item A named rvalue reference is itself an \emph{lvalue} inside the function.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Move: steal the buffer, leave the source empty}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C++]
+MyString(MyString &&o) noexcept
+    : data_(o.data_), len_(o.len_) {
+    o.data_ = nullptr;   // the source must
+    o.len_  = 0;         // stay destructible
+}
+
+MyString b = std::move(a); // O(1), no new
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \texttt{std::move} is only a cast to \texttt{T\&\&}; it moves nothing.
+  \item Moved-from standard-library objects are ``valid but unspecified'': assign to them
+        or destroy them, do not read them.
+  \item \texttt{delete[] nullptr} is a no-op, so the destructor needs no special case.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  o/.style={draw, minimum width=20mm, minimum height=5mm},
+  h/.style={draw, fill=ok!15, minimum width=22mm, minimum height=5mm}]
+  \node[anchor=west] at (-1.0,1.0) {\textbf{before}};
+  \node[o] (a) at (0,0.4) {a: data\_, len 5};
+  \node[o] (b) at (0,-0.3) {b: (being built)};
+  \node[h] (h) at (3.0,0.4) {\texttt{"hello\textbackslash 0"}};
+  \draw[->] (a.east) -- (h.west);
+  \node[anchor=west] at (-1.0,-1.1) {\textbf{after}};
+  \node[o] (a2) at (0,-1.7) {a: nullptr, len 0};
+  \node[o] (b2) at (0,-2.4) {b: data\_, len 5};
+  \node[h] (h2) at (3.0,-2.4) {\texttt{"hello\textbackslash 0"}};
+  \draw[->] (b2.east) -- (h2.west);
+\end{tikzpicture}
+
+\vspace{0.4em}
+\small The heap buffer never moves; only the 16 bytes of the handle are copied. That is why
+moving a \texttt{std::vector} of a million elements is $O(1)$.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Copy elision and returning by value}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C++]
+MyString make1() {
+    return MyString("a"); // C++17: no copy,
+}                         // no move, ever
+MyString make2() {
+    MyString s("b");
+    s.append("!");
+    return s;   // NRVO: usually elided,
+}               // else implicitly moved
+MyString make3() {
+    MyString s("c");
+    return std::move(s);  // blocks NRVO
+}
+MyString x = make1();     // 1 ctor call
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item A prvalue initialising an object of the same type \emph{is} that object (C++17):
+        the callee constructs directly in the caller's storage.
+  \item At the machine level the caller passes a hidden pointer to the return slot in
+        \texttt{\%rdi} and gets it back in \texttt{\%rax} (System V, for non-trivial types).
+  \item NRVO (named return) is allowed, not required; when it does not happen, the local is
+        treated as an rvalue and moved.
+  \item g++ warns with \texttt{-Wpessimizing-move} on \texttt{make3}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Exception safety and \texttt{noexcept} moves}
+\begin{itemize}
+  \item \textbf{Basic guarantee:} after an exception, no leaks and all invariants hold (state
+        may have changed).
+  \item \textbf{Strong guarantee:} the operation either succeeds or has no effect
+        (commit-or-rollback).
+  \item \textbf{Nothrow guarantee:} the operation never throws (destructors, swaps, moves of
+        handles).
+  \item \texttt{std::vector::push\_back} gives the strong guarantee. When it reallocates it
+        must transfer old elements to the new buffer:
+        \begin{itemize}
+          \item if \texttt{T}'s move constructor is \texttt{noexcept} (or \texttt{T} is not
+                copyable) $\to$ move them;
+          \item otherwise $\to$ \emph{copy} them, so a throw can leave the old buffer intact
+                (\texttt{std::move\_if\_noexcept}).
+        \end{itemize}
+  \item So a missing \texttt{noexcept} on your move constructor silently turns every vector
+        growth into deep copies.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{\texttt{Vec<T>}: a growable array from the machine up}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  p/.style={draw, minimum width=16mm, minimum height=5mm, fill=accent!10},
+  e/.style={draw, minimum width=9mm, minimum height=6mm}]
+  \foreach \i in {0,1,2,3} \node[e, fill=ok!20] (x\i) at (4.0+\i*0.9,0) {T};
+  \foreach \i in {4,5,6,7} \node[e, fill=gray!10] (x\i) at (4.0+\i*0.9,0) {raw};
+  \node[p] (b) at (0,0.9) {\texttt{begin\_}};
+  \node[p] (en) at (0,0.0) {\texttt{end\_}};
+  \node[p] (c) at (0,-0.9) {\texttt{cap\_}};
+  \node[anchor=east] at (b.west) {\texttt{Vec<T>}, 24 bytes:};
+  \draw[->] (b.east) -- (x0.north west);
+  \draw[->] (en.east) -- ++(1.2,0) |- ([yshift=-5mm]x4.south west) -- (x4.south west);
+  \draw[->] (c.east) -- (x7.south east |- c.east) -- (x7.south east);
+  \node[anchor=south] at ($(x0.north west)!0.5!(x7.north east)+(0,0.05)$)
+       {heap buffer: \texttt{::operator new(cap * sizeof(T))}};
+  \node[anchor=north, ok] at ($(x1.south)!0.5!(x2.south)+(0,-0.05)$) {constructed};
+  \node[anchor=north, gray] at ($(x5.south)!0.5!(x6.south)+(0,-0.05)$) {raw};
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item Separate \emph{allocation} (\texttt{operator new}) from \emph{construction}
+        (placement \texttt{new}), and \emph{destruction} (\texttt{p->\~{}T()}) from
+        \emph{deallocation} (\texttt{operator delete}).
+  \item Growth by a constant factor ($\times 2$ or $\times 1.5$) makes \texttt{push\_back}
+        amortised $O(1)$; each growth invalidates pointers and iterators into the buffer.
+  \item Elements are contiguous: the best possible layout for caches (Class 08).
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{Vec<T>::push\_back} with placement \texttt{new}}
+\begin{columns}[T]
+\begin{column}{0.6\textwidth}
+\begin{lstlisting}[language=C++]
+template <class T>
+void Vec<T>::push_back(const T &x) {
+    if (end_ == cap_) grow();   // may throw
+    ::new (static_cast<void *>(end_)) T(x);
+    ++end_;                     // commit last
+}
+
+template <class T>
+void Vec<T>::grow() {
+    size_t n = size(), cap = n ? 2 * n : 1;
+    T *nb = static_cast<T *>(
+        ::operator new(cap * sizeof(T)));
+    std::uninitialized_move_n(begin_, n, nb);
+    std::destroy(begin_, end_);
+    ::operator delete(begin_);
+    begin_ = nb; end_ = nb + n; cap_ = nb + cap;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.37\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{new (p) T(x)} calls only the constructor, on storage you supply.
+  \item Order matters: allocate and fill the new buffer first, switch pointers last.
+  \item Simplification: if \texttt{T}'s move can throw, this is not strongly
+        exception-safe --- copy instead, as \texttt{std::vector} does.
+  \item \texttt{push\_back(x)} where \texttt{x} aliases an element breaks if
+        \texttt{grow} runs first; \texttt{std::vector} handles that case.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{What it costs at the machine level}
+\begin{itemize}
+  \item \texttt{std::unique\_ptr<T>} with the default deleter is one pointer: same size as
+        \texttt{T*} in libstdc++ and libc++, and its operations inline to plain loads and
+        stores.
+  \item But on the Itanium C++ ABI (Linux, macOS), a class with a non-trivial copy/move
+        constructor or destructor is \emph{never passed in a register}: the caller builds a
+        temporary in memory, passes its address, and destroys it after the call.
+  \item So \texttt{void take(std::unique\_ptr<int> p)} costs a stack slot and a destructor
+        call in the caller, where \texttt{void take(int *p)} costs one register.
+  \item Virtual calls: two loads and an indirect branch, and no inlining unless the compiler
+        can prove the dynamic type (\texttt{final}, devirtualisation).
+  \item Exceptions: zero-cost tables on the happy path, very expensive when thrown --- use them
+        for errors, not control flow.
+  \item Check claims like these in Compiler Explorer (\url{https://godbolt.org}) at
+        \texttt{-O2}, not by intuition.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Worked exercise: count the special member calls}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C++]
+struct S {
+    S();  S(const S &);  S(S &&) noexcept;
+    S &operator=(const S &);
+    ~S();
+};
+S make() { return S{}; }
+
+void test() {
+    S a;                  // (1)
+    S b = a;              // (2)
+    S c = std::move(a);   // (3)
+    S d = S{};            // (4)
+    S e = make();         // (5)
+    b = c;                // (6)
+}                         // (7)
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}
+\footnotesize
+\pause
+\begin{enumerate}
+  \item default constructor.
+  \item copy constructor (initialisation, not assignment).
+  \item move constructor.
+  \item default constructor only: guaranteed elision, no temporary.
+  \item default constructor only, executed inside \texttt{make}, building straight into
+        \texttt{e}.
+  \item copy \emph{assignment} (both objects already exist).
+  \item five destructors, in reverse order: \texttt{e}, \texttt{d}, \texttt{c}, \texttt{b},
+        \texttt{a}.
+\end{enumerate}
+Verify by adding \texttt{puts} to each member and running it.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+\begin{itemize}
+  \item Writing a destructor but not the copy operations: default copies of an owning raw
+        pointer $\Rightarrow$ double free (ASan reports \texttt{attempting double-free}).
+  \item Forgetting \texttt{noexcept} on moves: \texttt{std::vector} copies instead.
+  \item Using an object after \texttt{std::move} as if it still held its value.
+  \item \texttt{return std::move(local);} --- blocks NRVO.
+  \item Throwing from a destructor: during unwinding this calls \texttt{std::terminate}
+        (destructors are implicitly \texttt{noexcept}).
+  \item Initialiser list in a different order from member declarations (\texttt{-Wreorder}).
+  \item Calling a virtual function from a constructor: dispatches to the class under
+        construction, not the derived override.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+\labbox{\textbf{Lab 04} --- \texttt{Labs/lab-04-cpp-object-model-raii/}
+\begin{itemize}
+  \item Follow Columbia W4995 lectures 01--07 (\url{https://c2cxx.github.io/www/2026-1/}) and
+        build \textbf{MyString} (Basic-4, copy-and-swap), then \textbf{Vec<T>} (growth,
+        strong guarantee, placement \texttt{new}, move constructor).
+  \item These are Columbia's \emph{lecture-code} exercises: its graded lab handouts are not
+        public.
+  \item Instrument every special member and check your predicted call counts; run the tests
+        under ASan+UBSan.
+  \item Optional: CS 61 C++ ``Patterns'' and ``Containers'' notes.
+  \item Measurable target and deliverable: see the lab README.
+\end{itemize}}
+\end{frame}
+
+\begin{frame}{Readings}
+\begin{itemize}
+  \reading{Columbia W4995 \emph{C++ Deep Dive}, lecture notes and code}{lectures 01--07}
+  \reading{Stroustrup, \emph{A Tour of C++} 2e}{ch.\ 1--5 (\emph{The Basics} \dots{} \emph{Essential Operations})}
+  \reading{Meyers, \emph{Effective C++} 3e}{items 5--17 (ch.\ 2--3)}
+  \reading{Meyers, \emph{Effective Modern C++}}{ch.\ 5, items 23--30}
+  \reading{Sutter, \emph{More Exceptional C++}}{exception-safety items}
+  \reading{Stroustrup, \emph{The C++ Programming Language} 3e (C++98)}{ch.\ 10--11, mechanics only}
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+\begin{enumerate}
+  \item Where does \texttt{this} live when a member function starts executing on x86-64 Linux?
+  \item Draw the layout of a class with a virtual function and two \texttt{int} members.
+        What is its \texttt{sizeof}?
+  \item Why does declaring \texttt{\~{}T()} suppress the implicit move constructor, and why
+        does that matter?
+  \item What does \texttt{std::move(x)} compile to?
+  \item Give the strong-guarantee argument for copy-and-swap assignment.
+  \item Why does \texttt{std::vector<T>} copy instead of move on growth when
+        \texttt{T(T\&\&)} is not \texttt{noexcept}?
+  \item In \texttt{Vec<T>}, why separate allocation from construction?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+\begin{itemize}
+  \item C++ objects are C structs plus compiler-inserted calls: \texttt{this} is a hidden
+        first argument; virtual classes add a vptr.
+  \item Constructors and destructors bracket every lifetime; destructors run on every exit
+        path --- RAII builds on this.
+  \item Rule of zero by default; rule of five when you own a raw resource.
+  \item Moves transfer ownership of the handle, not the data; mark them \texttt{noexcept}.
+  \item Returning by value is cheap: guaranteed elision for prvalues, NRVO or implicit move
+        otherwise.
+  \item \texttt{Vec<T>} = three pointers + raw storage + placement \texttt{new}: the
+        machine-level view of \texttt{std::vector}.
+\end{itemize}
+\end{frame}
+
+\end{document}

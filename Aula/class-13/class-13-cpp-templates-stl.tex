@@ -1,0 +1,420 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 13 --- C++ for C Programmers II: Templates, the STL and the Cost Model}
+\subtitle{C and C++ through Computer Systems}
+\author{Self-study course}
+\date{}
+
+\tikzset{
+  box/.style={draw, rounded corners=2pt, minimum height=6mm, inner sep=3pt, font=\scriptsize, align=center},
+  cell/.style={draw, minimum height=5mm, minimum width=6mm, font=\scriptsize, inner sep=1pt},
+  arr/.style={->, thick, >=Stealth},
+}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Where this sits}
+  \begin{itemize}
+    \item \textbf{Class 04} built the object model: constructors, RAII, move semantics, a hand-made \texttt{Vec<T>}.
+    \item \textbf{Previous (Class 12):} buffering and caching I/O --- data layout decides cost again.
+    \item \textbf{This class:} generic code --- how templates become machine code, and where the STL containers put their bytes.
+    \item \textbf{Next (Class 14):} threads and synchronization, in C and C++.
+  \end{itemize}
+  \vspace{2mm}
+  \begin{block}{Model courses}
+    \footnotesize
+    \begin{itemize}
+      \item Columbia COMS W4995 \emph{C++ Deep Dive for C Programmers} (Spring 2026), lectures 10--17: STL sequence containers, iterators, associative containers, template metaprogramming (tag dispatch, SFINAE, \texttt{if constexpr}, concepts), functors, lambdas and ranges, value categories and forwarding, smart pointers. \url{https://c2cxx.github.io/www/2026-1/}
+      \item Harvard CS 61 has no unit on this; its C++ ``Patterns'' and ``Containers'' notes are optional companions.
+    \end{itemize}
+  \end{block}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  \begin{enumerate}
+    \item Explain template instantiation: what code is generated, when, and why it causes code bloat.
+    \item Constrain templates with concepts and branch at compile time with \texttt{if constexpr}.
+    \item Treat a lambda as the closure object it is: its members, size and call cost.
+    \item Draw the memory layout of \texttt{vector}, \texttt{deque}, \texttt{list}, \texttt{map} and \texttt{unordered\_map}.
+    \item Derive amortized $O(1)$ \texttt{push\_back} and state the iterator-invalidation rules.
+    \item Explain \texttt{shared\_ptr} control blocks and why \texttt{make\_shared} allocates once.
+    \item Predict traversal cost from layout, using the cache model of Class 08.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Templates are recipes, not code}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[box, fill=accent!20, minimum width=30mm] (t) at (0,0) {\texttt{template<class T>}\\ \texttt{T sum(const vector<T>\&)}};
+    \node[box, fill=ok!15, minimum width=34mm] (i1) at (5.4,0.8) {used with \texttt{int}: \texttt{sum<int>}};
+    \node[box, fill=ok!15, minimum width=34mm] (i2) at (5.4,-0.8) {used with \texttt{double}: \texttt{sum<double>}};
+    \node[box, fill=gray!10, minimum width=26mm] (o1) at (10.6,0.8) {a.o and b.o: weak \texttt{sum<int>}};
+    \node[box, fill=gray!10, minimum width=26mm] (o2) at (10.6,-0.8) {linker keeps one copy};
+    \draw[arr] (t) -- (i1.west);
+    \draw[arr] (t) -- (i2.west);
+    \draw[arr] (i1) -- (o1);
+    \draw[arr] (o1) -- node[right, font=\tiny]{COMDAT (Class 07)} (o2);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item A template generates nothing until it is \emph{used} with concrete arguments; then the compiler instantiates a full copy for those arguments.
+    \item The definition must be visible at the point of use, so templates live in headers. Every translation unit that uses \texttt{sum<int>} compiles it again; the linker discards duplicates.
+    \item Each distinct argument set is separate machine code: fast (types known, inlinable) but larger binaries and longer builds --- \textbf{code bloat}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Concepts and compile-time branches}
+\begin{lstlisting}[language=C++]
+template <typename T>
+concept Addable = requires(T a, T b) { { a + b } -> std::convertible_to<T>; };
+
+template <Addable T>
+T sum(const std::vector<T>& v) {
+    T acc{};
+    for (const T& x : v) acc = acc + x;
+    return acc;
+}
+
+template <typename T>
+void put(std::ostream& os, const T& x) {
+    if constexpr (std::is_trivially_copyable_v<T>)
+        os.write(reinterpret_cast<const char*>(&x), sizeof x);  // raw bytes
+    else
+        x.serialize(os);      // instantiated only when the branch is taken
+}
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item \texttt{sum(std::vector<std::mutex>\{\})} fails at the call with ``constraints not satisfied'', not deep inside the body. Before C++20 the same effect needed SFINAE (\texttt{std::enable\_if}).
+    \item \texttt{nm -C a.o | grep sum} shows each instantiation as its own weak symbol (\texttt{W}).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Lambdas are closure objects}
+\begin{lstlisting}[language=C++]
+int base = 10;
+std::vector<int> v{1, 2, 3};
+auto f = [base, &v](int x) { return x + base + (int)v.size(); };
+
+// Roughly what the compiler generates:
+struct __closure {
+    int base;                    // captured by value: a copy, made now
+    std::vector<int>& v;         // captured by reference: stored as an address
+    int operator()(int x) const { return x + base + (int)v.size(); }
+};
+// sizeof(f): typically 16 on x86-64 (int, padding, pointer)
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item Every lambda has its own unique type. \texttt{std::sort(v.begin(), v.end(), [](int a, int b)\{ return a < b; \})} instantiates \texttt{sort} for that type, so the comparison can be inlined.
+    \item \texttt{qsort} calls its comparator through a function pointer on every comparison; the compiler usually cannot inline across it. Measure the difference; do not quote one.
+    \item \texttt{std::function} erases the type: it may heap-allocate large closures and calls indirectly.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{\texttt{std::vector}: three pointers and a contiguous buffer}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[draw, fill=accent!20, minimum width=14mm, minimum height=5mm] (b) at (0,0) {begin};
+    \node[draw, fill=accent!20, minimum width=14mm, minimum height=5mm, below=0pt of b] (e) {end};
+    \node[draw, fill=accent!20, minimum width=14mm, minimum height=5mm, below=0pt of e] (c) {cap\_end};
+    \node[above=1mm of b] {stack: 24 B};
+    \foreach \i in {0,...,5} { \node[cell, fill=ok!20, minimum width=9mm] (x\i) at (3+0.9*\i,1.0) {e\i}; }
+    \foreach \i in {6,7} { \node[cell, fill=gray!10, minimum width=9mm] (x\i) at (3+0.9*\i,1.0) {}; }
+    \node[above=1mm of x3] {heap buffer};
+    \draw[arr] (b.east) -| (x0.south);
+    \draw[arr] (e.east) -| (x6.south);
+    \draw[arr] (c.east) -| (x7.south east);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \footnotesize
+    \item \texttt{size() = end - begin}, \texttt{capacity() = cap\_end - begin}. Elements are contiguous: \texttt{v.data()} is a C array.
+    \item Traversal is a linear scan: one cache miss per 64-byte line at most, and the hardware prefetcher sees the pattern (Class 08).
+    \item Insert or erase in the middle moves every later element: $O(n)$ moves, but they are sequential moves.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Growth: why \texttt{push\_back} is amortized $O(1)$}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \foreach \i in {0,...,3} { \node[cell, fill=ok!20] at (0.6*\i,0) {}; }
+    \node[anchor=east] at (-0.5,0) {before: cap 4, size 4};
+    \foreach \i in {0,...,3} { \node[cell, fill=ok!20] at (0.6*\i,-1.1) {}; }
+    \node[cell, fill=warn!30] at (2.4,-1.1) {+};
+    \foreach \i in {5,...,7} { \node[cell, fill=gray!10] at (0.6*\i,-1.1) {}; }
+    \node[anchor=east] at (-0.5,-1.1) {after: cap 8, size 5};
+    \draw[arr] (0.9,-0.3) -- (0.9,-0.8);
+    \node[anchor=west] at (2.4,-0.55) {allocate $2\times$, move 4 elements, free the old buffer};
+  \end{tikzpicture}
+  \vspace{1mm}
+  \begin{itemize}
+    \footnotesize
+    \item On a full buffer, allocate capacity $g \cdot \text{cap}$, move the elements over, free the old buffer. The factor $g > 1$ is implementation-defined (libstdc++ uses 2).
+    \item Moves over $n$ pushes: $\displaystyle \frac{n}{g} + \frac{n}{g^2} + \cdots \le \frac{n}{g-1}$, so $\le n$ for $g = 2$: $O(1)$ amortized per push.
+    \item Growing by a constant $+k$ instead costs $\Theta(n^2/k)$ moves in total.
+    \item \texttt{reserve(n)} removes every reallocation when you know $n$.
+    \item Reallocation \emph{moves} elements only if the move constructor is \texttt{noexcept}; otherwise it \emph{copies}, to keep the strong exception guarantee (\texttt{std::move\_if\_noexcept}, Class 04).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Iterator invalidation}
+\begin{lstlisting}[language=C++]
+std::vector<int> v{1, 2, 3};
+int& first = v[0];
+for (auto it = v.begin(); it != v.end(); ++it)
+    if (*it == 2) v.push_back(4);   // UB if it reallocates: `it` and `first` dangle
+
+std::erase_if(v, [](int x) { return x % 2 == 0; });   // C++20: no hand-written loop
+\end{lstlisting}
+  \footnotesize
+  \centering
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Container & Insert invalidates & Erase invalidates \\
+    \midrule
+    \texttt{vector} & all, if it reallocates; else at and after the point & at and after the point \\
+    \texttt{deque} & all iterators (references survive at the ends) & varies; at the ends only the erased \\
+    \texttt{list}, \texttt{map}, \texttt{set} & nothing & only the erased element \\
+    \texttt{unordered\_map} & all iterators on rehash (references survive) & only the erased element \\
+    \bottomrule
+  \end{tabular}
+  \vspace{1mm}
+
+  \raggedright The rule follows from the layout: anything that moves elements in memory invalidates what pointed at them.
+\end{frame}
+
+\begin{frame}{Node-based containers: \texttt{list} and \texttt{map}}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, level distance=9mm, sibling distance=22mm,
+          every node/.style={draw, fill=ok!15, rounded corners=1pt, minimum width=10mm, align=center}]
+        \node (r) {k=40}
+          child { node {k=20}
+            child { node {k=10} }
+            child { node {k=30} } }
+          child { node {k=60}
+            child { node {k=50} }
+            child[missing] };
+      \end{tikzpicture}
+      \vspace{2mm}
+
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[draw, fill=accent!20, minimum width=9mm] (c) at (0,0) {color};
+        \node[draw, fill=accent!20, minimum width=9mm, right=0pt of c] (p) {parent};
+        \node[draw, fill=accent!20, minimum width=9mm, right=0pt of p] (l) {left};
+        \node[draw, fill=accent!20, minimum width=9mm, right=0pt of l] (r) {right};
+        \node[draw, fill=ok!20, minimum width=14mm, right=0pt of r] (kv) {key, value};
+        \node[above=1mm of p, xshift=4mm] {one \texttt{map} node (one allocation)};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item \texttt{std::map}/\texttt{set} are red-black trees in the major implementations. Each element is a separately allocated node: three pointers and a color before the key and value (32 bytes of header in libstdc++ on x86-64), plus the allocator's own header and rounding.
+        \item Lookup is $O(\log n)$ \emph{dependent} loads: the next address is unknown until the current node arrives. Each level can be a cache miss.
+        \item \texttt{std::list}: two pointers per node; traversal is a pointer chase the prefetcher cannot predict.
+        \item In exchange: stable addresses, $O(1)$ splice, no invalidation on insert.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{\texttt{unordered\_map} and \texttt{deque}}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, y=0.6cm]
+        \foreach \i in {0,...,4} { \node[cell, fill=accent!20, minimum width=8mm] (bk\i) at (0,-\i) {b\i}; }
+        \node[above=0pt of bk0] {buckets};
+        \node[draw, fill=ok!15] (n1) at (2,0) {next$|$k,v};
+        \node[draw, fill=ok!15] (n2) at (4,0) {next$|$k,v};
+        \node[draw, fill=ok!15] (n3) at (2,-2) {next$|$k,v};
+        \node[draw, fill=ok!15] (n4) at (2,-4) {next$|$k,v};
+        \draw[arr] (bk0) -- (n1); \draw[arr] (n1) -- (n2);
+        \draw[arr] (bk2) -- (n3); \draw[arr] (bk4) -- (n4);
+      \end{tikzpicture}
+      \footnotesize
+      \begin{itemize}
+        \item Separate chaining: a bucket array plus one allocated node per element. Average $O(1)$: hash, one bucket load, then a short chain.
+        \item When \texttt{size()/bucket\_count()} exceeds \texttt{max\_load\_factor()} (default 1.0) it rehashes: new bucket array, every node relinked.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, y=0.6cm]
+        \foreach \i in {0,...,3} { \node[cell, fill=accent!20, minimum width=8mm] (m\i) at (0,-\i) {}; }
+        \node[above=0pt of m0] {map of blocks};
+        \foreach \j/\i in {0/1,1/2} {
+          \foreach \k in {0,...,3} { \node[cell, fill=ok!20, minimum width=6mm] at (1.6+0.6*\k,-\i) {}; }
+          \draw[arr] (m\i.east) -- (1.3,-\i);
+        }
+      \end{tikzpicture}
+      \footnotesize
+      \begin{itemize}
+        \item \texttt{deque}: fixed-size blocks plus an array of block pointers. $O(1)$ push at both ends; elements never move once placed.
+        \item Indexing is two loads (block pointer, then element); traversal is contiguous within a block.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The cost model: layout decides}
+  \centering
+  \scriptsize
+  \begin{tabular}{@{}lllll@{}}
+    \toprule
+    Container & Find & Insert middle & Traversal & Extra memory per element \\
+    \midrule
+    \texttt{vector} & $O(n)$; $O(\log n)$ sorted & $O(n)$ moves & sequential & spare capacity only \\
+    \texttt{deque} & $O(n)$ & $O(n)$ moves & sequential per block & block-map share \\
+    \texttt{list} & $O(n)$ & $O(1)$ given iterator & pointer chase & 2 pointers, header \\
+    \texttt{map} & $O(\log n)$ & $O(\log n)$ & pointer chase & node + alloc header \\
+    \texttt{unordered\_map} & $O(1)$ avg & $O(1)$ avg & pointer chase & next ptr, bucket, header \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+  \begin{itemize}
+    \item Big-O counts operations; the machine charges for cache misses. A linear search over a small sorted \texttt{vector} can beat a \texttt{map} lookup because it touches few lines and the prefetcher helps.
+    \item Where the crossover lies depends on element size, $n$ and the machine: that is the benchmark the syllabus suggests (\texttt{vector} vs.\ \texttt{list} traversal), not a fact to memorize.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Smart pointers: where the counts live}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[draw, fill=accent!20, minimum width=12mm] (sp1) at (0,0.5) {ptr};
+    \node[draw, fill=accent!20, minimum width=12mm, below=0pt of sp1] (sc1) {ctrl};
+    \node[above=0pt of sp1] {\texttt{shared\_ptr(new T)}};
+    \node[box, fill=ok!15] (o1) at (3,0.9) {T object};
+    \node[box, fill=warn!15] (c1) at (3,-0.4) {strong, weak,\\ deleter};
+    \draw[arr] (sp1.east) -- (o1.west); \draw[arr] (sc1.east) -- (c1.west);
+    \node[font=\scriptsize] at (3,-1.3) {2 allocations};
+    \node[draw, fill=accent!20, minimum width=12mm] (sp2) at (7,0.5) {ptr};
+    \node[draw, fill=accent!20, minimum width=12mm, below=0pt of sp2] (sc2) {ctrl};
+    \node[above=0pt of sp2] {\texttt{make\_shared<T>()}};
+    \node[draw, fill=warn!15, minimum width=22mm, minimum height=6mm] (cb) at (10.2,-0.1) {strong, weak};
+    \node[draw, fill=ok!15, minimum width=22mm, minimum height=6mm, above=0pt of cb] (ob) {T object};
+    \draw[arr] (sp2.east) -- (ob.west); \draw[arr] (sc2.east) -- (cb.west);
+    \node[font=\scriptsize] at (10.2,-1.3) {1 allocation, adjacent};
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item \texttt{unique\_ptr<T>} with the default deleter is one pointer: no counts, no overhead over a raw pointer in practice. \texttt{shared\_ptr<T>} is two pointers.
+    \item Copying a \texttt{shared\_ptr} increments the strong count \emph{atomically}: a locked read-modify-write on x86 (Class 15). Pass by \texttt{const\&} when you do not need a new owner.
+    \item With \texttt{make\_shared}, the object's memory is freed only when the \emph{weak} count also drops to 0.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Build one: a minimal \texttt{SharedPtr<T>}}
+\begin{lstlisting}[language=C++]
+template <typename T>
+class SharedPtr {
+    struct Ctrl { long strong; };            // real one: strong, weak, deleter
+    T* p_ = nullptr;
+    Ctrl* c_ = nullptr;
+public:
+    explicit SharedPtr(T* p) : p_(p), c_(new Ctrl{1}) {}
+    SharedPtr(const SharedPtr& o) : p_(o.p_), c_(o.c_) { if (c_) ++c_->strong; }
+    SharedPtr(SharedPtr&& o) noexcept : p_(o.p_), c_(o.c_) { o.p_ = nullptr; o.c_ = nullptr; }
+    SharedPtr& operator=(SharedPtr o) noexcept { swap(o); return *this; }  // copy-and-swap
+    ~SharedPtr() { if (c_ && --c_->strong == 0) { delete p_; delete c_; } }
+    void swap(SharedPtr& o) noexcept { std::swap(p_, o.p_); std::swap(c_, o.c_); }
+    T& operator*() const { return *p_; }
+    T* operator->() const { return p_; }
+};
+\end{lstlisting}
+  \footnotesize Not thread-safe: two threads copying the same pointer race on \texttt{strong} (a data race is UB; Class 14). \texttt{std::shared\_ptr} uses atomic counts. If \texttt{new Ctrl} throws, \texttt{p} leaks --- the standard version deletes it.
+\end{frame}
+
+\begin{frame}{Where the bytes live: check with \texttt{sizeof}}
+  \centering
+  \footnotesize
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Type & \texttt{sizeof}$^{*}$ & Heap use \\
+    \midrule
+    \texttt{std::vector<T>} & 24 & one buffer of \texttt{capacity()} elements \\
+    \texttt{std::string} & 32 & none up to 15 chars (small-string opt.), then a buffer \\
+    \texttt{std::unique\_ptr<T>} & 8 & the object \\
+    \texttt{std::shared\_ptr<T>} & 16 & object + control block (1 or 2 allocations) \\
+    \texttt{std::function<R(A)>} & 32 & none for small closures, else one allocation \\
+    lambda capturing an \texttt{int} & 4 & none \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+  \begin{itemize}
+    \item $^{*}$libstdc++ on x86-64. These are implementation choices, not standard guarantees (libc++ and MSVC differ). Verify on your toolchain with \texttt{static\_assert(sizeof(...) == ...)} or Compiler Explorer.
+    \item A \texttt{vector<std::string>} of short strings is one allocation; a \texttt{vector<std::string>} of long strings is $n + 1$.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{Holding iterators, pointers or references across a growth} of a \texttt{vector} or a rehash of an \texttt{unordered\_map}.
+    \item \textbf{Move constructors not marked \texttt{noexcept}:} \texttt{vector} growth silently copies instead.
+    \item \textbf{Defaulting to \texttt{list} or \texttt{map}} for ``fast insertion'' without measuring; the pointer chase usually dominates.
+    \item \textbf{\texttt{shared\_ptr} by value everywhere:} every copy is an atomic increment and decrement.
+    \item \textbf{Capturing by reference in a lambda that outlives the scope} (stored in a \texttt{std::function}, passed to a thread): a dangling reference.
+    \item \textbf{Template bloat:} instantiating a large template for many types multiplies code size and i-cache pressure. Hoist type-independent code into a non-template base.
+    \item \textbf{\texttt{operator[]} on a \texttt{map} to look up:} it inserts a default value when the key is missing; use \texttt{find} or \texttt{contains}.
+  \end{itemize}
+  \pitfall{The STL's complexity guarantees are about operation counts. They say nothing about cache misses or allocations, which often decide real speed.}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{
+    \textbf{Lab 13 --- no public lab; original lab pending your decision.}
+    \begin{itemize}
+      \item None of the model courses publishes a graded lab for this unit: Columbia W4995 lists Labs 4--5, but their handouts are not public.
+      \item Whether to write an original lab for \texttt{Labs/lab-13-cpp-templates-stl/} --- and on what --- is your call. Nothing here is a lab statement.
+      \item Meanwhile, the syllabus suggests self-practice from public material: Columbia's lecture code for \texttt{SmartPtr<T>} and a templated container.
+    \end{itemize}
+  }
+\end{frame}
+
+\begin{frame}{Readings}
+  \footnotesize
+  \begin{itemize}
+    \reading{Columbia W4995 (Spring 2026) lectures 10--17, slides and lecture code}{\url{https://c2cxx.github.io/www/2026-1/}}
+    \reading{Stroustrup, \emph{A Tour of C++} 2e ch.~6 \emph{Templates}, 7 \emph{Concepts and Generic Programming}, 8--13 (library, containers, algorithms, utilities)}{main}
+    \reading{Meyers, \emph{Effective Modern C++} ch.~1--4 (type deduction, \texttt{auto}, modern C++, smart pointers), ch.~6 (lambdas)}{idioms}
+    \reading{Meyers, \emph{More Effective C++} items 28--29 (smart pointers, reference counting)}{internals}
+    \reading{Alexandrescu, \emph{Modern C++ Design} ch.~1 (policies), 2 (techniques), 3 (typelists), 7 (smart pointers)}{generic design}
+    \reading{Andrist \& Sehr, \emph{C++ High Performance} 2e ch.~4 \emph{Data Structures}, 5 \emph{Algorithms}, 6 \emph{Ranges and Views}, 8 (compile-time programming), 10 \emph{Proxy Objects and Lazy Evaluation}}{cost model}
+    \reading{Sutter, \emph{More Exceptional C++}, \emph{Generic Programming and the C++ Standard Library} (items 1--11)}{puzzles}
+    \reading{Stroustrup, \emph{The C++ Programming Language} 3e ch.~13, 16--19 (C++98: mechanics only)}{reference}
+    \reading{Sedgewick, \emph{Algorithms in C++} Parts 1--4}{implement and benchmark}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item Two \texttt{.cpp} files both call \texttt{sum<int>}. How many copies are compiled, and how many end up in the executable?
+    \item What does a lambda capturing \texttt{[\&v, n]} store, and what is its likely \texttt{sizeof}?
+    \item Show that growth by $g = 1.5$ still gives amortized $O(1)$ \texttt{push\_back}. What is the bound on total moves?
+    \item Why does \texttt{vector} copy instead of move on growth when the move constructor may throw?
+    \item Which of \texttt{vector}, \texttt{list}, \texttt{map}, \texttt{unordered\_map} keep a reference to an element valid across an insert?
+    \item Count the allocations for \texttt{shared\_ptr<T>(new T)} and for \texttt{make\_shared<T>()}. When is the latter's memory released?
+    \item Predict which is faster to traverse for $10^6$ \texttt{int}s, \texttt{vector} or \texttt{list}, and explain with cache lines --- then measure.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item Templates are instantiated per argument set: specialized, inlinable code at the price of size and build time.
+    \item Concepts state requirements at the interface; \texttt{if constexpr} drops branches at compile time.
+    \item A lambda is a struct with an \texttt{operator()}; its unique type is what lets \texttt{std::sort} inline the comparison.
+    \item \texttt{vector} is contiguous and grows geometrically; node containers trade cache behaviour for stable addresses.
+    \item Iterator invalidation is a consequence of layout: if elements move, pointers to them break.
+    \item Smart pointers have a memory and an atomic-operation cost; \texttt{make\_shared} co-locates object and counts.
+  \end{itemize}
+\end{frame}
+
+\end{document}

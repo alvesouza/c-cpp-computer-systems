@@ -1,0 +1,673 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 07 --- Compilation, Linking and Loading}
+\subtitle{C and C++ through Computer Systems}
+\author{Self-study course}
+\date{}
+
+\begin{document}
+
+\frame{\titlepage}
+
+\begin{frame}{Where this sits}
+\begin{itemize}
+  \item \textbf{Previous class (06):} procedures and the stack at run time.
+  \item \textbf{This class:} how separately compiled files become one program --- symbols,
+        relocation, ELF, static and shared libraries, PIC, the GOT and PLT, interposition,
+        and what C++ adds (mangling, inline functions, templates, the ODR).
+  \item \textbf{Next class (08):} the memory hierarchy and caches.
+  \item \textbf{Model course:} CMU 15-213 ``Linking'' lecture (CS:APP3e ch.\ 7). CS 61 does
+        not cover linking; Columbia W4995 lecture 01 covers compiling and linking C++.
+  \item Back-reference: Class 01 showed the pipeline from outside; now we open
+        \texttt{hello.o}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Learning goals}
+\begin{enumerate}
+  \item Name the sections of a relocatable ELF object and say what each holds.
+  \item Classify every symbol of a file as global, external or local, and predict how the
+        linker resolves duplicates.
+  \item Explain why library order on the command line matters for static libraries.
+  \item Compute a PC-relative and an absolute relocation by hand.
+  \item Explain PIC, the GOT and the PLT, lazy binding, and run-time interposition.
+  \item Explain name mangling, \texttt{extern "C"}, COMDAT folding of inline/template code,
+        and ODR violations.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Motivation: three messages and a silent bug}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=bash]
+$ gcc main.o -lvector vector_add.o
+undefined reference to `addvec'
+$ gcc a.o b.o
+multiple definition of `count'
+$ ./prog
+./prog: error while loading shared
+libraries: libvector.so: cannot open
+shared object file
+\end{lstlisting}
+\end{column}
+\begin{column}{0.49\textwidth}
+\small
+\begin{itemize}
+  \item Each file compiled; the \emph{link} failed --- or the \emph{load} failed.
+  \item Line 1: a library before the object that needs it is skipped (order rule).
+  \item Line 2: two strong definitions of one global.
+  \item Line 3: the dynamic loader cannot find a shared library at run time
+        (\texttt{LD\_LIBRARY\_PATH}, \texttt{rpath}, \texttt{ldconfig}).
+  \item Silent bug: two C++ files with different bodies for the same \texttt{inline}
+        function link without complaint --- the linker keeps one.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Static linking}
+\begin{center}
+\begin{tikzpicture}[font=\footnotesize, >=Stealth,
+  f/.style={draw=gray, fill=gray!8, rounded corners=1pt, minimum height=6mm, align=center},
+  t/.style={draw=accent, thick, fill=accent!10, minimum height=8mm, align=center}]
+  \node[f] (m) at (0,1.4) {\texttt{main.c}};
+  \node[f] (s) at (0,0) {\texttt{sum.c}};
+  \node[t] (d1) at (2.8,1.4) {cpp, cc1, as};
+  \node[t] (d2) at (2.8,0) {cpp, cc1, as};
+  \node[f] (mo) at (5.4,1.4) {\texttt{main.o}};
+  \node[f] (so) at (5.4,0) {\texttt{sum.o}};
+  \node[f] (la) at (5.4,-1.3) {\texttt{libc.a} (archive of \texttt{.o})};
+  \node[t, minimum height=20mm] (ld) at (8.3,0.2) {Linker\\\texttt{ld}};
+  \node[f] (p) at (11.0,0.2) {\texttt{prog}\\fully linked\\executable};
+  \draw[->] (m) -- (d1); \draw[->] (s) -- (d2);
+  \draw[->] (d1) -- (mo); \draw[->] (d2) -- (so);
+  \draw[->] (mo) -- (ld); \draw[->] (so) -- (ld); \draw[->] (la) -- (ld);
+  \draw[->] (ld) -- (p);
+\end{tikzpicture}
+\end{center}
+\small
+The linker does two jobs (CS:APP \S7.2):
+\begin{enumerate}
+  \item \textbf{Symbol resolution}: bind each symbol \emph{reference} to exactly one symbol
+        \emph{definition}.
+  \item \textbf{Relocation}: merge same-named sections, assign run-time addresses, and patch
+        every reference to use them, following the \emph{relocation entries} left by the
+        assembler.
+\end{enumerate}
+The linker knows nothing about C types: only names, sections, sizes and bytes.
+\end{frame}
+
+\begin{frame}{Anatomy of a relocatable ELF object}
+\begin{columns}[c]
+\begin{column}{0.4\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, s/.style={draw, minimum width=36mm, minimum height=4.6mm}]
+  \node[s, fill=gray!25] at (0,4.6) {ELF header};
+  \node[s, fill=accent!15] at (0,4.14) {\texttt{.text}};
+  \node[s, fill=accent!15] at (0,3.68) {\texttt{.rodata}};
+  \node[s, fill=ok!15] at (0,3.22) {\texttt{.data}};
+  \node[s, fill=ok!15] at (0,2.76) {\texttt{.bss}};
+  \node[s, fill=warn!12] at (0,2.30) {\texttt{.symtab}};
+  \node[s, fill=warn!12] at (0,1.84) {\texttt{.rela.text}};
+  \node[s, fill=warn!12] at (0,1.38) {\texttt{.rela.data}};
+  \node[s, fill=gray!10] at (0,0.92) {\texttt{.debug}, \texttt{.line} (\texttt{-g})};
+  \node[s, fill=gray!10] at (0,0.46) {\texttt{.strtab}};
+  \node[s, fill=gray!25] at (0,0) {section header table};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.57\textwidth}
+\footnotesize
+\begin{tabular}{@{}lp{0.68\textwidth}@{}}
+\toprule
+Section & Holds\\
+\midrule
+\texttt{.text} & machine code\\
+\texttt{.rodata} & string literals, \texttt{const} data, jump tables\\
+\texttt{.data} & initialised globals and \texttt{static} locals\\
+\texttt{.bss} & zero/uninitialised ones: size only, no file bytes\\
+\texttt{.symtab} & symbols defined and referenced (not locals on the stack)\\
+\texttt{.rela.*} & places to patch, with symbol, type and addend\\
+\texttt{.strtab} & symbol and section names\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.4em}
+CS:APP writes \texttt{.rel.text}; x86-64 uses \texttt{.rela} sections, which store the
+addend explicitly. Inspect with \texttt{readelf -S}, \texttt{-s}, \texttt{-r}.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Symbols}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+/* m.c */
+#include <stdio.h>
+int buf[2] = {1, 2};    // global, .data
+static int calls;       // local, .bss
+const char *msg = "hi"; // global, .data
+void swap(void);        // external
+int main(void) {
+    static int once = 1; // local, .data
+    int i = 0;           // NOT a symbol
+    swap(); calls++;
+    printf("%d\n", buf[0] + i + once);
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=bash]
+$ nm m.o
+0000000000000000 D buf
+0000000000000000 b calls
+0000000000000000 T main
+0000000000000008 D msg
+0000000000000000 d once.0
+                 U printf
+                 U swap
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item Upper case = global, lower case = local (\texttt{static}). \texttt{T}/\texttt{D}/%
+        \texttt{B}/\texttt{R}: text, data, bss, rodata. \texttt{U}: undefined here.
+  \item Automatic locals live on the stack: the linker never sees them.
+  \item \texttt{static} locals get a decorated name (\texttt{once.0}) to stay unique.
+\end{itemize}
+\end{column}
+\end{columns}
+{\footnotesize Exact \texttt{nm} output (offsets, the \texttt{.0} suffix) varies with the gcc
+version and flags.}
+\end{frame}
+
+\begin{frame}{Symbol resolution and duplicate names}
+\begin{itemize}
+  \item Local symbols are easy: unique within their object.
+  \item A reference to a global with no definition in this file is left as \texttt{U}; the
+        linker must find exactly one definition in the other inputs.
+  \item \textbf{Strong} symbols: functions and initialised globals. \textbf{Weak}:
+        \texttt{\_\_attribute\_\_((weak))} and, historically, uninitialised globals
+        (\texttt{COMMON}).
+  \item Rules (CS:APP \S7.6.1): two strong $\Rightarrow$ error; one strong + weak
+        $\Rightarrow$ the strong one; only weak $\Rightarrow$ any one of them.
+  \item Danger of the old rule: \texttt{int x;} in one file and \texttt{double x;} in another
+        silently shared 8 bytes of storage.
+  \item Since \textbf{GCC 10} the default is \texttt{-fno-common}: uninitialised globals are
+        strong definitions in \texttt{.bss}, so that bug is now a ``multiple definition''
+        error. Put \texttt{extern int x;} in the header and define it in one \texttt{.c}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Static libraries and the order rule}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=bash]
+gcc -c addvec.c multvec.c
+ar rcs libvector.a addvec.o multvec.o
+gcc -c main.c
+gcc main.o -L. -lvector -o prog   # OK
+gcc -L. -lvector main.o -o prog   # fails
+\end{lstlisting}
+\small
+An archive is a bundle of \texttt{.o} files with an index. The linker copies in only the
+members that define a currently unresolved symbol.
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+Left to right over the command line, keep three sets (CS:APP \S7.6.3):
+\begin{itemize}
+  \item $E$: objects to merge; $U$: unresolved references; $D$: defined symbols.
+  \item A \texttt{.o}: add to $E$, update $U$ and $D$.
+  \item An archive: add each member that defines something in $U$; repeat until no change.
+  \item At the end, $U \neq \emptyset$ $\Rightarrow$ ``undefined reference''.
+\end{itemize}
+Consequences: put libraries \emph{after} the objects that use them; mutual dependencies need
+repetition (\texttt{-lx -ly -lx}) or \texttt{--start-group}.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Relocation entries}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=bash]
+$ objdump -dr main.o      # abridged
+...
+  12: e8 00 00 00 00     call 17 <main+0x17>
+         13: R_X86_64_PLT32  sum-0x4
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item The assembler emitted \texttt{e8} (call) with a 4-byte placeholder at offset
+        \texttt{0x13} and a relocation entry: symbol \texttt{sum}, type, addend $-4$.
+  \item CS:APP shows \texttt{R\_X86\_64\_PC32}; current binutils emit
+        \texttt{R\_X86\_64\_PLT32} for calls --- resolved the same way when \texttt{sum} is
+        in the executable.
+\end{itemize}
+\end{column}
+\begin{column}{0.49\textwidth}
+\small
+\textbf{PC-relative} (\texttt{R\_X86\_64\_PC32}): the CPU adds the field to the address of the
+\emph{next} instruction.
+\[
+\begin{aligned}
+\mathit{refaddr} &= \mathrm{ADDR}(s) + r.\mathit{offset}\\
+*\mathit{refptr} &= \mathrm{ADDR}(r.\mathit{symbol}) + r.\mathit{addend} - \mathit{refaddr}
+\end{aligned}
+\]
+\textbf{Absolute} (\texttt{R\_X86\_64\_32}, \texttt{\_64}):
+\[
+*\mathit{refptr} = \mathrm{ADDR}(r.\mathit{symbol}) + r.\mathit{addend}
+\]
+The addend $-4$ compensates for the PC already pointing past the 4-byte field
+(CS:APP \S7.7.2).
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked exercise: patch the call}
+\small
+After merging, the linker placed \texttt{main}'s \texttt{.text} at
+$\mathrm{ADDR}(s) = \texttt{0x401000}$ and \texttt{sum} at $\texttt{0x401040}$. The relocation
+is at offset \texttt{0x13}, addend $-4$. A second entry patches \texttt{movl \$array, \%edi}
+(type \texttt{R\_X86\_64\_32}, addend 0) and \texttt{array} lands at \texttt{0x404020}.
+\begin{enumerate}
+  \item What 4 bytes does the linker write into the call?
+  \item Check your answer the way the CPU will use it.
+  \item What bytes does it write for \texttt{\$array}?
+\end{enumerate}
+\pause
+\textbf{Answers.}
+(1) $\mathit{refaddr} = \texttt{0x401000} + \texttt{0x13} = \texttt{0x401013}$;
+value $= \texttt{0x401040} - 4 - \texttt{0x401013} = \texttt{0x29}$, stored little-endian as
+\texttt{29 00 00 00}.
+(2) The call ends at \texttt{0x401017}; next PC $+$ \texttt{0x29} $=$ \texttt{0x401040}
+$=$ \texttt{sum}. \checkmark
+(3) $\texttt{0x404020} + 0$, stored as \texttt{20 40 40 00}. An absolute 32-bit address only
+works if the program is linked below 4\,GiB --- one reason position-independent executables
+use RIP-relative addressing instead.
+\end{frame}
+
+\begin{frame}{Executable object files and loading}
+\begin{columns}[c]
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, s/.style={draw, minimum width=30mm, minimum height=4.6mm}]
+  \node[s, fill=gray!25] (eh) at (0,3.2) {ELF header};
+  \node[s, fill=gray!25] (ph) at (0,2.74) {program header table};
+  \node[s, fill=accent!15] (it) at (0,2.28) {\texttt{.init}, \texttt{.text}};
+  \node[s, fill=accent!15] (ro) at (0,1.82) {\texttt{.rodata}};
+  \node[s, fill=ok!15] (da) at (0,1.36) {\texttt{.data}};
+  \node[s, fill=ok!15] (bs) at (0,0.90) {\texttt{.bss}};
+  \node[s, fill=gray!10] (sy) at (0,0.44) {\texttt{.symtab}, \texttt{.debug}, \dots};
+  \node[s, fill=gray!25] at (0,-0.02) {section header table};
+  \draw[decorate, decoration={brace}] (1.6,3.4) -- (1.6,1.62) node[midway, right, align=left] {read-only\\code segment\\(r-x)};
+  \draw[decorate, decoration={brace}] (1.6,1.56) -- (1.6,0.7) node[midway, right, align=left] {data segment\\(rw-)};
+  \draw[decorate, decoration={brace}] (1.6,0.64) -- (1.6,-0.24) node[midway, right] {not loaded};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.52\textwidth}
+\footnotesize
+\begin{itemize}
+  \item Sections are for the linker; \emph{segments} (program headers,
+        \texttt{readelf -l}) are for the loader: contiguous chunks mapped with one set of
+        permissions.
+  \item \texttt{execve} maps the segments (pages are loaded on demand, Class 10),
+        zero-fills \texttt{.bss}, sets up the stack, and jumps to the \emph{entry point}.
+  \item The entry point \texttt{\_start} (from \texttt{crt1.o}) calls
+        \texttt{\_\_libc\_start\_main}, which runs initialisers (including C++ global
+        constructors) and then \texttt{main}; \texttt{main}'s return value goes to
+        \texttt{exit}.
+  \item A dynamically linked program first runs the dynamic loader named in its
+        \texttt{PT\_INTERP} header (\texttt{ld-linux-x86-64.so.2}).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Shared libraries and dynamic linking}
+\begin{center}
+\begin{tikzpicture}[font=\footnotesize, >=Stealth,
+  f/.style={draw=gray, fill=gray!8, rounded corners=1pt, minimum height=6mm, align=center},
+  t/.style={draw=accent, thick, fill=accent!10, minimum height=8mm, align=center}]
+  \node[f] (mo) at (0,1.0) {\texttt{main.o}};
+  \node[f] (so) at (0,0) {\texttt{libvector.so}\\\texttt{libc.so}};
+  \node[t] (ld) at (2.6,0.5) {Linker\\\texttt{ld}};
+  \node[f] (p) at (5.4,0.5) {\texttt{prog}\\partially linked:\\relocation + symbol\\info, no lib code};
+  \node[t] (ldso) at (8.6,0.5) {Loader \texttt{execve}\\+ dynamic linker\\\texttt{ld-linux.so}};
+  \node[f] (so2) at (8.6,-1.2) {\texttt{libvector.so}, \texttt{libc.so}\\(code + data)};
+  \node[f] (mem) at (11.8,0.5) {fully linked\\in memory};
+  \draw[->] (mo) -- (ld); \draw[->] (so) -- (ld); \draw[->] (ld) -- (p);
+  \draw[->] (p) -- (ldso); \draw[->] (so2) -- (ldso); \draw[->] (ldso) -- (mem);
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item At link time only symbol and relocation information is taken from the
+        \texttt{.so}; the code is mapped at load time (or later, via \texttt{dlopen}).
+  \item One copy of a library's code pages is shared in physical memory by every process
+        that uses it; each process gets private copies of its writable data.
+  \item Update the library, and every program uses the new version without relinking ---
+        and without being retested (versioning, sonames: ACC ch.\ 10).
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Position-independent code and the GOT}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+extern int g;
+int get(void) { return g; }
+\end{lstlisting}
+\begin{lstlisting}
+# executable, non-PIC (typical)
+get:
+    movl  g(%rip), %eax
+    ret
+# gcc -O2 -fPIC, shared lib (typical)
+get:
+    movq  g@GOTPCREL(%rip), %rax # &g
+    movl  (%rax), %eax           # g
+    ret
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item A shared library can be mapped at any address, and its code pages must stay
+        read-only and shared: no load-time patching of \texttt{.text}.
+  \item Key fact: the distance between the library's code and its data segment is fixed
+        at link time. Code reaches its own data with RIP-relative addressing.
+  \item For symbols that may live in \emph{another} module, the code reads the address from
+        the \textbf{Global Offset Table} (GOT), a table in the data segment that the dynamic
+        linker fills in.
+  \item Cost: one extra load per access to an external global.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Function calls through the PLT}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  b/.style={draw, align=left, fill=accent!8, minimum width=34mm},
+  g/.style={draw, fill=ok!12, minimum width=24mm, minimum height=5mm}]
+  \node[b] (call) at (0,2.8) {\texttt{call addvec@plt}};
+  \node[b] (plt) at (0,1.5) {\texttt{PLT[2]:}\\\texttt{\ \ jmp *GOT[4]}\\\texttt{\ \ pushq \$1}\\\texttt{\ \ jmp PLT[0]}};
+  \node[b] (plt0) at (0,0.0) {\texttt{PLT[0]:} push \texttt{GOT[1]}\\\texttt{\ \ jmp *GOT[2]} (resolver)};
+  \node[g] (got4) at (4.4,1.5) {\texttt{GOT[4]}};
+  \node[g] (fn) at (4.4,2.8) {\texttt{addvec} in \texttt{.so}};
+  \draw[->] (call) -- (plt);
+  \draw[->] (plt.east) -- (got4.west);
+  \node[above, align=center] at ($(plt.east)!0.5!(got4.west)$) {read slot};
+  \draw[->] (plt) -- (plt0);
+  \draw[->] (plt0.east) -| node[pos=0.7, right, align=left]{resolver\\writes the\\real address} (got4.south);
+  \draw[->, thick, ok] (got4.north) -- node[right]{later calls} (fn.south);
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\begin{itemize}
+  \item Each external function gets a PLT stub (code) and a GOT slot (data).
+  \item \textbf{Lazy binding}: the slot initially points back into the stub (the
+        \texttt{pushq}), so the first call goes to the dynamic linker, which finds
+        \texttt{addvec}, writes its address into the slot, and jumps there. Later calls: one
+        indirect jump.
+  \item Classic layout from CS:APP \S7.12. Hardened distributions often bind everything at
+        load time (\texttt{-z now}) and make the GOT read-only afterwards (full RELRO).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Library interpositioning at run time}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}[language=C]
+// mymalloc.c: wrap malloc in any program
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+void *malloc(size_t size) {
+    static void *(*real)(size_t);
+    static __thread int busy; // fprintf may
+    if (!real)                // call malloc
+        real = dlsym(RTLD_NEXT, "malloc");
+    void *p = real(size);
+    if (!busy) {
+        busy = 1;
+        fprintf(stderr, "malloc(%zu)=%p\n", size, p);
+        busy = 0;
+    }
+    return p;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.42\textwidth}
+\begin{lstlisting}[language=bash]
+gcc -O2 -shared -fPIC \
+    -o mymalloc.so mymalloc.c -ldl
+LD_PRELOAD=./mymalloc.so ./prog
+\end{lstlisting}
+\footnotesize
+\begin{itemize}
+  \item \texttt{LD\_PRELOAD} libraries are searched first, so their \texttt{malloc}
+        \emph{interposes} on libc's for every call site in the process.
+  \item \texttt{RTLD\_NEXT} finds the next definition in search order: the real one.
+  \item Compile-time (macros) and link-time (\texttt{--wrap}) variants: CS:APP \S7.13.
+  \item Same mechanism behind profilers and leak checkers.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{C++ and the linker}
+\begin{columns}[T]
+\begin{column}{0.46\textwidth}
+\begin{lstlisting}[language=C++]
+int sum(int *a, int n);    // _Z3sumPii
+double sum(double *a, int n);
+                           // _Z3sumPdi
+extern "C" int csum(int *a, int n);
+                           // csum
+template <class T>
+T maxv(T a, T b)
+{ return a < b ? b : a; }
+inline int twice(int x) { return 2 * x; }
+\end{lstlisting}
+\begin{lstlisting}[language=bash]
+$ nm -C a.o | grep maxv
+0000000000000000 W int maxv<int>(int, int)
+\end{lstlisting}
+\end{column}
+\begin{column}{0.51\textwidth}
+\footnotesize
+\begin{itemize}
+  \item \textbf{Mangling} puts parameter types into the symbol so overloads get distinct
+        names; \texttt{extern "C"} turns it off to call C or be called from C.
+  \item \textbf{Inline functions and template instantiations} are emitted in every
+        translation unit that uses them, as weak symbols in COMDAT groups; the linker keeps
+        one copy and discards the rest (\texttt{W} in \texttt{nm}).
+  \item \textbf{ODR}: all those copies must be identical. If two files define different
+        \texttt{twice}, the linker silently keeps one --- undefined behaviour, no diagnostic
+        required.
+  \item Global constructors run before \texttt{main} in an unspecified order across files:
+        the ``static initialisation order fiasco''.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Tools}
+\begin{lstlisting}[language=bash]
+readelf -h prog          # ELF header: type (EXEC/DYN), entry point
+readelf -S x.o           # sections      readelf -l prog   # segments
+readelf -s x.o           # symbol table  readelf -r x.o    # relocations
+readelf -d prog          # dynamic section: NEEDED libraries, RPATH, BIND_NOW
+objdump -dr x.o          # disassembly with relocation entries
+nm -C x.o                # symbols, C++ names demangled
+c++filt _Z3sumPii        # -> sum(int*, int)
+ldd prog                 # which .so files the loader would use
+LD_DEBUG=bindings ./prog # trace symbol binding at run time (glibc)
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item When a link fails, ask: which object references the symbol (\texttt{nm | grep U}),
+        which one defines it, and is the defining file on the command line \emph{after} the
+        user?
+  \item A PIE executable shows as type \texttt{DYN} in \texttt{readelf -h}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Build systems and physical design}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=bash]
+# CMakeLists.txt
+cmake_minimum_required(VERSION 3.20)
+project(vec C)
+add_library(vector STATIC addvec.c multvec.c)
+target_include_directories(vector PUBLIC include)
+add_executable(prog main.c)
+target_link_libraries(prog PRIVATE vector)
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item A \emph{target} carries its sources, include paths and link dependencies;
+        \texttt{PUBLIC}/\texttt{PRIVATE}/\texttt{INTERFACE} decide what propagates to users.
+  \item CMake computes the link order from the dependency graph --- the order rule handled
+        for you.
+  \item \texttt{SHARED} libraries are built with \texttt{-fPIC} automatically.
+  \item Lakos's \emph{physical design}: components (\texttt{.h} + \texttt{.c} pairs),
+        acyclic dependencies (levelisation), insulation of headers to cut rebuild and link
+        times.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked exercise: resolve the symbols}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+/* a.c */
+int x = 7;
+static int count;
+int f(void);
+int main(void) { return f() + count; }
+
+/* b.c */
+extern int x;
+int count = 3;
+static int helper(void) { return x; }
+int f(void) { return helper() + count; }
+\end{lstlisting}
+\small List each file's symbols (global/external/local, section), then predict the exit
+status of \texttt{gcc a.c b.c \&\& ./a.out; echo \$?}.
+\end{column}
+\begin{column}{0.5\textwidth}
+\pause
+\footnotesize
+\begin{tabular}{@{}llll@{}}
+\toprule
+File & Symbol & Kind & Where\\
+\midrule
+\texttt{a.o} & \texttt{x} & global & \texttt{.data}\\
+& \texttt{count} & local & \texttt{.bss}\\
+& \texttt{f} & external & --- (\texttt{U})\\
+& \texttt{main} & global & \texttt{.text}\\
+\texttt{b.o} & \texttt{x} & external & --- (\texttt{U})\\
+& \texttt{count} & global & \texttt{.data}\\
+& \texttt{helper} & local & \texttt{.text}\\
+& \texttt{f} & global & \texttt{.text}\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3em}
+\small No conflict: \texttt{a.c}'s \texttt{count} is \texttt{static}. \texttt{f} returns
+$7 + 3 = 10$; \texttt{main} adds its own \texttt{count} (0). Exit status \textbf{10}.
+Remove \texttt{static} in \texttt{a.c} and the link fails with ``multiple definition of
+\texttt{count}'' (GCC 10+), since both are now strong.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+\begin{itemize}
+  \item Defining (not declaring) variables in headers; forgetting \texttt{static} on
+        file-private helpers.
+  \item Mismatched declarations across files (\texttt{extern int *a;} vs \texttt{int a[10];}):
+        the linker matches names only.
+  \item Libraries before objects on the link line; circular library dependencies.
+  \item Calling C from C++ without \texttt{extern "C"} (``undefined reference to
+        \texttt{\_Z\dots}'').
+  \item ODR violations: different inline/template definitions, or the same class defined
+        differently under different macros, linked silently.
+  \item Depending on initialisation order of globals in different files.
+  \item Shipping a binary that finds a different \texttt{.so} at run time than at link time.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+\labbox{\textbf{Lab 07} --- \texttt{Labs/lab-07-linking-loading/}
+\begin{itemize}
+  \item \textbf{No public lab; original lab pending your decision.} None of the verified
+        model courses (CS 61, CMU 15-213, Brown, Princeton, Cornell, Stanford) has a
+        dedicated linking lab.
+  \item Until then, practise with the CS:APP ch.\ 7 \textbf{homework problems} (real
+        exercises in the book; solutions in the instructor's manual, whose numbering may
+        differ).
+  \item The library-interpositioning build of CS:APP \S7.13 (wrap \texttt{malloc} at compile,
+        link and run time) is a worked example, not a graded lab --- it would be a natural
+        basis for an original lab if you want one.
+\end{itemize}}
+\end{frame}
+
+\begin{frame}{Readings}
+\begin{itemize}
+  \reading{CS:APP3e, ch.\ 7 \emph{Linking}}{\S7.1--7.14}
+  \reading{Stevanovic, \emph{Advanced C and C++ Compiling}}{ch.\ 2--11}
+  \reading{Zhirkov, \emph{Low-Level Programming}}{ch.\ 5 \emph{Compilation Pipeline}, ch.\ 15 \emph{Shared Objects and Code Models}}
+  \reading{van der Linden, \emph{Expert C Programming}}{ch.\ 5 (linking, interpositioning)}
+  \reading{Kerrisk, \emph{The Linux Programming Interface}}{ch.\ 41--42 \emph{Shared Libraries}}
+  \reading{Lakos, \emph{Large-Scale C++ Software Design}}{Parts I--II (chapter to confirm)}
+  \reading{Scott, \emph{Professional CMake}}{chapters on libraries, linking and install (chapter to confirm)}
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+\begin{enumerate}
+  \item Which section holds \texttt{static double t[100];}? How many bytes does it take in the
+        \texttt{.o} file?
+  \item Why does \texttt{gcc -lm prog.o} fail to find \texttt{sqrt} while
+        \texttt{gcc prog.o -lm} works?
+  \item Compute the call displacement for a call at section offset \texttt{0x20} (field at
+        \texttt{0x21}), section at \texttt{0x401100}, target at \texttt{0x401000}.
+  \item Why can't a shared library's code be patched at load time like a static executable?
+  \item Trace the first and the second call to \texttt{puts} through the PLT with lazy
+        binding.
+  \item What symbol name does \texttt{void f(long, char*)} get? Why does
+        \texttt{extern "C"} matter for \texttt{dlsym}?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+\begin{itemize}
+  \item The linker resolves symbol references to unique definitions and relocates code and
+        data to final addresses; it sees names and bytes, never types.
+  \item Relocatable ELF: \texttt{.text}, \texttt{.rodata}, \texttt{.data}, \texttt{.bss},
+        symbol table, relocation entries.
+  \item Static archives are scanned left to right: order matters.
+  \item Relocation: PC-relative = target $+$ addend $-$ place; absolute = target $+$ addend.
+  \item Shared libraries: PIC + GOT for data, PLT + GOT for calls; the dynamic linker binds
+        lazily or at load time; \texttt{LD\_PRELOAD} interposes.
+  \item C++: mangling, \texttt{extern "C"}, COMDAT-folded inline/template code, and the ODR
+        that the linker cannot check.
+\end{itemize}
+\end{frame}
+
+\end{document}

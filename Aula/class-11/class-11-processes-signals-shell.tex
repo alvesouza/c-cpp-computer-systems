@@ -1,0 +1,475 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 11 --- Processes, Signals and the Shell}
+\subtitle{C and C++ through Computer Systems}
+\author{Self-study course}
+\date{}
+
+\tikzset{
+  box/.style={draw, rounded corners=2pt, minimum height=6mm, inner sep=3pt, font=\scriptsize, align=center},
+  cell/.style={draw, minimum height=5mm, minimum width=10mm, font=\scriptsize, inner sep=1pt},
+  arr/.style={->, thick, >=Stealth},
+}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Where this sits}
+  \begin{itemize}
+    \item \textbf{Previous (Class 10):} exceptions, the kernel, page tables, copy-on-write \texttt{fork}.
+    \item \textbf{This class:} the process API --- \texttt{fork}, \texttt{exec}, \texttt{waitpid}, file descriptors, pipes, signals --- and the program that uses all of it: the shell.
+    \item \textbf{Next (Class 12):} system I/O and buffering, the other half of what a shell's children do.
+  \end{itemize}
+  \vspace{2mm}
+  \begin{block}{Model courses}
+    \footnotesize
+    \begin{itemize}
+      \item Harvard CS 61, Unit 4 (Process control): CS:APP \S8.4--8.5, \S10.8--10.9, \S12.1--12.2; Pset 4 \emph{Shell} (\texttt{sh61}).
+      \item CMU 15-213: \emph{Exceptional Control Flow: Exceptions and Processes}, \emph{Signals and Nonlocal Jumps} (CS:APP \S8.1--8.8); \emph{Shell Lab} (\texttt{tsh}).
+    \end{itemize}
+  \end{block}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  \begin{enumerate}
+    \item Predict the possible outputs of a program that calls \texttt{fork}, using a process graph.
+    \item Run a program with \texttt{fork} + \texttt{execvp} + \texttt{waitpid} and decode the exit status.
+    \item Draw the descriptor table, open-file table and v-node table, and implement \texttt{<}, \texttt{>} and \texttt{|} with \texttt{dup2} and \texttt{pipe}.
+    \item Explain process groups and how the terminal sends \texttt{SIGINT} to the foreground job.
+    \item Describe signal delivery (pending and blocked bit vectors) and write async-signal-safe handlers.
+    \item Remove the classic \texttt{SIGCHLD} race with \texttt{sigprocmask} and wait correctly with \texttt{sigsuspend}.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{The process abstraction}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, x=1cm, y=0.8cm]
+    \draw[->] (0,0) -- (11,0) node[right]{time};
+    \foreach \x/\w/\p/\c in {0.2/2/A/ok!25, 2.2/0.5/K/accent!30, 2.7/2.3/B/warn!20, 5.0/0.5/K/accent!30, 5.5/1.8/A/ok!25, 7.3/0.5/K/accent!30, 7.8/2.5/B/warn!20} {
+      \draw[fill=\c] (\x,0.2) rectangle (\x+\w,0.9) node[midway]{\p};
+    }
+    \node[align=left, anchor=west] at (0.2,-0.6) {A, B: user code of two processes \quad K: kernel (timer interrupt or syscall, then context switch)};
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item A process gives each program two illusions: its own \textbf{logical control flow} (the CPU seems dedicated) and its own \textbf{private address space} (Class 10).
+    \item A \textbf{context switch} saves registers, switches page tables (\texttt{CR3}) and kernel stack, and restores the other process. Its indirect cost is cold caches and TLB.
+    \item Two flows are \emph{concurrent} if their executions overlap in time, even on one core.
+    \item Each process has a PID, a parent, a descriptor table, a signal mask and handlers, a working directory, and a process group.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{fork}: called once, returns twice}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+int x = 1;
+pid_t pid = fork();
+if (pid < 0) { perror("fork"); exit(1); }
+if (pid == 0) {                  /* child */
+    printf("child: x=%d\n", ++x);
+    exit(0);
+}
+printf("parent: x=%d\n", --x);   /* parent */
+waitpid(pid, NULL, 0);
+\end{lstlisting}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \draw[thick, ->] (0,0) -- node[above]{fork} (1.5,0) -- node[above]{\texttt{printf} ($x=0$)} (4.4,0) -- node[above]{wait} (5.4,0);
+        \draw[thick, ->] (1.5,0) -- (1.9,-0.6) -- node[below]{\texttt{printf} ($x=2$), exit} (4.4,-0.6);
+        \fill (1.5,0) circle (1.2pt);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item Child gets a copy of the parent's address space (copy-on-write), registers, descriptors and signal handlers. It returns 0; the parent gets the child's PID.
+        \item $x$ is \emph{copied}: the child prints 2, the parent 0. Neither sees the other's change.
+        \item Either line may print first. Any topological order of the \textbf{process graph} is a legal output.
+        \item Buffered \texttt{stdio} output not yet flushed at \texttt{fork} is duplicated and printed twice. Flush before forking.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{execvp} and \texttt{waitpid}}
+\begin{lstlisting}[language=C]
+pid_t spawn(char *const argv[]) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        execvp(argv[0], argv);     /* returns only on failure */
+        perror(argv[0]);
+        _exit(127);                /* _exit: do not flush the parent's stdio copy */
+    }
+    return pid;                    /* -1 if fork failed */
+}
+int status;
+pid_t pid = spawn(argv);
+if (pid < 0 || waitpid(pid, &status, 0) < 0) { perror("spawn/wait"); exit(1); }
+if (WIFEXITED(status))        printf("exit %d\n", WEXITSTATUS(status));
+else if (WIFSIGNALED(status)) printf("killed by signal %d\n", WTERMSIG(status));
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item \texttt{execve} replaces code, data, heap and stack with the new program; PID, descriptors (unless \texttt{O\_CLOEXEC}), and blocked/ignored signals survive. Caught signals reset to default.
+    \item A terminated child stays a \textbf{zombie} until its parent reaps it with \texttt{wait}/\texttt{waitpid}. Orphans are adopted and reaped by \texttt{init} (PID 1) or a subreaper.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{How a shell runs one command}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, x=1cm, y=1cm]
+    \draw[thick, ->] (0,0) node[left]{shell} -- (1.2,0) node[above]{\texttt{fork}} -- (8.4,0) node[above]{\texttt{waitpid} returns} -- (11,0) node[right]{prompt};
+    \draw[thick, dashed] (1.2,0) -- (8.4,0);
+    \fill (1.2,0) circle (1.5pt);
+    \draw[thick, ->] (1.2,0) -- (1.6,-0.9) -- (2.8,-0.9) node[below]{setup fds} -- (4.2,-0.9) node[below]{\texttt{execvp}} -- (8.0,-0.9) node[below]{\texttt{exit}};
+    \draw[thick, accent] (4.2,-0.9) -- (8.0,-0.9);
+    \node[accent] at (6.1,-0.6) {new program image};
+    \draw[->, warn, thick] (8.0,-0.9) -- node[right]{\texttt{SIGCHLD}} (8.4,-0.05);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item Between \texttt{fork} and \texttt{exec} the child runs \emph{shell code} in its own process: the place to set up redirections, pipes, process group and signal mask --- without touching the shell's own state.
+    \item Why not a single ``spawn'' call? Separation lets the same two primitives express every redirection and pipeline. (\texttt{posix\_spawn} exists and avoids copying page tables; the shell lab uses \texttt{fork}.)
+    \item Foreground: the shell waits. Background (\texttt{\&}): it does not, and must reap the child later.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{File descriptors: three tables}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, y=0.55cm]
+    \node at (0.5,2.0) {\textbf{descriptor table}};
+    \node at (0.5,1.3) {(per process)};
+    \foreach \i in {0,...,4} { \node[cell] (d\i) at (0.5,-\i) {fd \i}; }
+    \node at (4.5,2.0) {\textbf{open-file table}};
+    \node at (4.5,1.3) {(shared by all)};
+    \node[box, fill=gray!10, minimum width=26mm] (f1) at (4.5,-0.5) {terminal: pos, flags, refcnt 3};
+    \node[box, fill=gray!10, minimum width=26mm] (f2) at (4.5,-2.5) {out.txt: pos 0, refcnt 1};
+    \node[box, fill=gray!10, minimum width=26mm] (f3) at (4.5,-4) {pipe write end, refcnt 1};
+    \node at (8.8,2.0) {\textbf{v-node table}};
+    \node[box, fill=accent!15, minimum width=20mm] (v1) at (8.8,-0.5) {tty inode};
+    \node[box, fill=accent!15, minimum width=20mm] (v2) at (8.8,-2.5) {out.txt inode};
+    \node[box, fill=accent!15, minimum width=20mm] (v3) at (8.8,-4) {pipe buffer};
+    \draw[->] (d0.east) -- (f1.west); \draw[->] (d1.east) -- (f2.west); \draw[->] (d2.east) -- (f1.west);
+    \draw[->] (d3.east) -- (f1.west); \draw[->] (d4.east) -- (f3.west);
+    \draw[->] (f1) -- (v1); \draw[->] (f2) -- (v2); \draw[->] (f3) -- (v3);
+  \end{tikzpicture}
+  \vspace{1mm}
+  \begin{itemize}
+    \footnotesize
+    \item The \textbf{file position} lives in the open-file entry: descriptors that share an entry (after \texttt{dup} or \texttt{fork}) share the offset (CS:APP \S10.8).
+    \item \texttt{dup2(oldfd, newfd)} makes \texttt{newfd} point where \texttt{oldfd} points (closing \texttt{newfd} first). Here: \texttt{dup2(fd\_of\_out.txt, 1)} done, then the original closed.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Redirection: \texttt{cmd > out.txt}}
+\begin{lstlisting}[language=C]
+pid_t pid = fork();
+if (pid == 0) {
+    int fd = open("out.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) { perror("out.txt"); _exit(1); }
+    if (dup2(fd, STDOUT_FILENO) < 0) { perror("dup2"); _exit(1); }
+    close(fd);                         /* fd 1 keeps the file open */
+    execvp(argv[0], argv);
+    perror(argv[0]); _exit(127);
+}
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item The redirection happens \emph{in the child}, after \texttt{fork} and before \texttt{exec}. The shell's own fd 1 is untouched.
+    \item The program never knows: it writes to fd 1 as always. That is the point of the uniform descriptor interface.
+    \item \texttt{<} is the same with \texttt{O\_RDONLY} and fd 0; \texttt{2>} uses fd 2. Mode \texttt{0666} is filtered by the umask.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Pipes: \texttt{ls | wc -l}}
+  \begin{columns}[T]
+    \begin{column}{0.58\textwidth}
+\begin{lstlisting}[language=C]
+int pfd[2];
+if (pipe(pfd) < 0) { perror("pipe"); exit(1); }
+pid_t a = fork();
+if (a == 0) {                           /* ls  */
+    dup2(pfd[1], STDOUT_FILENO);
+    close(pfd[0]); close(pfd[1]);
+    execlp("ls", "ls", (char *)NULL);
+    _exit(127);
+}
+pid_t b = fork();
+if (b == 0) {                           /* wc  */
+    dup2(pfd[0], STDIN_FILENO);
+    close(pfd[0]); close(pfd[1]);
+    execlp("wc", "wc", "-l", (char *)NULL);
+    _exit(127);
+}
+close(pfd[0]); close(pfd[1]);   /* parent too! */
+waitpid(a, NULL, 0); waitpid(b, NULL, 0);
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[box, fill=ok!15] (ls) at (0,0) {ls};
+        \node[box, fill=gray!10, minimum width=16mm] (p) at (0,-1.2) {kernel pipe buffer};
+        \node[box, fill=ok!15] (wc) at (0,-2.4) {wc -l};
+        \draw[arr] (ls) -- node[right]{fd 1 $\to$ \texttt{pfd[1]}} (p);
+        \draw[arr] (p) -- node[right]{\texttt{pfd[0]} $\to$ fd 0} (wc);
+      \end{tikzpicture}
+      \footnotesize
+      \begin{itemize}
+        \item \texttt{read} on a pipe returns 0 (EOF) only when \emph{every} write end is closed.
+        \item Leave one open (in the parent or in \texttt{wc} itself) and \texttt{wc} waits forever.
+        \item A full buffer blocks the writer; a write with no readers raises \texttt{SIGPIPE}.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Process groups and job control}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[box, fill=accent!20] (sh) at (0,0) {shell\\ pgid 20};
+    \node[box, fill=ok!15] (j1) at (4,0.8) {\texttt{ls | wc}\\ pgid 32 (fg)};
+    \node[box, fill=gray!10] (j2) at (4,-0.8) {\texttt{sleep 100 \&}\\ pgid 40 (bg)};
+    \node[box, fill=warn!15] (tty) at (10,0.8) {terminal\\ fg pgid = 32};
+    \draw[arr] (sh) -- (j1); \draw[arr] (sh) -- (j2);
+    \draw[arr, warn] (tty) -- node[above]{Ctrl-C: \texttt{SIGINT} to group 32} (j1);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item Every pipeline is a \textbf{job}: one process group. The shell calls \texttt{setpgid(pid, pgid)} in both parent and child (whichever runs first wins the race harmlessly).
+    \item The terminal driver sends \texttt{SIGINT} (Ctrl-C) and \texttt{SIGTSTP} (Ctrl-Z) to the \emph{foreground} group only. \texttt{tcsetpgrp} chooses it.
+    \item A background job that reads the terminal gets \texttt{SIGTTIN}. \texttt{kill(-pgid, sig)} signals a whole group.
+    \item A shell with full job control (CMU \texttt{tsh}) needs all of this; check the \texttt{sh61} handout for which parts it requires.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Signals: a software exception}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[box, fill=gray!10] (s) at (0,0) {sender: kernel\\ or \texttt{kill()}};
+    \node[draw, minimum width=34mm, minimum height=5mm, fill=warn!15] (pend) at (4.4,0.35) {pending: 0 1 0 0 1 \ldots};
+    \node[draw, minimum width=34mm, minimum height=5mm, fill=accent!15] (blk) at (4.4,-0.35) {blocked: 0 0 0 0 1 \ldots};
+    \node[box, fill=ok!15, minimum width=28mm] (r) at (9.4,0) {on return to user mode:\\ deliver lowest\\ pending \& $\lnot$blocked};
+    \draw[arr] (s) -- node[above]{set bit} (pend.west);
+    \draw[arr] (pend.east) -- (r);
+    \draw[arr] (blk.east) -- (r);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item A signal is \emph{sent} by setting a bit in the destination's pending vector. It is \emph{received} when the kernel, about to return to that process in user mode, finds a pending, unblocked signal.
+    \item One bit per signal type: \textbf{standard signals do not queue}. Five children exiting may produce one \texttt{SIGCHLD}.
+    \item Actions: terminate, terminate + core dump, stop, continue, ignore, or run a user \textbf{handler}. \texttt{SIGKILL} and \texttt{SIGSTOP} cannot be caught or blocked.
+    \item The handler runs on the process's stack, interrupting whatever the main flow was doing --- possibly in the middle of \texttt{malloc} or \texttt{printf}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Signals a shell must know (x86-64 Linux numbers)}
+  \centering
+  \footnotesize
+  \begin{tabular}{@{}rlll@{}}
+    \toprule
+    No. & Name & Default & Typical cause \\
+    \midrule
+    2 & \texttt{SIGINT} & terminate & Ctrl-C to the foreground group \\
+    9 & \texttt{SIGKILL} & terminate (cannot catch) & \texttt{kill -9} \\
+    11 & \texttt{SIGSEGV} & terminate + core & invalid memory reference (Class 10) \\
+    13 & \texttt{SIGPIPE} & terminate & write to a pipe with no reader \\
+    15 & \texttt{SIGTERM} & terminate & polite \texttt{kill} \\
+    17 & \texttt{SIGCHLD} & ignore & a child stopped or terminated \\
+    18 & \texttt{SIGCONT} & continue & \texttt{fg}, \texttt{bg} \\
+    19 & \texttt{SIGSTOP} & stop (cannot catch) & debugger, \texttt{kill -STOP} \\
+    20 & \texttt{SIGTSTP} & stop & Ctrl-Z \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+
+  Numbers vary across architectures and systems; always use the names (\texttt{man 7 signal}).
+\end{frame}
+
+\begin{frame}[fragile]{Writing a safe handler}
+\begin{lstlisting}[language=C]
+static volatile sig_atomic_t children_done = 0;
+
+static void on_sigchld(int sig) {
+    (void)sig;
+    int saved = errno;                         /* waitpid may change errno */
+    while (waitpid(-1, NULL, WNOHANG) > 0)     /* reap ALL: signals do not queue */
+        children_done++;
+    errno = saved;
+}
+int install(void) {
+    struct sigaction sa = {0};
+    sa.sa_handler = on_sigchld;
+    sigemptyset(&sa.sa_mask);                  /* extra signals blocked in handler */
+    sa.sa_flags = SA_RESTART;                  /* restart interrupted slow syscalls */
+    return sigaction(SIGCHLD, &sa, NULL);
+}
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item Call only \textbf{async-signal-safe} functions (\texttt{man 7 signal-safety}): \texttt{write}, \texttt{waitpid}, \texttt{\_exit} are; \texttt{printf}, \texttt{malloc}, \texttt{exit} are not.
+    \item Shared flags: \texttt{volatile sig\_atomic\_t}. Prefer \texttt{sigaction} to \texttt{signal}: its semantics are portable.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{The classic race: the child exits before you record it}
+  \begin{columns}[T]
+    \begin{column}{0.56\textwidth}
+\begin{lstlisting}[language=C]
+sigset_t mask, prev;
+sigemptyset(&mask);
+sigaddset(&mask, SIGCHLD);
+sigprocmask(SIG_BLOCK, &mask, &prev); /* 1 */
+pid_t pid = fork();
+if (pid == 0) {
+    sigprocmask(SIG_SETMASK, &prev, NULL);
+    execvp(argv[0], argv); _exit(127);
+}
+addjob(pid);                          /* 2 */
+sigprocmask(SIG_SETMASK, &prev, NULL); /* 3 */
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \footnotesize
+      \textbf{Bug without step 1} (CS:APP \S8.5.6): the child runs and exits first; the \texttt{SIGCHLD} handler calls \texttt{deletejob(pid)} for a job not yet added; then the main flow calls \texttt{addjob(pid)} for a dead child. The job list now holds a ghost forever.
+      \vspace{2mm}
+
+      \textbf{Fix:} block \texttt{SIGCHLD} \emph{before} \texttt{fork} (1), record the job (2), then unblock (3). A \texttt{SIGCHLD} that arrived meanwhile is pending and is delivered at step 3. The child unblocks before \texttt{exec} because masks are inherited.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Waiting for a signal without a race}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+/* WRONG: lost wake-up */
+while (!fg_done)
+    pause();   /* signal may land between
+                  the test and pause() */
+
+/* WRONG: correct but burns a core */
+while (!fg_done) ;
+
+/* RIGHT: SIGCHLD blocked on entry */
+while (!fg_done)
+    sigsuspend(&prev);  /* atomically
+       unblock, sleep, re-block */
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item With \texttt{pause}, if the handler runs after the test but before \texttt{pause}, the flag is set and nothing will wake the process: it sleeps forever.
+        \item \texttt{sigsuspend(\&prev)} replaces the mask with \texttt{prev} and sleeps \emph{as one step}, so the signal cannot slip into the gap (CS:APP \S8.5.7).
+        \item \texttt{fg\_done} is a \texttt{volatile sig\_atomic\_t} set by the handler.
+        \item The same ``check-then-sleep must be atomic'' problem returns with threads in Class 14 --- condition variables solve it there.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Structure of a shell (\texttt{sh61}-style)}
+  \footnotesize
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \textbf{Grammar levels} (outer to inner):
+      \begin{enumerate}
+        \item \emph{list}: conditionals separated by \texttt{;} or \texttt{\&} (background)
+        \item \emph{conditional}: pipelines joined by \texttt{\&\&}, \texttt{||}
+        \item \emph{pipeline}: commands joined by \texttt{|}
+        \item \emph{command}: words and redirections
+      \end{enumerate}
+      \vspace{1mm}
+      \texttt{a \&\& b | c ; d \&} runs \texttt{a}, then (if it succeeded) \texttt{b | c}, then starts \texttt{d} in the background.
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \textbf{Execution rules:}
+      \begin{itemize}
+        \item A pipeline's status is its \emph{last} command's status.
+        \item \texttt{\&\&} runs the right side iff the left exited with 0; \texttt{||} iff non-zero.
+        \item A background conditional runs in its own child (a subshell), so the shell does not block on its \texttt{\&\&} chain.
+        \item \texttt{cd} must run \emph{in the shell}: a child's \texttt{chdir} dies with the child.
+        \item Reap background zombies (e.g., \texttt{waitpid(-1, \ldots, WNOHANG)} before each prompt or in a \texttt{SIGCHLD} handler).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Cost reasoning}
+  \begin{itemize}
+    \item \textbf{\texttt{fork}} copies page tables and kernel structures, not data pages (copy-on-write), so its cost grows with the parent's \emph{mapped} memory. A shell is small; a big server forking per request is not.
+    \item \textbf{\texttt{exec}} discards the address space and maps the new binary; the real cost appears later as page faults while the program touches its code and data.
+    \item \textbf{Context switches} and signal delivery each cross into the kernel and disturb caches and the TLB.
+    \item \textbf{Pipes} copy every byte twice (writer $\to$ kernel buffer $\to$ reader) and block on a full buffer.
+    \item \texttt{posix\_spawn}/\texttt{vfork} skip the page-table copy for the fork-then-exec case.
+  \end{itemize}
+  \keyidea{No timings here: measure \texttt{fork}+\texttt{exec}+\texttt{wait} round trips yourself with \texttt{perf stat} or \texttt{clock\_gettime} on your machine, for a small and a large parent.}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{Ignoring return values:} \texttt{fork} returns $-1$ when out of processes; \texttt{execvp} returns only on failure --- always follow it with \texttt{\_exit}.
+    \item \textbf{\texttt{exit} in the child after a failed \texttt{exec}:} flushes a copy of the parent's \texttt{stdio} buffers; output appears twice.
+    \item \textbf{Unclosed pipe ends:} the reader never sees EOF; the pipeline hangs.
+    \item \textbf{Assuming signals queue:} reap in a loop with \texttt{WNOHANG}.
+    \item \textbf{Unsafe handlers:} \texttt{printf} or \texttt{malloc} in a handler can deadlock or corrupt state if the main flow was inside them.
+    \item \textbf{Forgetting \texttt{errno}:} a handler that calls \texttt{waitpid} clobbers the main flow's \texttt{errno} unless it saves and restores it.
+    \item \textbf{Interrupted syscalls:} without \texttt{SA\_RESTART}, a slow \texttt{read} may fail with \texttt{EINTR}.
+  \end{itemize}
+  \pitfall{Ordering is never guaranteed between parent and child. If your program's output depends on who runs first, it has a race, even if it ``always works'' on your machine.}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{
+    \textbf{Lab 11 --- \texttt{Labs/lab-11-processes-signals-shell/}}
+    \begin{itemize}
+      \item CS 61 \textbf{Pset 4 Shell}: \texttt{sh61} with commands, \texttt{;}, \texttt{\&\&}/\texttt{||}, pipes, background jobs, redirections, \texttt{cd}. \url{https://cs61.seas.harvard.edu/site/2026/Shell/}
+      \item Then CMU \textbf{Shell Lab} (\texttt{tsh}): job control with \texttt{fg}, \texttt{bg}, \texttt{jobs} and correct \texttt{SIGCHLD}/\texttt{SIGINT}/\texttt{SIGTSTP} handling (\url{http://csapp.cs.cmu.edu/3e/labs.html}).
+      \item Short alternative: Cornell CS 3410 A9 \emph{Subprocess}.
+    \end{itemize}
+    Measurable output: the pset's test suite passing; for \texttt{tsh}, identical output to the reference shell on every trace file.
+  }
+\end{frame}
+
+\begin{frame}{Readings}
+  \footnotesize
+  \begin{itemize}
+    \reading{CS:APP 3e \S8.4 \emph{Process Control}, \S8.5 \emph{Signals}, \S8.6--8.8}{main}
+    \reading{CS:APP 3e \S10.8 \emph{Sharing Files}, \S10.9 \emph{I/O Redirection}}{descriptors}
+    \reading{CS:APP 3e \S12.1 \emph{Concurrent Programming with Processes}, \S12.2 (I/O multiplexing)}{context}
+    \reading{Kerrisk, TLPI ch.~20--22 (signals), ch.~24--28 (process creation, termination, monitoring, execution)}{reference}
+    \reading{Kerrisk, TLPI ch.~34 \emph{Process Groups, Sessions, and Job Control}, ch.~44 \emph{Pipes and FIFOs}}{shell}
+    \reading{Stevens \& Rago, APUE 3e ch.~7 \emph{Process Environment}, ch.~8 \emph{Process Control}, ch.~9 \emph{Process Relationships}, ch.~10 \emph{Signals}}{reference}
+    \reading{Tanenbaum \& Bos, \emph{Modern Operating Systems} 4e \S2.1 (processes)}{OS view}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item Draw the process graph of \texttt{fork(); fork(); printf("x");}. How many \texttt{x}? Which orders are possible?
+    \item Why does \texttt{printf("a"); fork(); printf("\textbackslash n");} print \texttt{a} twice when stdout is a file?
+    \item After \texttt{dup2(fd, 1)}, do fd and 1 share a file position? Why?
+    \item In \texttt{ls | wc -l}, which process holds an open write end if the parent forgets to close \texttt{pfd[1]}, and what happens?
+    \item Three children exit while \texttt{SIGCHLD} is blocked. How many times does the handler run after unblocking?
+    \item Why must the child restore the signal mask before \texttt{execvp}?
+    \item Why can \texttt{cd} not be run in a child process?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item A process is a private address space plus a logical control flow; the kernel multiplexes them with context switches.
+    \item \texttt{fork} duplicates, \texttt{exec} replaces, \texttt{waitpid} reaps; the gap between \texttt{fork} and \texttt{exec} is where a shell configures the child.
+    \item Descriptors point into a shared open-file table; \texttt{dup2} and \texttt{pipe} build redirection and pipelines.
+    \item Signals are bits in a pending vector, delivered on return to user mode; they do not queue.
+    \item Handlers must be async-signal-safe; races are closed with \texttt{sigprocmask} and \texttt{sigsuspend}.
+  \end{itemize}
+\end{frame}
+
+\end{document}

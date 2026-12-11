@@ -1,0 +1,583 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 03 --- Objects in Memory, Pointers and Undefined Behaviour}
+\subtitle{C and C++ through Computer Systems}
+\author{Self-study course}
+\date{}
+
+\begin{document}
+
+\frame{\titlepage}
+
+\begin{frame}{Where this sits}
+\begin{itemize}
+  \item \textbf{Previous class (02):} what bit patterns mean as integers and floats.
+  \item \textbf{This class:} where objects live, how big they are, how pointers address them
+        --- and what happens when a program breaks the rules.
+  \item \textbf{Next class (04):} C++ objects --- constructors, destructors, RAII, move.
+  \item \textbf{Model course:} Harvard CS 61, Unit 1 \emph{Data representation}: arrays,
+        structs and unions (CS:APP3e \S3.8--3.9), memory bugs (\S9.11), plus the
+        \emph{undefined behaviour} readings by Regehr and Lattner that CS 61 assigns
+        because the textbook gets integer overflow wrong.
+  \item \textbf{Also mirrors:} Brown CSCI 0300 Lab 2 (Debugging) and Section 3 (Sanitizers).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Learning goals}
+\begin{enumerate}
+  \item Place every kind of C object (code, literals, globals, locals, heap) in the process
+        address space and state its storage duration.
+  \item Compute sizes, offsets and padding of structs from alignment rules.
+  \item Compute addresses for pointer arithmetic and multi-dimensional arrays, and read the
+        matching x86-64 addressing modes.
+  \item Explain the difference between arrays and pointers; type punning; strict aliasing.
+  \item Classify undefined behaviour and explain how optimisers exploit it.
+  \item Use AddressSanitizer, UBSan, MSan and Valgrind, and read their reports.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Motivation: a check that disappears}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+int nullchk(int *p) {
+    int x = *p;        // dereference first
+    if (!p)            // ...then check
+        return -1;
+    return x;
+}
+\end{lstlisting}
+\begin{lstlisting}
+nullchk:            # gcc 15.2 -O2, AT&T
+    movl  (%rdi), %eax
+    ret             # the if is gone
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item Dereferencing a null pointer is UB. After \texttt{*p} executes, the compiler may
+        assume \texttt{p != NULL}, so \texttt{if (!p)} is dead code.
+  \item This exact pattern caused a Linux kernel vulnerability in 2009 (the \texttt{tun}
+        driver, CVE-2009-1897).
+  \item At \texttt{-O0} the check survives: the bug ``appears'' only in release builds.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{Undefined behaviour is a contract: you promise it never happens; the compiler
+optimises on that promise.}
+\end{frame}
+
+\begin{frame}{The address space of a Linux process}
+\begin{columns}[c]
+\begin{column}{0.44\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, seg/.style={draw, minimum width=34mm, align=center}, >=Stealth]
+  \node[seg, minimum height=6mm, fill=gray!30] (k) at (0,5.4) {kernel (inaccessible)};
+  \node[seg, minimum height=8mm, fill=accent!15] (st) at (0,4.7) {user stack};
+  \node[seg, minimum height=7mm, fill=white, draw=gray, dashed] (g1) at (0,3.95) {};
+  \node[seg, minimum height=7mm, fill=ok!15] (mm) at (0,3.25) {mmap region\\shared libraries};
+  \node[seg, minimum height=7mm, fill=white, draw=gray, dashed] (g2) at (0,2.55) {};
+  \node[seg, minimum height=7mm, fill=warn!15] (hp) at (0,1.85) {heap};
+  \node[seg, minimum height=5mm, fill=gray!10] (bss) at (0,1.25) {\texttt{.bss}};
+  \node[seg, minimum height=5mm, fill=gray!10] (dat) at (0,0.75) {\texttt{.data}};
+  \node[seg, minimum height=5mm, fill=gray!10] (ro) at (0,0.25) {\texttt{.rodata}};
+  \node[seg, minimum height=5mm, fill=gray!10] (tx) at (0,-0.25) {\texttt{.text}};
+  \node[seg, minimum height=4mm, fill=gray!40] (z) at (0,-0.7) {unmapped (null page)};
+  \draw[->, thick] (st.south) -- ++(0,-0.4) node[right, pos=0.5] {grows down};
+  \draw[->, thick] (hp.north) -- ++(0,0.4) node[right, pos=0.5] {grows up (\texttt{brk})};
+  \node[left] at (st.west) {\texttt{\%rsp}};
+  \node[left] at (z.south west) {0};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.53\textwidth}
+\footnotesize
+\begin{tabular}{@{}ll@{}}
+\toprule
+C entity & Lives in\\
+\midrule
+functions & \texttt{.text} (read + execute)\\
+string literals, \texttt{const} globals & \texttt{.rodata} (read only)\\
+initialised globals / \texttt{static} & \texttt{.data}\\
+zero or uninitialised globals & \texttt{.bss} (no file space)\\
+\texttt{malloc} (small) & heap\\
+\texttt{malloc} (large), \texttt{mmap} & mmap region\\
+local variables & stack (or only registers)\\
+\bottomrule
+\end{tabular}
+\vspace{0.4em}
+
+\footnotesize With ASLR the stack, heap, mmap and (for PIE) text start addresses are
+randomised on every run (Class 06). Inspect a live map with
+\texttt{cat /proc/<pid>/maps}.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Storage duration and lifetime}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+int counter;          // static duration
+const char *msg = "hi"; // literal: static
+
+int *bad(void) {
+    int x = 42;       // automatic
+    return &x;        // dangling!
+}
+
+int *ok(void) {
+    int *p = malloc(sizeof *p); // allocated
+    if (p) *p = 42;
+    return p;         // caller frees
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{Static}: whole program. \textbf{Automatic}: until the block exits.
+        \textbf{Allocated}: \texttt{malloc} to \texttt{free}. \textbf{Thread}: \texttt{\_Thread\_local}.
+  \item Using an object after its lifetime is UB even if the bytes are still there.
+  \item gcc warns (\texttt{-Wreturn-local-addr}) and at \texttt{-O2} compiles \texttt{bad}
+        to \texttt{xorl \%eax,\%eax; ret} --- it returns a null pointer on purpose, so the
+        bug crashes early.
+  \item Modifying a string literal is UB: it lives in \texttt{.rodata}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Alignment and padding}
+\begin{lstlisting}[language=C]
+struct S { char c; int i; char d; long l; };  // sizeof 24
+struct T { long l; int i; char c; char d; };  // sizeof 16
+\end{lstlisting}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, b/.style={draw, minimum height=6mm, inner sep=0pt, anchor=west}]
+  \def\u{0.52}
+  \node[anchor=east] at (-0.1,0) {\texttt{S}};
+  \node[b, fill=accent!20, minimum width=1*\u cm] at (0,0) {c};
+  \node[b, fill=gray!20, minimum width=3*\u cm] at (1*\u,0) {pad};
+  \node[b, fill=ok!20, minimum width=4*\u cm] at (4*\u,0) {i};
+  \node[b, fill=accent!20, minimum width=1*\u cm] at (8*\u,0) {d};
+  \node[b, fill=gray!20, minimum width=7*\u cm] at (9*\u,0) {pad};
+  \node[b, fill=warn!20, minimum width=8*\u cm] at (16*\u,0) {l};
+  \foreach \x in {0,4,8,9,16,24} \node[above] at (\x*\u,0.3) {\x};
+  \node[anchor=east] at (-0.1,-1.0) {\texttt{T}};
+  \node[b, fill=warn!20, minimum width=8*\u cm] at (0,-1.0) {l};
+  \node[b, fill=ok!20, minimum width=4*\u cm] at (8*\u,-1.0) {i};
+  \node[b, fill=accent!20, minimum width=1*\u cm] at (12*\u,-1.0) {c};
+  \node[b, fill=accent!20, minimum width=1*\u cm] at (13*\u,-1.0) {d};
+  \node[b, fill=gray!20, minimum width=2*\u cm] at (14*\u,-1.0) {pad};
+  \foreach \x in {0,8,12,13,14,16} \node[below] at (\x*\u,-1.3) {\x};
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item Each type of size $K$ (here 1, 4, 8) must start at an address that is a multiple
+        of $K$ (x86-64 ABI). The struct's alignment is the largest member alignment.
+  \item Padding goes \emph{between} members and at the \emph{end}, so that in an array every
+        element stays aligned. Ordering members largest-first minimises padding.
+  \item C guarantees members appear in declaration order; \texttt{offsetof(S, l)} $= 16$.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Arrays and pointer arithmetic}
+\small
+For \texttt{T A[N]} at address $x_A$ with $L = $ \texttt{sizeof(T)}:\quad
+\texttt{\&A[i]} $= x_A + L\cdot i$. \quad For \texttt{T D[R][C]}:\quad
+\texttt{\&D[i][j]} $= x_D + L\,(C\cdot i + j)$ (row-major).
+\vspace{0.3em}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+long get(long *a, long i)
+{ return a[i]; }
+int get2(int A[][5], long i, long j)
+{ return A[i][j]; }
+\end{lstlisting}
+\begin{lstlisting}
+get:                        # gcc 15.2 -O2
+    movq  (%rdi,%rsi,8), %rax   # a + 8i
+    ret
+get2:
+    leaq  (%rsi,%rsi,4), %rax   # 5i
+    leaq  (%rdi,%rax,4), %rax   # A + 20i
+    movl  (%rax,%rdx,4), %eax   # + 4j
+    ret
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{itemize}
+  \item \texttt{p + i} advances by $i$ \emph{elements}, not bytes; the scale factor 1, 2, 4,
+        8 is built into the addressing mode \texttt{(base,index,scale)}.
+  \item Pointer subtraction gives elements: \texttt{\&a[7] - \&a[2] == 5}
+        (\texttt{ptrdiff\_t}).
+  \item Valid pointers: into an object or \emph{one past its end}; anything else --- even
+        without dereferencing --- is UB.
+  \item The row length 5 must be known at compile time (or use a VLA parameter
+        \texttt{int A[][n]}).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Arrays are not pointers}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+int  a[5];
+int *p = a;      // decays to &a[0]
+
+sizeof a;        // 20: whole array
+sizeof p;        // 8: a pointer
+&a + 1;          // +20 bytes: int (*)[5]
+
+void f(int a[5]) // a is an int*:
+{ sizeof a; }    // 8, not 20
+
+char s1[] = "hi"; // array of 3, writable
+char *s2  = "hi"; // points into .rodata
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item An array expression \emph{decays} to a pointer to its first element, except in
+        \texttt{sizeof}, unary \texttt{\&} and string-literal initialisers.
+  \item A parameter declared as an array \emph{is} a pointer: the length is lost
+        (\texttt{-Wsizeof-array-argument} warns).
+  \item \texttt{extern int *x;} in one file with \texttt{int x[10];} in another is a
+        classic bug: the linker matches names, not types (van der Linden, ch.\ 4).
+  \item \texttt{s1[0] = 'H'} is fine; \texttt{s2[0] = 'H'} is UB (usually a segfault).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Effective type and strict aliasing}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C]
+int alias(int *i, float *f) {
+    *i = 1;
+    *f = 0.0f;
+    return *i;    // reload *i?
+}
+\end{lstlisting}
+\begin{lstlisting}
+alias:                # gcc 15.2 -O2
+    movl  $1, (%rdi)
+    movl  $1, %eax    # no reload: returns 1
+    movl  $0x00000000, (%rsi)
+    ret
+\end{lstlisting}
+\end{column}
+\begin{column}{0.49\textwidth}
+\small
+\begin{itemize}
+  \item An object may be accessed only through an lvalue of its own (compatible) type, a
+        signed/unsigned variant, a qualified version, or a \emph{character type}
+        (C17 \S6.5p7).
+  \item So an \texttt{int*} and a \texttt{float*} are assumed not to overlap: the store to
+        \texttt{*f} cannot change \texttt{*i}.
+  \item Call \texttt{alias(\&x, (float*)\&x)} and you get 1, not the bits of
+        \texttt{0.0f}. At \texttt{-O0} you get 0.
+  \item Escape hatch: \texttt{-fno-strict-aliasing} (the Linux kernel uses it).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Type punning done right}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}[language=C]
+float f = 1.0f;
+uint32_t bad = *(uint32_t *)&f; // UB
+
+uint32_t good;                  // C and C++
+memcpy(&good, &f, sizeof good); // 0x3F800000
+
+union { float f; uint32_t u; } p
+    = { .f = 1.0f };
+uint32_t u = p.u;  // OK in C, UB in C++
+\end{lstlisting}
+\begin{lstlisting}[language=C++]
+auto v = std::bit_cast<std::uint32_t>(f);
+                                 // C++20
+\end{lstlisting}
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{memcpy} of a known small size is not a call: at \texttt{-O2} Linux gcc
+        turns it into one register move (\texttt{movd \%xmm0, \%eax}, typical output).
+  \item C allows reading a different union member than the last one written (the bytes are
+        reinterpreted); C++ does not.
+  \item \texttt{char*}/\texttt{unsigned char*} may inspect any object's bytes --- that is
+        how \texttt{memcpy} itself is allowed.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{A taxonomy of undefined behaviour}
+\small
+\begin{tabular}{@{}p{0.2\textwidth}p{0.42\textwidth}p{0.3\textwidth}@{}}
+\toprule
+Class & Examples & Caught by\\
+\midrule
+Spatial memory & out-of-bounds read/write, buffer overflow, bad pointer arithmetic &
+ASan, Valgrind (heap)\\
+Temporal memory & use after \texttt{free}, double \texttt{free}, use after scope / return &
+ASan, Valgrind\\
+Uninitialised & reading an indeterminate local or \texttt{malloc} block & MSan (clang),
+Valgrind\\
+Arithmetic & signed overflow, shift $\ge$ width, division by 0, \texttt{INT\_MIN / -1} &
+UBSan\\
+Type & strict-aliasing violation, misaligned access & UBSan (\texttt{alignment});
+aliasing mostly not\\
+Pointer & null dereference, invalid comparison or subtraction & UBSan (\texttt{null}),
+crash\\
+Concurrency & data race & TSan (Class 14)\\
+\bottomrule
+\end{tabular}
+\vspace{0.5em}
+
+ASan, MSan and TSan cannot be combined in one build; ASan + UBSan can.
+\end{frame}
+
+\begin{frame}[fragile]{How optimisers exploit UB}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+// 1. signed counter: assumed not to wrap
+for (int i = 0; i <= n; i++) s += a[i];
+
+// 2. overflow check removed
+if (x + 100 < x) overflow();
+
+// 3. shift by 32 "cannot happen"
+uint32_t r = v << k;        // k == 32 ?
+
+// 4. out-of-bounds read "cannot happen"
+int table[4];
+int exists(int v) {
+  for (int i = 0; i <= 4; i++)
+    if (table[i] == v) return 1;
+  return 0;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item (1) gcc widens \texttt{i} to a 64-bit pointer increment and computes the trip count
+        $n+1$ up front --- valid only because \texttt{i} cannot overflow.
+  \item (2) For signed \texttt{x}, \texttt{x + 100 < x} folds to \texttt{false}.
+  \item (3) After the shift, the compiler may assume \texttt{k < 32} elsewhere.
+  \item (4) Reading \texttt{table[4]} is UB, so the loop must exit through
+        \texttt{return 1} first: gcc 15.2 \texttt{-O2} compiles \texttt{exists} to
+        \texttt{movl \$1, \%eax; ret}.
+  \item Regehr: UB is a \emph{precondition} of every operation; Lattner: it is what makes
+        C fast.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{How AddressSanitizer works}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, c/.style={draw, minimum width=5mm, minimum height=5mm, inner sep=0pt}]
+  \foreach \i in {0,...,3} \node[c, fill=warn!40] at (\i*0.5,0) {};
+  \foreach \i in {4,...,8} \node[c, fill=ok!30] at (\i*0.5,0) {};
+  \foreach \i in {9,...,11} \node[c, fill=warn!40] at (\i*0.5,0) {};
+  \node[anchor=west] at (-0.25,1.0) {application memory};
+  \node at (1.0,0.55) {redzone};
+  \node at (3.0,0.55) {40-byte object};
+  \node at (5.0,0.55) {redzone};
+  \draw[decorate, decoration={brace, mirror}] (1.75,-0.35) -- (2.25,-0.35);
+  \node at (2.0,-0.65) {8 bytes};
+  \node[c, fill=ok!30, minimum width=6mm] (sh) at (2.0,-1.4) {\texttt{00}};
+  \draw[->] (2.0,-0.8) -- (sh.north);
+  \node[anchor=west] at (2.5,-1.4) {1 shadow byte};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item Every 8 bytes of application memory map to 1 \emph{shadow} byte:
+        $\mathit{shadow} = (\mathit{addr} \gg 3) + \mathit{offset}$.
+  \item Shadow 0: all 8 bytes addressable; $k \in 1..7$: first $k$ addressable;
+        negative: poisoned (redzone, freed, \dots).
+  \item The compiler instruments each load/store with a shadow check; \texttt{malloc} adds
+        redzones; \texttt{free} poisons and quarantines the block.
+  \item Cost: more memory and run time --- measure it on your lab code; never ship it.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Reading an ASan report}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+// gcc -g -O1 -fsanitize=address oob.c
+#include <stdlib.h>
+int main(void) {
+    int *a = malloc(10 * sizeof(int));
+    int s = a[10];   // past the end
+    free(a);
+    a[0] = s;        // after free
+    return 0;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.52\textwidth}
+\small
+The first bad access aborts the run with a report that contains:
+\begin{enumerate}
+  \item A header naming the bug class:
+        \texttt{ERROR: AddressSanitizer: heap-buffer-overflow}.
+  \item The access: \texttt{READ of size 4}, the address, and the stack trace (file:line
+        with \texttt{-g}).
+  \item Where that address sits: just past a 40-byte region, and the stack that
+        \emph{allocated} the region.
+  \item A shadow-memory dump around the address, with a legend.
+\end{enumerate}
+Fix line 5 and rerun: the next report is \texttt{heap-use-after-free}, with three stacks
+--- the access, the \texttt{free}, and the original \texttt{malloc}.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{UBSan, MSan and Valgrind}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+// gcc -g -fsanitize=undefined ub.c
+#include <limits.h>
+int main(void) {
+    int x = INT_MAX;
+    x = x + 1;        // signed overflow
+    int k = 33;
+    return 1 << k;    // shift too large
+}
+\end{lstlisting}
+\footnotesize UBSan prints, and by default keeps running:\\
+\texttt{ub.c:5:11: runtime error: signed integer overflow: 2147483647 + 1 cannot be
+represented in type 'int'} and a second \texttt{shift exponent 33 is too large} error.
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item UBSan: cheap checks inserted at each risky operation; use
+        \texttt{-fno-sanitize-recover=all} to abort at the first error.
+  \item MSan (clang only, \texttt{-fsanitize=memory}): tracks initialisation bit by bit,
+        reports \texttt{use-of-uninitialized-value} where a branch or a call depends on it.
+        Every linked library must be instrumented.
+  \item Valgrind memcheck: no recompilation; runs the binary on a synthetic CPU. Reports
+        \texttt{Invalid read of size 4}, \texttt{Conditional jump or move depends on
+        uninitialised value(s)}, and leaks at exit. Much slower than ASan; misses stack and
+        global overflows.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked exercise: layout and addresses}
+\small
+On x86-64 Linux, \texttt{struct P \{ short s; double d; char c[3]; int *p; \};} and
+\texttt{int A[4][6]} at $x_A = \texttt{0x1000}$.
+\begin{enumerate}
+  \item Offsets and \texttt{sizeof(struct P)}?
+  \item Address of \texttt{A[2][3]}? Of \texttt{\&A[1] + 1}? Value of \texttt{\&A[3][5] - \&A[0][0]}?
+  \item In \texttt{struct P arr[10];}, where does \texttt{arr[3].p} start (relative to \texttt{arr})?
+\end{enumerate}
+\pause
+\textbf{Answers.}
+(1) \texttt{s} at 0 (2 bytes), pad 2--7, \texttt{d} at 8, \texttt{c} at 16--18, pad 19--23,
+\texttt{p} at 24; size 32 (multiple of 8).
+(2) $\texttt{0x1000} + 4(6\cdot2 + 3) = \texttt{0x1000} + 60 = \texttt{0x103C}$;
+\texttt{\&A[1] + 1} $=$ \texttt{\&A[2]} $= \texttt{0x1000} + 48 = \texttt{0x1030}$;
+$6\cdot3 + 5 = 23$ elements.
+(3) $3 \cdot 32 + 24 = 120$ bytes.
+\end{frame}
+
+\begin{frame}{Pitfalls}
+\begin{itemize}
+  \item Reading assembly or crashes as ``what UB does'': the next compiler version may do
+        something else.
+  \item Off-by-one loops (\texttt{i <= n}) and \texttt{strcpy} into a buffer one byte too
+        small (forgotten \texttt{'\textbackslash 0'}).
+  \item Returning or storing the address of a local; using a pointer after \texttt{realloc}
+        moved the block.
+  \item Casting pointers between unrelated types to reinterpret data.
+  \item \texttt{sizeof} on an array parameter; \texttt{sizeof(ptr)} instead of
+        \texttt{sizeof(*ptr)} in \texttt{malloc}.
+  \item Assuming \texttt{malloc} memory is zeroed, or that a freed block is gone.
+  \item Testing only with sanitizers off --- run the test suite under ASan+UBSan in CI.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+\labbox{\textbf{Lab 03} --- \texttt{Labs/lab-03-memory-pointers-ub/}
+\begin{itemize}
+  \item Brown CSCI 0300 \textbf{Lab 2 (Debugging)} and Section 3 \textbf{Working with
+        Sanitizers}, from \url{https://cs.brown.edu/courses/csci0300/s26/schedule/}.
+  \item Stanford CS107 \textbf{assign2 C Strings} (pointer and string handling).
+  \item Self-test: CS 61 \textbf{Test 1} (solutions public,
+        \url{https://cs61.seas.harvard.edu/site/2026/Test1/}).
+  \item Run everything under \texttt{-fsanitize=address,undefined}; the lab README gives the
+        measurable target and deliverable.
+\end{itemize}}
+\end{frame}
+
+\begin{frame}{Readings}
+\begin{itemize}
+  \reading{CS:APP3e \S3.8 \emph{Array Allocation and Access}, \S3.9 \emph{Heterogeneous Data Structures}}{\S9.11 memory bugs}
+  \reading{Regehr, ``A Guide to Undefined Behavior in C and C++''}{\url{https://blog.regehr.org/archives/213}}
+  \reading{Lattner, ``What Every C Programmer Should Know About Undefined Behavior''}{LLVM blog, 2011, 3 parts}
+  \reading{Gustedt, \emph{Modern C}}{ch.\ 11 \emph{Pointers}, 12 \emph{The C memory model}, 13 \emph{Storage}}
+  \reading{Seacord, \emph{Effective C}}{ch.\ 2, 6 \emph{Dynamically Allocated Memory}, 11 \emph{Debugging, Testing, and Analysis}}
+  \reading{van der Linden, \emph{Expert C Programming}}{ch.\ 3 (declarations), 4, 9--10 (arrays vs.\ pointers)}
+  \reading{Seacord, \emph{Secure Coding in C and C++} 2e}{ch.\ 2 \emph{Strings}, ch.\ 5 \emph{Integer Security}}
+  \reading{Kernighan \& Ritchie}{ch.\ 5--6}
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+\begin{enumerate}
+  \item Which section holds \texttt{static int n;}? \texttt{static int m = 3;}?
+        \texttt{"abc"}?
+  \item Reorder \texttt{struct \{ char a; double b; char c; int d; \}} to minimise its size.
+        What size do you get?
+  \item Why may gcc compile \texttt{alias()} to return 1 without reloading?
+        Name two legal ways to read a \texttt{float}'s bits.
+  \item Why is computing \texttt{a + 11} for \texttt{int a[10]} UB even without dereferencing?
+  \item Which tool would you use for: uninitialised read; heap overflow; signed overflow; data
+        race; a binary you cannot recompile?
+  \item Explain the shadow-byte value 4 in ASan.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+\begin{itemize}
+  \item A process is a map of segments; each C object kind has a home and a storage
+        duration.
+  \item Alignment drives padding; order members largest-first.
+  \item Pointer arithmetic scales by element size; x86-64 addressing modes implement it
+        directly.
+  \item Arrays decay to pointers but are not pointers; parameters lose the length.
+  \item Strict aliasing lets the compiler keep values in registers; pun with
+        \texttt{memcpy} or \texttt{std::bit\_cast}.
+  \item UB is a promise you make to the optimiser; sanitizers check the promise at run time
+        --- build and test with them every day.
+\end{itemize}
+\end{frame}
+
+\end{document}
