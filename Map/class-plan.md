@@ -105,7 +105,7 @@ Weighting: about 1–2 weeks per unit, 24 weeks in total (cadence in [[Aula/COUR
 - **Practice:** CS:APP ch. 10 practice problems; CS 61 Storage exercises; Test 4
 
 ## Unit 13: C++ II: templates, the STL and the cost model
-- **Rules:** [[rules/13_cpp-templates-stl]] · **Deck:** [[Aula/class-13/class-13-cpp-templates-stl.pdf]] · **Lab:** [[Labs/lab-13-cpp-templates-stl/README|none public (pending decision)]]
+- **Rules:** [[rules/13_cpp-templates-stl]] · **Deck:** [[Aula/class-13/class-13-cpp-templates-stl.pdf]] · **Lab:** [[Labs/lab-13-cpp-templates-stl/README|original lab: small_vector<T, N>]]
 - **Model course:** Columbia W4995 lectures 10–17
 - **Read:** Tour ch. 6–13; EMC++ ch. 1–4, 6; MEC++ Items 28–29; MCD ch. 1–3, 7; CHP ch. 4–6, 8, 10
 - **Practice:** MXC++ Items 1–11; Sedgewick Parts 1–4 exercises

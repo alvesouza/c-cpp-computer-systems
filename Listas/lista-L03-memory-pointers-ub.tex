@@ -1,0 +1,660 @@
+% =============================================================================
+% L03 --- Objects in memory, pointers and undefined behaviour: exercise list with answer key
+% (one source, two PDFs).
+%
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L03-memory-pointers-ub.tex          (list)
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L03-memory-pointers-ub-gabarito \
+%            "\def\buildkey{}\input{lista-L03-memory-pointers-ub.tex}"                          (answer key)
+% Run each twice; check: pdffonts <pdf> (all Type 1, uni = yes).
+% Programs in the solutions: Listas/check/L03/ (compiled and run with MSYS2 gcc 15.2).
+% Numbers: python Listas/check/L03-check.py
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage[hyphens]{url}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{C and C++ through Computer Systems}
+\newcommand{\listatema}{L03 --- Objects in memory, pointers and undefined behaviour}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L03\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+\setlength{\emergencystretch}{3em}
+
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+
+% ====================== CODE ======================
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,
+  breaklines=true,frame=single,framerule=0.3pt,rulecolor=\color{black!40},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  showstringspaces=false,upquote=true,tabsize=4,
+  literate={-}{-}1}  % keep the hyphen a plain ASCII '-' when copied
+\lstdefinestyle{c}{language=C}
+\lstdefinestyle{cpp}{language=C++}
+\lstdefinestyle{asm}{language={[x86masm]Assembler}}
+
+\newcommand{\csapp}{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (Global Edition, 2015)}
+\newcommand{\gustedt}{Gustedt, \textit{Modern C} (Manning, 2020)}
+\newcommand{\seacord}{Seacord, \textit{Effective C: An Introduction to Professional C Programming}, 1st ed.\ (No Starch, 2020)}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\noindent\textbf{Instructions.} Ten questions on Unit 03 (\path{rules/03_memory-pointers-ub.md},
+deck \path{Aula/class-03/class-03-memory-pointers-ub.tex}): arrays and pointer arithmetic,
+structure layout and alignment, storage duration and lifetime, strict aliasing and the families of
+undefined behaviour. Questions 1--8 are book exercises, reproduced verbatim from the book PDF (code
+re-typeset); Questions 9--10 are original. Assume x86-64 Linux (LP64: \texttt{long} and pointers are
+8 bytes) unless a question says otherwise. Every program in the solutions is in
+\texttt{Listas/check/L03/} and was compiled and run with MSYS2 MinGW-w64 gcc 15.2 on Windows; every
+number is reproduced by \texttt{Listas/check/L03-check.py}. Windows is LLP64 (\texttt{long} is 4
+bytes), so the check programs write \texttt{long long} where the books write \texttt{long}. Show your
+steps.\par}
+
+% ---------------------------------------------------------------- Q1
+\questao{Sizes and element addresses of arrays (basic).}
+\fonte{\csapp, ch.~3, \S3.8.1, Practice Problem 3.36, printed pp.~292--293 [PDF pp.~292--293]; solution in
+the book (chapter-end ``Solutions to Practice Problems'', p.~377).}
+Consider the following declarations:
+\begin{lstlisting}[style=c]
+int    P[5];
+short Q[2];
+int    **R[9];
+double *S[10];
+short *T[2];
+\end{lstlisting}
+Fill in the following table describing the element size, the total size, and the address of element
+$i$ for each of these arrays.
+\begin{center}\small
+\begin{tabular}{ccccc}
+\toprule
+Array & Element size & Total size & Start address & Element $i$\\
+\midrule
+\texttt{P} & & & $x_{\mathtt P}$ & \\
+\texttt{Q} & & & $x_{\mathtt Q}$ & \\
+\texttt{R} & & & $x_{\mathtt R}$ & \\
+\texttt{S} & & & $x_{\mathtt S}$ & \\
+\texttt{T} & & & $x_{\mathtt T}$ & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $x_A$: start address of array $A$; $L$: size in bytes of the element type.
+\end{notacao}
+\passo{1}{An array \texttt{T A[N]} occupies $L\cdot N$ contiguous bytes and element $i$ is at
+$x_A + L\cdot i$ (\S3.8.1).}
+\passo{2}{Element sizes on x86-64: \texttt{int} 4, \texttt{short} 2, and \emph{every} pointer
+(\texttt{int **}, \texttt{double *}, \texttt{short *}) 8 bytes. What a pointer points to does not change
+its own size.}
+\begin{center}\small
+\begin{tabular}{ccccc}
+\toprule
+Array & Element size & Total size & Start address & Element $i$\\
+\midrule
+\texttt{P} & 4 & 20 & $x_{\mathtt P}$ & $x_{\mathtt P}+4i$\\
+\texttt{Q} & 2 & 4  & $x_{\mathtt Q}$ & $x_{\mathtt Q}+2i$\\
+\texttt{R} & 8 & 72 & $x_{\mathtt R}$ & $x_{\mathtt R}+8i$\\
+\texttt{S} & 8 & 80 & $x_{\mathtt S}$ & $x_{\mathtt S}+8i$\\
+\texttt{T} & 8 & 16 & $x_{\mathtt T}$ & $x_{\mathtt T}+8i$\\
+\bottomrule
+\end{tabular}
+\end{center}
+\passo{3 --- check}{\texttt{check/L03/q01\_arrays.c} prints \texttt{sizeof a[0]}, \texttt{sizeof a} and
+\texttt{(char*)\&a[1] - (char*)\&a[0]} for each array; observed output (gcc 15.2): P 4/20/4, Q 2/4/2,
+R 8/72/8, S 8/80/8, T 8/16/8. Agrees with the book's solution.}
+\par\textbf{Answer.} Element sizes 4, 2, 8, 8, 8; total sizes 20, 4, 72, 80, 16; element $i$ at
+$x+4i$, $x+2i$, $x+8i$, $x+8i$, $x+8i$.
+\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``Array access''; deck frame ``Arrays and pointer
+arithmetic''; CS:APP 3e \S3.8.1.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Pointers as function arguments: a cyclic shift (basic).}
+\fonte{\gustedt, ch.~11, \S11.1.1, exercise [Exs 1], printed p.~171 [PDF p.~188]; no answer given.}
+Write a function that receives pointers to three objects and that shifts the values of these objects
+cyclically.
+\begin{refmaterial}
+The exercise is attached to the book's \texttt{double\_swap} example in the same section (printed
+pp.~170--171 [PDF pp.~187--188]):
+\begin{lstlisting}[style=c]
+void double_swap(double* p0, double* p1) {
+  double tmp = *p0;
+  *p0 = *p1;
+  *p1 = tmp;
+}
+\end{lstlisting}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{Like \texttt{double\_swap}, the function receives the \emph{addresses} of the caller's
+objects, so it can change the objects themselves; a function taking three \texttt{double} values
+would only change its own copies.}
+\passo{2}{A cyclic shift $(a,b,c)\to(b,c,a)$ needs one temporary: save the first value, move each
+value one place down, put the saved value last.}
+\begin{lstlisting}[style=c]
+/* Shifts the values cyclically: (*p0,*p1,*p2) <- (*p1,*p2,old *p0).
+   All three must point to valid double objects; aliasing is allowed. */
+void double_rotate(double *p0, double *p1, double *p2) {
+    double tmp = *p0;
+    *p0 = *p1;
+    *p1 = *p2;
+    *p2 = tmp;
+}
+\end{lstlisting}
+\passo{3 --- check}{\texttt{check/L03/q02\_rotate.c}: with $a,b,c = 1,2,3$ the call
+\texttt{double\_rotate(\&a, \&b, \&c)} printed \texttt{2 3 1}; the asserts pass. Because every read
+happens before the write that could overwrite it, the code is also correct when two pointers alias
+(\texttt{double\_rotate(\&a, \&a, \&c)} on $(2,\cdot,1)$ gave $a=1$, $c=2$, asserted).}
+\par\textbf{Answer.} The function above; call it as \texttt{double\_rotate(\&d0, \&d1, \&d2)}.
+\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``Pointer validity''; Gustedt ch.~11, \S11.1.1.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Repairing a use-after-free (basic).}
+\fonte{\seacord, ch.~6 ``Dynamically Allocated Memory'', Exercises, item 1, printed p.~118 [PDF p.~148];
+no answer given.}
+Repair the use-after-free defect from Listing 6-4.
+\begin{refmaterial}
+Listing 6-4 and the sentence that introduces it (printed p.~108 [PDF p.~138]): ``In Listing 6-4, taken
+from an actual application, the argument to \texttt{close} is invalid, because the storage formerly
+pointed to by \texttt{dirp} has been reclaimed by the second call to \texttt{free}:''
+\begin{lstlisting}[style=c]
+#include <dirent.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+int closedir(DIR *dirp) {
+  free(dirp->d_buf);
+  free(dirp);
+  return close(dirp->d_fd);  // dirp has already been freed
+}
+\end{lstlisting}
+Listing 6-4: Accessing already freed memory
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1 --- the defect}{After \texttt{free(dirp)} the lifetime of \texttt{*dirp} has ended and the
+value of \texttt{dirp} itself is indeterminate; reading \texttt{dirp->d\_fd} is a temporal memory
+error (heap-use-after-free). It ``usually works'' only because \texttt{free} rarely overwrites the
+block at once, which is why such bugs go unnoticed.}
+\passo{2 --- the fix}{Copy what is still needed out of the object \emph{before} freeing it, and free
+in the reverse order of ownership (inner buffer, then the descriptor structure):}
+\begin{lstlisting}[style=c]
+int closedir(DIR *dirp) {
+  int fd = dirp->d_fd;       /* read while *dirp is still alive */
+  free(dirp->d_buf);
+  free(dirp);
+  return close(fd);
+}
+\end{lstlisting}
+(Closing first, \texttt{int r = close(dirp->d\_fd);} then the two \texttt{free} calls and
+\texttt{return r;}, is an equally correct repair.)
+\passo{3 --- check}{\texttt{DIR} is opaque and MinGW has no \texttt{d\_fd}/\texttt{d\_buf} members,
+so \texttt{check/L03/q03\_closedir.c} runs the same fix on a stand-in \texttt{struct \{int d\_fd; char
+*d\_buf;\}} with a recording \texttt{close}; observed: \texttt{closedir returned 0, closed fd 42}. On
+Linux, the original listing built with \texttt{-fsanitize=address} would be reported as
+\texttt{heap-use-after-free}; that run needs Linux (MinGW gcc has no ASan runtime) and was not done
+here.}
+\par\textbf{Answer.} Save \texttt{dirp->d\_fd} in a local before \texttt{free(dirp)} and pass the
+local to \texttt{close}.
+\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``UB families'' (temporal) and ``Tools''; deck frames
+``A taxonomy of undefined behaviour'', ``Reading an ASan report''; Seacord ch.~6, ``Avoiding
+Double-Free Vulnerabilities''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Scope versus object: \texttt{extern} inside a block (basic).}
+\fonte{\gustedt, ch.~13, \S13.2, exercise [Exs 4] on Listing 13.2, printed pp.~216--217 [PDF pp.~233--234];
+no answer given.}
+Which value is printed by this program?
+\begin{refmaterial}
+Listing 13.2, ``An example of shadowing with an \texttt{extern} variable'', and the sentence the
+exercise is attached to: ``This program has three declarations for variables named \texttt{i}, but only two
+definitions: the declaration and definition on line 6 shadows the one on line 3. In turn, declaration
+line 8 shadows line 6, but it refers to the same object as the object defined on line 3.''
+\begin{lstlisting}[style=c,numbers=left,numberstyle=\tiny]
+#include <stdio.h>
+
+unsigned i = 1;
+
+int main(void) {
+  unsigned i = 2;                     /* A new object */
+  if (i) {
+    extern unsigned i;                /* An existing object */
+    printf("%u\n", i);
+  } else {
+    printf("%u\n", i);
+  }
+}
+\end{lstlisting}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{The condition \texttt{if (i)} is evaluated where the visible \texttt{i} is the automatic one of
+line 6, value 2: true, so the first branch runs.}
+\passo{2}{Inside that block, line 8 redeclares \texttt{i} with \texttt{extern}. This does not create an
+object: it names the object with external linkage, the file-scope \texttt{i} of line 3 (static
+storage duration, value 1), and it shadows the local \texttt{i} for the rest of the block.}
+\passo{3 --- check}{\texttt{check/L03/q04\_extern\_shadow.c} (the listing verbatim) printed
+\texttt{1}.}
+\par\textbf{Answer.} It prints \texttt{1}. Scope (where a \emph{name} is visible) and storage duration
+(how long an \emph{object} lives) are different properties.
+\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``Storage durations''; deck frame ``Storage duration
+and lifetime''; Gustedt ch.~13, \S13.2.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Recovering array dimensions from assembly (medium).}
+\fonte{\csapp, ch.~3, \S3.8.3, Practice Problem 3.38, printed pp.~295--296 [PDF pp.~295--296]; solution in
+the book (p.~377).}
+Consider the following source code, where \texttt{M} and \texttt{N} are constants declared with
+\texttt{\#define}:
+\begin{lstlisting}[style=c]
+long P[M][N];
+long Q[N][M];
+
+long sum_element(long i, long j) {
+    return P[i][j] + Q[j][i];
+}
+\end{lstlisting}
+In compiling this program, \textsc{gcc} generates the following assembly code:
+\begin{lstlisting}
+    long sum_element(long i, long j)
+    i in %rdi, j in %rsi
+1   sum_element:
+2     leaq    0(,%rdi,8), %rdx
+3     subq    %rdi, %rdx
+4     addq    %rsi, %rdx
+5     leaq    (%rsi,%rsi,4), %rax
+6     addq    %rax, %rdi
+7     movq    Q(,%rdi,8), %rax
+8     addq    P(,%rdx,8), %rax
+9     ret
+\end{lstlisting}
+Use your reverse engineering skills to determine the values of \texttt{M} and \texttt{N} based on this
+assembly code.
+\begin{refmaterial}
+Equation 3.1 (\S3.8.3, printed p.~294): for an array declared as \texttt{T D[R][C];}, array element
+\texttt{D[i][j]} is at memory address $\&D[i][j] = x_D + L(C\cdot i + j)$, where $L$ is the size of data
+type \texttt{T} in bytes.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $x_P, x_Q$: start addresses; $L = 8$ (size of \texttt{long}).
+\end{notacao}
+\passo{1 --- annotate}{Lines 2--4: \texttt{\%rdx} $= 8i - i + j = 7i + j$. Lines 5--6: \texttt{\%rdi}
+$= i + 5j$. Line 7 reads $M[x_Q + 8(5j + i)]$; line 8 adds $M[x_P + 8(7i + j)]$.}
+\passo{2 --- match Equation 3.1}{\texttt{P[i][j]} is at $x_P + 8(N i + j)$, so $N = 7$.
+\texttt{Q[j][i]} is at $x_Q + 8(M j + i)$, so $M = 5$.}
+\passo{3 --- check}{\texttt{check/L03/q05\_sum\_element.c} defines \texttt{M 5}, \texttt{N 7} (with
+\texttt{long long}, since MinGW's \texttt{long} is 4 bytes). \texttt{gcc -O1 -S -mabi=sysv} (System V
+registers, as in the book) produced \texttt{leaq 0(,\%rdi,8),\%rdx; subq \%rdi,\%rdx; addq
+\%rsi,\%rdx; leaq (\%rsi,\%rsi,4),\%rax; addq \%rdi,\%rax}, then loads scaled by 8 from \texttt{Q} and
+\texttt{P}: the same arithmetic as the book (the Windows PE target addresses the globals RIP-relative,
+\texttt{leaq Q(\%rip),\%rcx}, instead of \texttt{Q(,\%rdi,8)}). \texttt{L03-check.py} confirms
+$(M,N)=(5,7)$ is the only pair matching both index formulas. Agrees with the book.}
+\par\textbf{Answer.} $M = 5$, $N = 7$.
+\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``Array access''; deck frame ``Arrays and pointer
+arithmetic''; CS:APP 3e \S3.8.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{A nested structure and the code that accesses it (medium).}
+\fonte{\csapp, ch.~3, \S3.9.1, Practice Problem 3.41, printed p.~304 [PDF p.~304]; solution in the book
+(p.~379) --- but see the note in the solution: the on-disk Global Edition prints an offset that
+contradicts the book's own alignment rule.}
+Consider the following structure declaration:
+\begin{lstlisting}[style=c]
+struct test {
+    short *p;
+    struct {
+         short x;
+         short y;
+    } s;
+    struct test *next;
+};
+\end{lstlisting}
+This declaration illustrates that one structure can be embedded within another, just as arrays can be
+embedded within structures and arrays can be embedded within arrays.
+
+The following procedure (with some expressions omitted) operates on this structure:
+\begin{lstlisting}[style=c]
+void st_init(struct test *st) {
+    st->s.y =           ;
+    st->p    =          ;
+    st->next =          ;
+}
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item What are the offsets (in bytes) of the following fields?\\
+\texttt{p}: \quad \texttt{s.x}: \quad \texttt{s.y}: \quad \texttt{next}:
+\item How many total bytes does the structure require?
+\item The compiler generates the following assembly code for \texttt{st\_init}:
+\begin{lstlisting}
+    void st_init(struct test *st)
+    st in %rdi
+1   st_init:
+2     movl     8(%rdi), %eax
+3     movl     %eax, 10(%rdi)
+4     leaq     10(%rdi), %rax
+5     movq     %rax, (%rdi)
+6     movq     %rdi, 12(%rdi)
+7     ret
+\end{lstlisting}
+On the basis of this information, fill in the missing expressions in the code for \texttt{st\_init}.
+\end{enumerate}
+\begin{refmaterial}
+The alignment rule of \S3.9.3 (printed p.~309): ``any primitive object of $K$ bytes must have an
+address that is a multiple of $K$'', with $K=1$ for \texttt{char}, 2 for \texttt{short}, 4 for
+\texttt{int}, \texttt{float}, and 8 for \texttt{long}, \texttt{double}, \texttt{char *}.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{A --- offsets}{\texttt{p} is a pointer: offset 0, 8 bytes. The inner structure has two
+\texttt{short}s (size 4, alignment 2) and starts at 8: \texttt{s.x} at 8, \texttt{s.y} at 10. It ends at
+12, but \texttt{next} is a pointer and needs an address that is a multiple of 8, so 4 bytes of
+padding follow and \texttt{next} is at \textbf{16}.}
+\passo{B --- size}{$16 + 8 = 24$ bytes (already a multiple of the structure's alignment, 8).}
+\passo{C --- the code}{Line 2 reads \texttt{st->s.x} (offset 8), line 3 stores it in \texttt{st->s.y}
+(offset 10); line 4 computes \texttt{\&st->s.y} and line 5 stores it in \texttt{st->p}; line 6 stores
+\texttt{st} itself into \texttt{st->next}:}
+\begin{lstlisting}[style=c]
+void st_init(struct test *st) {
+    st->s.y  = st->s.x;
+    st->p    = &(st->s.y);
+    st->next = st;
+}
+\end{lstlisting}
+\passo{Note on the book}{The Global Edition on disk prints line 6 as \texttt{movq \%rdi, 12(\%rdi)}
+and its solution (p.~379) gives \texttt{next} at offset 12 and a total of 20 bytes. Both contradict
+the alignment rule the book states in \S3.9.3 (an 8-byte pointer at offset 12 is misaligned, and 20 is
+not a multiple of 8). \texttt{check/L03/q06\_st\_init.c} prints \texttt{p=0 s.x=8 s.y=10 next=16
+sizeof=24 align=8}, and \texttt{gcc -O1 -S -mabi=sysv} on it emits \texttt{movzwl 8(\%rdi),\%eax;
+movw \%ax,10(\%rdi); leaq 10(\%rdi),\%rax; movq \%rax,(\%rdi); movq \%rdi,16(\%rdi)}: the store to
+\texttt{next} is at 16. (gcc copies the \texttt{short} with \texttt{movzwl}/\texttt{movw}; the book's
+\texttt{movl} pair copies 4 bytes.) The C body is the same either way.}
+\par\textbf{Answer.} A: \texttt{p} 0, \texttt{s.x} 8, \texttt{s.y} 10, \texttt{next} 16. B: 24 bytes.
+C: \texttt{st->s.y = st->s.x; st->p = \&(st->s.y); st->next = st;}
+\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``Alignment''; deck frame ``Alignment and padding'';
+CS:APP 3e \S\S3.9.1, 3.9.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Offsets, sizes and alignment of five structures (medium).}
+\fonte{\csapp, ch.~3, \S3.9.3, Practice Problem 3.44, printed p.~311 [PDF p.~311]; solution in the book
+(p.~381) --- the on-disk Global Edition solution has errors in A and E (see the solution).}
+For each of the following structure declarations, determine the offset of each field, the total size
+of the structure, and its alignment requirement for x86-64:
+\begin{enumerate}[label=\Alph*.]
+\item \texttt{struct P1 \{ short i; int c; int *j; short *d; \};}
+\item \texttt{struct P2 \{ int i[2]; char c[8]; short s[4]; long *j; \};}
+\item \texttt{struct P3 \{ long w[2]; int *c[2] \};}
+\item \texttt{struct P4 \{ char w[16]; char *c[2] \};}
+\item \texttt{struct P5 \{ struct P4 a[2]; struct P1 t \};}
+\end{enumerate}
+\begin{refmaterial}
+The alignment rule of \S3.9.3 quoted in Question 6 (a $K$-byte primitive at a multiple of $K$; $K = 2$
+for \texttt{short}, 4 for \texttt{int}, 8 for \texttt{long} and pointers). The missing semicolons
+in C--E are in the book.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item A structure's alignment is the largest alignment of its members; its size is rounded up to a
+multiple of that alignment (so arrays of it stay aligned).
+\end{notacao}
+\passo{A}{\texttt{i} at 0 (2 bytes); \texttt{c} needs 4: pad 2--3, \texttt{c} at 4; \texttt{j} at 8;
+\texttt{d} at 16; size 24, alignment 8.}
+\passo{B}{\texttt{i} at 0 (8 bytes), \texttt{c} at 8 (8 bytes), \texttt{s} at 16 (8 bytes), \texttt{j}
+at 24; size 32, alignment 8.}
+\passo{C}{\texttt{w} at 0 (16 bytes), \texttt{c} at 16 (16 bytes); size 32, alignment 8.}
+\passo{D}{\texttt{w} at 0 (16 bytes), \texttt{c} at 16; size 32, alignment 8.}
+\passo{E}{\texttt{a} is two \texttt{P4} of 32 bytes: offsets 0--63; \texttt{t} (a \texttt{P1},
+alignment 8) at 64; size $64+24 = 88$, alignment 8.}
+\passo{Check and note on the book}{\texttt{check/L03/q07\_align.c} (with \texttt{long long} for
+\texttt{long}) printed: \texttt{P1: i=0 c=4 j=8 d=16 size=24 align=8}; \texttt{P2: 0 8 16 24, 32, 8};
+\texttt{P3: 0 16, 32, 8}; \texttt{P4: 0 16, 32, 8}; \texttt{P5: a=0 t=64 size=88 align=8}. The
+Global Edition solution on disk gives P1 as \texttt{c} at 2, \texttt{j} at 6, \texttt{d} at 14, total 16,
+and P5 as \texttt{t} at 24, total 40: both ignore the alignment rule (an \texttt{int} at offset 2,
+pointers at 6 and 14) and, for E, the fact that \texttt{a} holds two 32-byte \texttt{P4}s. B, C, D agree
+with the book.}
+\par\textbf{Answer.} P1: 0, 4, 8, 16; 24 bytes; align 8. P2: 0, 8, 16, 24; 32; 8. P3: 0, 16; 32; 8.
+P4: 0, 16; 32; 8. P5: 0, 64; 88; 8.
+\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``Alignment''; deck frames ``Alignment and padding'',
+``Worked exercise: layout and addresses''; CS:APP 3e \S3.9.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{Reordering fields to minimise padding (medium).}
+\fonte{\csapp, ch.~3, \S3.9.3, Practice Problem 3.45, printed pp.~311--312 [PDF pp.~311--312]; solution in
+the book (pp.~381--382) --- the on-disk Global Edition solution to part A/B has errors (see the
+solution).}
+Answer the following for the structure declaration
+\begin{lstlisting}[style=c]
+struct {
+  int    *a;
+  float b;
+  char   c;
+  short d;
+  long   e;
+  double f;
+  int      g;
+  char     *h;
+} rec;
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item What are the byte offsets of all the fields in the structure?
+\item What is the total size of the structure?
+\item Rearrange the fields of the structure to minimize wasted space, and then show the byte offsets
+and total size for the rearranged structure.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{A}{\texttt{a} 0 (8); \texttt{b} 8 (4) $\to$ 12; \texttt{c} 12 (1) $\to$ 13; \texttt{d} needs a
+multiple of 2: 14 (2) $\to$ 16; \texttt{e} 16; \texttt{f} 24; \texttt{g} 32 (4) $\to$ 36; \texttt{h}
+needs 8: 40.}
+\passo{B}{$40 + 8 = 48$, a multiple of 8: no tail padding. Waste: 1 byte (offset 13) $+$ 4 bytes
+(36--39) $= 5$ bytes, since the fields sum to 43 bytes.}
+\passo{C}{Sort by decreasing alignment (all sizes are powers of 2): \texttt{a, h, f, e} (8 each) at 0, 8,
+16, 24; \texttt{b, g} (4) at 32, 36; \texttt{d} (2) at 40; \texttt{c} (1) at 42; data ends at 43,
+padded to 48. The minimum is 48 bytes: the fields need 43 bytes and the size must be a multiple of 8.
+So here the reordering moves all the waste to the tail but cannot shrink the structure.}
+\passo{Check and note on the book}{\texttt{check/L03/q07\_align.c} printed \texttt{rec: a=0 b=8 c=12
+d=14 e=16 f=24 g=32 h=40 size=48} and \texttt{rec2: a=0 h=8 f=16 e=24 b=32 g=36 d=40 c=42 size=48};
+\texttt{L03-check.py} asserts the same. The Global Edition solution on disk gives \texttt{d} at 16,
+\texttt{e} 24, \texttt{f} 32, \texttt{g} 40, \texttt{h} 48 and a total of 56: it aligns the 2-byte
+\texttt{short} to 4, contrary to \S3.9.3. Its part C (offsets 0, 8, 16, 24, 32, 36, 40, 42; 48 bytes)
+agrees with ours.}
+\par\textbf{Answer.} A: 0, 8, 12, 14, 16, 24, 32, 40. B: 48 bytes. C: order \texttt{a, h, f, e, b,
+g, d, c} at 0, 8, 16, 24, 32, 36, 40, 42; 48 bytes (5 bytes of tail padding).
+\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``Alignment'' (order fields large-to-small); deck frame
+``Alignment and padding''; CS:APP 3e \S3.9.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Strict aliasing: the optimiser assumes \texttt{int*} and \texttt{float*} do not alias (hard).}
+\origem{original exercise on effective type and strict aliasing, built on
+\texttt{rules/03\_memory-pointers-ub.md} ``Effective type / strict aliasing'' and the deck frames
+``Effective type and strict aliasing'' and ``Type punning done right''; Gustedt ch.~12, \S12.6
+``Effective types'', printed pp.~199--200.}
+Consider:
+\begin{lstlisting}[style=c]
+#include <stdio.h>
+
+__attribute__((noinline)) int set_and_read(int *ip, float *fp) {
+    *ip = 1;
+    *fp = 2.0f;
+    return *ip;
+}
+
+int main(void) {
+    int x = 0;
+    printf("%d\n", set_and_read(&x, (float *)&x));
+    return 0;
+}
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item Which rule does the call in \texttt{main} break, and what is the consequence?
+\item Predict the output at \texttt{-O0} and at \texttt{-O2} with gcc on x86-64 (\texttt{float} is IEEE
+binary32), and explain each.
+\item What does \texttt{-fno-strict-aliasing} change?
+\item Write a function \texttt{uint32\_t float\_bits(float f)} that returns the bit pattern of
+\texttt{f} with defined behaviour in C, and say what it compiles to.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Effective type: the declared type of an object (here \texttt{int} for \texttt{x}).
+\end{notacao}
+\passo{a}{\texttt{x} has effective type \texttt{int}; \texttt{*fp = 2.0f} accesses it through an
+lvalue of type \texttt{float}, which is neither its type, a qualified or signed/unsigned variant of
+it, nor a character type. That is undefined behaviour (C17 6.5p7). Because such an access ``cannot
+happen'' in a valid program, the compiler may assume that a store through \texttt{float*} never
+changes an \texttt{int} object.}
+\passo{b}{At \texttt{-O0} each statement goes to memory in order: the last store writes the bits of
+2.0f, \texttt{0x40000000}, and the reload returns them as an \texttt{int}: 1073741824. At \texttt{-O2}
+gcc forwards the value it stored with \texttt{*ip = 1} to the return, since the intervening
+\texttt{float} store cannot (by the rule) modify an \texttt{int}: the result is 1. Observed with
+\texttt{check/L03/q09\_aliasing.c}: \texttt{-O0} printed \texttt{1073741824 (0x40000000)},
+\texttt{-O2} printed \texttt{1 (0x00000001)}, and \texttt{gcc -O2 -S -mabi=sysv} shows
+\texttt{movl \$1,(\%rdi); movl \$1,\%eax; movl \$0x40000000,(\%rsi); ret}: the return value is the
+constant 1. No warning was printed with \texttt{-Wall -Wextra}.}
+\passo{c}{It tells gcc to assume any two pointers may alias; the \texttt{-O2} build then reloads and
+printed \texttt{1073741824} (observed). The program is still not valid C; the flag only makes this
+compiler's behaviour predictable.}
+\passo{d}{Copy the object representation; \texttt{memcpy} accesses bytes through a character type,
+which is always allowed:}
+\begin{lstlisting}[style=c]
+#include <stdint.h>
+#include <string.h>
+uint32_t float_bits(float f) { uint32_t u; memcpy(&u, &f, sizeof u); return u; }
+\end{lstlisting}
+At \texttt{-O2} the \texttt{memcpy} disappears: gcc 15.2 \texttt{-O2 -S} (native Windows x64 ABI,
+argument in \texttt{\%xmm0}) compiled the function to \texttt{movd \%xmm0, \%eax; ret}, a single
+register move (observed). (A quirk worth knowing: with \texttt{-mabi=sysv} on MinGW the same gcc kept
+a real \texttt{call memcpy}; on Linux, where System V is the native ABI, the builtin is expanded.) A union (\texttt{union \{float f; uint32\_t u;\}}) is also defined in C (not in C++,
+where \texttt{std::bit\_cast} is the tool). The check program printed \texttt{float\_bits(2.0f) =
+0x40000000}.
+\par\textbf{Answer.} (a) Effective-type (strict-aliasing) rule; UB. (b) \texttt{-O0}: 1073741824;
+\texttt{-O2}: 1 (the load is folded). (c) Restores the reload (prints 1073741824). (d) \texttt{memcpy}
+into a \texttt{uint32\_t}.
+\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``Effective type / strict aliasing''; deck frames
+``Effective type and strict aliasing'', ``Type punning done right''; Gustedt \S12.6.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Five bugs, five UB families, which tool catches each (hard).}
+\origem{original exercise on the taxonomy of undefined behaviour and on sanitizers, built on
+\texttt{rules/03\_memory-pointers-ub.md} ``UB families'', ``Tools'' and self-check question 4, and on
+the deck frames ``A taxonomy of undefined behaviour'', ``How AddressSanitizer works'' and ``UBSan, MSan
+and Valgrind''; CS:APP 3e \S9.11, printed pp.~906--911.}
+Each function contains one bug that is triggered by the argument shown:
+\begin{lstlisting}[style=c]
+int  read_past(int n) { int buf[8] = {0}; return buf[n]; }        /* (a) n == 8       */
+int *dangling(void)   { int local = 5; return &local; }           /* (b)              */
+void twice(void)      { char *p = malloc(16); free(p); free(p); } /* (c)              */
+int  uninit(int c)    { int x; if (c) x = 1; return x; }          /* (d) c == 0       */
+int  bump(int v)      { return v + 1; }                           /* (e) v == INT_MAX */
+\end{lstlisting}
+\begin{enumerate}[label=(\arabic*)]
+\item Name the class of bug (spatial, temporal, uninitialised read, arithmetic) for (a)--(e).
+\item For each, name the tool that reports it at run time: ASan, UBSan, MSan or Valgrind memcheck (more
+than one may apply).
+\item Which of them does \texttt{gcc -Wall -Wextra -O2} already flag at compile time?
+\item Why may (d) print \texttt{1} even though \texttt{x} was never written on that path?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1--2 --- classes and tools}{\par
+{\small\begin{tabular}{@{}p{0.15\linewidth}p{0.3\linewidth}p{0.45\linewidth}@{}}
+\toprule
+Bug & Class & Run-time tool\\
+\midrule
+(a) \texttt{buf[8]} & spatial (stack out-of-bounds read) & ASan (\texttt{stack-buffer-overflow}); UBSan \texttt{-fsanitize=bounds}\\
+(b) \texttt{\&local} & temporal (use-after-return) & ASan with \texttt{detect\_stack\_use\_after\_return}\\
+(c) \texttt{free} twice & temporal (double free) & ASan (\texttt{attempting double-free}); Valgrind\\
+(d) \texttt{x} unset & uninitialised read & MSan (clang only); Valgrind (when it affects a branch/output)\\
+(e) \texttt{INT\_MAX+1} & arithmetic (signed overflow) & UBSan (\texttt{signed-integer-overflow})\\
+\bottomrule
+\end{tabular}}\par
+Valgrind does not see (a) or (b): it tracks heap blocks, not stack-array bounds or dead frames. UBSan
+does not track memory state, so it misses (b)--(d).}
+\passo{3 --- compile-time}{Observed with \texttt{check/L03/q10\_taxonomy.c}: gcc 15.2 \texttt{-Wall
+-Wextra -O2} printed \path{warning: function returns address of local variable [-Wreturn-local-addr]}
+for (b) and \path{warning: pointer 'p' used after 'free' [-Wuse-after-free]} for (c); nothing for
+(a), (d), (e).}
+\passo{4 --- what the plain build does}{Running each case of the \texttt{-O2} build on MinGW: (a)
+printed \texttt{0}; (b) printed a null pointer (gcc replaces the returned address of a local by 0);
+(c) printed \texttt{freed twice} and exited 0 (the Windows CRT did not detect it in this run); (d)
+printed \texttt{1}; (e) printed \texttt{-2147483648}. None of these is ``the'' behaviour: all five are
+UB and a different compiler, flag or input may give anything.}
+\passo{5 --- UBSan on this machine}{MinGW gcc has no ASan/UBSan run-time library, but
+\texttt{-fsanitize=undefined -fsanitize-undefined-trap-on-error} needs none: a failed check executes
+\texttt{ud2}. Observed: cases (a) and (e) ended with exit code \texttt{0xC000001D} (illegal
+instruction, i.e. the trap fired); (b), (c), (d) ran as before. The ASan, MSan and Valgrind reports in
+the table need Linux (or WSL) and were not run here.}
+\passo{6 --- why (d) prints 1}{Reading an uninitialised automatic \texttt{int} whose address is never
+taken is undefined. The optimiser sees that the only value ever stored in \texttt{x} is 1 and may treat
+the other path as unreachable or merge the two, returning the constant 1 unconditionally. UB is a
+property of the whole execution: the compiler may reason backwards from it.}
+\par\textbf{Answer.} (a) spatial, ASan/UBSan-bounds; (b) temporal, ASan (use-after-return) and a gcc
+warning; (c) temporal, ASan/Valgrind and a gcc warning; (d) uninitialised read, MSan/Valgrind; (e)
+signed overflow, UBSan.
+\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``UB families'', ``Tools'', ``Common pitfalls''; deck
+frames ``A taxonomy of undefined behaviour'', ``How optimisers exploit UB'', ``UBSan, MSan and
+Valgrind''; GCC instrumentation options (\texttt{-fsanitize-undefined-trap-on-error}).}
+\end{sol}
+
+\end{document}

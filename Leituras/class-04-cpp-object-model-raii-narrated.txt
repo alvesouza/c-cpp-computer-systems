@@ -1,0 +1,325 @@
+Class 04. C plus plus for C programmers: the object model, RAII and move semantics. A narrated listening version.
+
+How to listen.
+
+This is the listening version of class 04 of the course C and C++ through Computer Systems. It follows the class slides and the unit rules file, with the same examples, re-voiced for the ear.
+
+The body has ten parts: one, where this class sits, and cleanup in C against C plus plus; two, member functions and class layout; three, layout with virtual functions; four, constructors and destructors as inserted calls; five, an RAII class for a C resource, and the special members with the rule of zero, three and five; six, MyString, deep copy and copy-and-swap; seven, value categories and move; eight, copy elision and exception safety; nine, Vec of T, a growable array from the machine up, and what all this costs; ten, a worked exercise counting special member calls. Then pitfalls, a spoken fact sheet, the routines described, the reading route, a self-test, a glossary, and the whole topic in five lines.
+
+Code is never read aloud. Class templates are spoken as "Vec of T". Operators are spoken by name. Where the slides show assembly, you hear what each instruction does.
+
+Part one. Where this sits.
+
+The previous class covered objects in memory, lifetimes, undefined behaviour and sanitizers, in C. In this class, C plus plus makes lifetimes executable: the compiler inserts constructor and destructor calls. We look at what it inserts and what it costs. The next class, 05, is x86-64 assembly, so we can read that inserted code.
+
+The model course is Columbia COMS W4995, C plus plus Deep Dive for C Programmers, Spring 2026, taught by Jae Woo Lee, lectures 01 to 07: C to C plus plus, the Basic-4, MyString, templates, a growable array, move semantics, and Vec of T. CS 61 is written in C plus plus but does not teach the object model; Columbia fills that gap.
+
+The goals. Explain member functions, this, and class layout in terms of C structs and functions, and read mangled names. Predict every constructor, destructor, copy and move that a snippet performs. Apply RAII and the rule of zero, three and five, and write a correct resource-owning class. Explain value categories, rvalue references, std move and copy elision. State the basic, strong and no-throw guarantees, and why no-except moves matter for std vector. And sketch Vec of T: three pointers, placement new, and explicit destruction.
+
+The motivation compares cleanup in the two languages.
+
+The C version of a function called process takes a path. It sets a return code to minus 1. It opens the file; if that fails, it jumps to the label out. It mallocs a 4096-byte buffer; if that fails, it jumps to close f. It calls parse; if parse fails, it jumps to free buf. Otherwise it sets the return code to 0 and falls through. The labels run in reverse order: free buf frees the buffer, close f closes the file, and out returns the code. Every new resource adds a label, and every early exit must pick the right one.
+
+The C plus plus version constructs a File object from the path, which throws on failure. It creates the buffer with make unique of a char array of 4096. If parse fails it returns minus 1, otherwise 0. At every exit, the unique pointer's destructor runs first, then the File's destructor, on every path, exceptions included.
+
+The key idea: RAII, which stands for resource acquisition is initialisation, ties each resource to an object whose destructor releases it. The compiler then emits the cleanup on every path, and you cannot forget one.
+
+Checklist for part one. You should be able to explain what the goto ladder in C does and how RAII replaces it.
+
+Part two. A member function is a function with a hidden pointer.
+
+The slide declares a struct Counter with one long long member n and a member function inc, defined as incrementing n. The same thing in C would be a function Counter inc that takes a pointer to struct Counter called this, and increments this arrow n.
+
+Compiled by g plus plus 15.2 at level two, the function's symbol is underscore Z N 7 Counter 3 inc E v, and its body is two instructions: add 1 to the 8-byte value at the address in rdi, which is this arrow n plus equals 1, and return.
+
+Four facts. This arrives in register rdi, exactly like a first pointer argument. The object holds only the data members, so the size of Counter is 8; functions and static members are not in the object. Name mangling encodes the scope and the parameter types: the symbol decodes, with the tool c plus plus filt, to Counter colon colon inc with no arguments. That is how overloading survives a linker that only knows names; that is class 07. And a class without virtual functions has the same layout as the C struct with the same members; this is called standard layout when access control is uniform.
+
+Checklist for part two. You should be able to say where this is passed, why the size of Counter is 8, and what mangling is for.
+
+Part three. Layout with virtual functions: the vptr.
+
+The slide declares a struct Base with a virtual destructor, a virtual const function f, and a long long member x. Its size is 16. Then a struct Der derived from Base, which overrides f and adds a long long member y. Its size is 24. And a function callf that takes a pointer to const Base and returns b arrow f.
+
+A Der object, from offset 0: at offset 0, the vptr, a pointer to the class's virtual table; at offset 8, x, the Base part; at offset 16, y.
+
+The vtable for Der lives in read-only data. Its entries, in order: the offset to top, which is 0; a pointer to the typeinfo for Der; then the slots. The vptr points at the first slot, not at the start of the table. At plus 0 from where the vptr points is the complete-object destructor of Der. At plus 8 is the deleting destructor of Der. At plus 16 is Der's f.
+
+callf compiles, in g plus plus 15.2 at level two, to two instructions: load the vptr from the address in rdi into rax, and then jump indirectly through the pointer stored 16 bytes past rax; that is a tail call through slot 2.
+
+The cost: one pointer per object, one table per class. A virtual call costs two dependent loads plus an indirect jump, and it usually blocks inlining. Instruction-level detail comes in class 06.
+
+Checklist for part three. You should be able to draw a Der object and its vtable, give the sizes 16 and 24, and describe the two instructions of a virtual call.
+
+Part four. Constructors and destructors are inserted calls.
+
+The slide traces a function g. It constructs an A called a: a call to the A constructor with the address of a. Then, in an inner block, it constructs a B called b from a: a call to the B constructor with the address of b and a. Then, if cond returns true, it returns; at that point the compiler runs the destructor of b, then the destructor of a. Otherwise it constructs a C called c, and calls work on c. If work throws, unwinding runs the destructors of c, b and a, in that order. If not, at the end of the inner block, the destructors of c and b run. Then g calls more, and at its closing brace, the destructor of a runs.
+
+The rules. A constructor runs when the object's lifetime begins; it turns raw storage into an object that satisfies its invariant. Destructors run in reverse order of construction at every scope exit: falling through, return, break, or exception unwinding. Members are constructed in declaration order, not in the order of the initialiser list, and destroyed in reverse; bases are constructed before members. Unwinding uses tables, in the sections eh frame and gcc except table: there is no cost on the path that does not throw, and an expensive search when an exception is thrown.
+
+The rules file frames it this way: an object is storage plus lifetime. Construction begins the lifetime and destruction ends it. For automatic objects the compiler emits destructor calls at every scope exit, including unwinding, and that is what makes RAII work.
+
+Checklist for part four. You should be able to list, for any exit point of g, the destructors that run and their order.
+
+Part five. An RAII class for a C resource.
+
+The slide's File class holds one member, a pointer to a C FILE. Its constructor takes a path and a mode, initialises the pointer by calling fopen, and if the pointer is null, throws a runtime error carrying the path. Its destructor closes the file if the pointer is not null. The copy constructor and the copy assignment are both deleted: no copies. The move constructor is marked no-except; it initialises its own pointer by exchanging the source's pointer with null, so it takes the source's pointer and leaves the source null. A get function returns the raw pointer.
+
+The reasoning. The invariant is that the pointer is an open file, or null after a move. Copying a file handle has no sensible meaning, so copy is deleted. Moving transfers ownership, and the source is left empty, so its destructor does nothing. A move assignment would swap the pointers. The alternative with zero code: a unique pointer to FILE with a custom deleter that calls fclose; prefer the rule of zero.
+
+The rules file gives the complete version, with a move assignment: if this is not the same object as the source, close the current file if any, then exchange the source's pointer with null and take it; return a reference to this. It also marks the move operations and get as no-except.
+
+Five point one. The special members and the rule of zero, three and five.
+
+There are six special members, each with its default behaviour. The default constructor takes no arguments and default-initialises the members. The destructor destroys the members in reverse. The copy constructor takes a const reference to T and copies member by member. The copy assignment operator takes a const reference and copy-assigns member by member. The move constructor takes an rvalue reference to T and moves member by member. The move assignment operator takes an rvalue reference and move-assigns member by member.
+
+The rule of zero: if the members manage themselves, such as std string, std vector or unique pointer, declare none of the five. The rule of three or five: if you write a destructor, you almost certainly own a raw resource and need the copy operations, and the moves, too.
+
+Two suppression rules. Declaring a destructor or a copy operation suppresses the implicit moves: the class silently copies instead of moving. And, from the rules file, declaring a move operation deletes the implicit copies.
+
+Checklist for part five. You should be able to write, in words, the five members of an owning class, and state which declarations suppress which implicit members.
+
+Part six. MyString: owning a buffer, deep copy.
+
+The slide's MyString holds a char pointer called data and a size t called len. The constructor takes a C string, defaulting to the empty string; it allocates a char array of the string's length plus 1 with new, records the length, and copies length plus 1 bytes, so the terminating null comes along. The destructor deletes the array with the array form of delete. The copy constructor allocates a fresh array of the other string's length plus 1, copies the length, and copies the bytes: a deep copy.
+
+The picture. With the default, shallow copy, a dot data and b dot data both point to the same heap buffer holding h, i, and the null. Two owners mean a double delete. With a deep copy, each points to its own buffer with the same contents. Without the user-written copy constructor, initialising b from a copies the pointer, and both destructors free the same buffer.
+
+Six point one. Copy assignment: copy-and-swap.
+
+Inside MyString, the assignment operator takes its parameter o by value, so o is already a copy. The body calls swap with o, and returns a reference to this. When the function ends, o's destructor frees the old buffer, which o now holds. The swap member is no-except and exchanges the two data pointers and the two lengths with std swap.
+
+Five points. The copy happens while building the parameter; if new throws there, this object has not been touched, which gives the strong guarantee. The swap cannot throw, since it exchanges two pointers and two sizes. Self-assignment, a equals a, works with no special test. The same operator also serves as move assignment: for an rvalue argument, the parameter is move-constructed instead of copied. The cost is one allocation even when the old buffer is already big enough.
+
+The rules file's MyString adds a no-except move constructor that exchanges the source's pointer with null and its length with 0, and it marks the by-value assignment operator no-except too, with the comment that the copy or move happens in the parameter.
+
+Checklist for part six. You should be able to explain why the shallow copy double-frees, how copy-and-swap gives the strong guarantee, and what it costs.
+
+Part seven. Value categories and rvalue references.
+
+The slide works through five lines. A MyString a is constructed from x. An lvalue reference r1 binds to a. An rvalue reference r2 binds to a temporary MyString constructed from y. An rvalue reference r3 bound to a is an error. An rvalue reference r4 bound to std move of a is fine, because std move of a is an xvalue. And two overloads of take, one taking an rvalue reference and one taking a const lvalue reference, are chosen by the category of the argument.
+
+The three categories. An lvalue has identity, and you can take its address: a variable, the target of a pointer, an element of a vector. A prvalue is a pure value that initialises an object: a constructed temporary, a function call returning by value, the literal 42. An xvalue is an object whose resources may be reused: the result of std move.
+
+An rvalue reference binds to rvalues, meaning prvalues and xvalues, and overload resolution sends objects that are about to die to the move overload. A named rvalue reference is itself an lvalue inside the function.
+
+Seven point one. Move: steal the buffer, leave the source empty.
+
+MyString's move constructor is marked no-except. It copies the source's data pointer and length into the new object, then sets the source's pointer to null and its length to 0, because the source must stay destructible. Initialising b from std move of a is constant time, with no new.
+
+Three points. std move is only a cast to an rvalue reference, a static cast; it moves nothing by itself. Moved-from standard-library objects are valid but unspecified: assign to them or destroy them, but do not read them. And deleting a null array is a no-op, so the destructor needs no special case.
+
+The picture. Before: a holds the pointer to the heap buffer hello with its null, and length 5; b is being built. After: a holds null and length 0; b holds the pointer and length 5. The heap buffer never moves; only the 16 bytes of the handle are copied. That is why moving a std vector of a million elements is constant time.
+
+Checklist for part seven. You should be able to classify any expression as lvalue, prvalue or xvalue, say what std move compiles to, which is nothing at all beyond a cast, and describe the moved-from state.
+
+Part eight. Copy elision and returning by value.
+
+The slide shows three functions. make1 returns a MyString constructed from a. In C plus plus 17 there is no copy and no move, ever. make2 constructs a local s from b, appends an exclamation mark, and returns s. That is NRVO, the named return value optimisation: usually elided, and otherwise s is implicitly moved. make3 constructs s from c and returns std move of s. That blocks NRVO. Finally, initialising x from make1 performs exactly one constructor call.
+
+Four points. A prvalue initialising an object of the same type is that object, in C plus plus 17: the callee constructs directly in the caller's storage. At the machine level, the caller passes a hidden pointer to the return slot in rdi and gets it back in rax; this is System V, for non-trivial types. NRVO is allowed, not required; when it does not happen, the local is treated as an rvalue and moved. And g plus plus warns with the pessimizing-move warning on make3.
+
+Eight point one. Exception safety and no-except moves.
+
+Three guarantees. The basic guarantee: after an exception, there are no leaks and all invariants hold, though the state may have changed. The strong guarantee: the operation either succeeds or has no effect, which is commit or rollback. The no-throw guarantee: the operation never throws; destructors, swaps and moves of handles should be in this class.
+
+std vector push back gives the strong guarantee. When it reallocates, it must transfer the old elements to the new buffer. If T's move constructor is no-except, or T is not copyable, it moves them. Otherwise it copies them, so that a throw can leave the old buffer intact; the library helper for this is move if no-except. So a missing no-except on your move constructor silently turns every vector growth into deep copies.
+
+Checklist for part eight. You should be able to count the constructor calls in make1, make2 and make3, explain the hidden return-slot pointer, state the three guarantees, and explain why vector needs no-except moves.
+
+Part nine. Vec of T: a growable array from the machine up.
+
+Picture a Vec of T object, 24 bytes, holding three pointers: begin, end and cap. They point into one heap buffer obtained from global operator new of cap times the size of T. Begin points at the first slot. The first four slots hold constructed T objects. End points just past the last constructed element. The remaining four slots are raw, unconstructed storage. Cap points just past the last slot.
+
+Three points. Separate allocation, done by operator new, from construction, done by placement new; and separate destruction, an explicit call to the destructor, from deallocation, done by operator delete. Growth by a constant factor, times 2 or times 1.5, makes push back amortised constant time; each growth invalidates pointers and iterators into the buffer. And elements are contiguous, the best possible layout for caches, which is class 08.
+
+Nine point one. push back with placement new.
+
+push back of x works in three steps. If end equals cap, call grow, which may throw. Then construct a copy of x in place at end, using placement new on end cast to a void pointer. Then increment end; the commit comes last.
+
+grow works in seven steps. Let n be the current size, and let the new capacity be 2 n, or 1 if n is zero. Allocate a raw buffer of the new capacity times the size of T with global operator new, and cast it to a T pointer. Move-construct the n old elements into the new buffer with uninitialized move n. Destroy the old elements with std destroy, from begin to end. Free the old buffer with global operator delete. Then set begin to the new buffer, end to the new buffer plus n, and cap to the new buffer plus the new capacity.
+
+Four points. Placement new of T at p calls only the constructor, on storage you supply. Order matters: allocate and fill the new buffer first, and switch the pointers last. A simplification: if T's move can throw, this grow is not strongly exception-safe; copy instead, as std vector does. And push back of an x that aliases an element of the same vector breaks if grow runs first; std vector handles that case.
+
+The rules file adds the comparison of new and malloc. new T with arguments is operator new of the size of T, which allocates, plus the constructor. delete p is the destructor plus operator delete. Placement new constructs in existing storage, which Vec of T needs.
+
+Nine point two. What it costs at the machine level.
+
+A unique pointer with the default deleter is one pointer, the same size as a raw pointer in both libstdc plus plus and libc plus plus, and its operations inline to plain loads and stores.
+
+But on the Itanium C plus plus ABI, used by Linux and macOS, a class with a non-trivial copy or move constructor or destructor is never passed in a register. The caller builds a temporary in memory, passes its address, and destroys it after the call. So a function take that receives a unique pointer to int by value costs a stack slot and a destructor call in the caller, where a function that receives a raw int pointer costs one register.
+
+Virtual calls cost two loads and an indirect branch, and no inlining unless the compiler can prove the dynamic type, through final or devirtualisation.
+
+Exceptions use zero-cost tables on the happy path and are very expensive when thrown; use them for errors, not control flow.
+
+Check claims like these in Compiler Explorer at level two, not by intuition.
+
+Checklist for part nine. You should be able to draw Vec of T with its three pointers, list the steps of grow in order, and explain why passing a unique pointer by value costs more than a raw pointer.
+
+Part ten. Worked exercise: count the special member calls.
+
+A struct S declares a default constructor, a copy constructor, a no-except move constructor, a copy assignment operator, and a destructor. A function make returns S constructed with empty braces. Then a function test does seven things. Predict each call before you hear the answer.
+
+Step one: S a. Answer: the default constructor.
+
+Step two: S b initialised from a. Answer: the copy constructor; this is initialisation, not assignment.
+
+Step three: S c initialised from std move of a. Answer: the move constructor.
+
+Step four: S d initialised from S with empty braces. Answer: the default constructor only; guaranteed elision, no temporary.
+
+Step five: S e initialised from make. Answer: the default constructor only, executed inside make, building straight into e.
+
+Step six: b assigned from c. Answer: copy assignment, because both objects already exist.
+
+Step seven: the closing brace. Answer: five destructors, in reverse order: e, d, c, b, a.
+
+Verify by adding a puts call to each member and running it.
+
+Checklist for part ten. You should be able to reproduce all seven answers and explain steps four and five through guaranteed elision.
+
+Pitfalls.
+
+The error is writing a destructor but not the copy operations. The correction is that the default copies duplicate the owning raw pointer, giving a double free, which ASan reports as attempting double-free; write or delete the copies.
+
+The error is forgetting no-except on moves. The correction is to mark them, or std vector copies on every growth.
+
+The error is using an object after std move as if it still held its value. The correction is that it is valid but unspecified: only assign to it or destroy it.
+
+The error is returning std move of a local. The correction is to return the local by name, since std move blocks NRVO and is usually slower.
+
+The error is throwing from a destructor. The correction is that destructors are implicitly no-except, and a throw during unwinding calls std terminate.
+
+The error is writing the initialiser list in a different order from the member declarations. The correction is that members are initialised in declaration order regardless; the reorder warning catches it.
+
+The error is calling a virtual function from a constructor and expecting the derived override. The correction is that it dispatches to the class under construction.
+
+The error is a hand-written copy assignment that frees first, then copies, and breaks on self-assignment. The correction is copy-and-swap.
+
+The error is mixing the array form of new with the plain form of delete. The correction is to pair them, as Effective C plus plus item 16 says.
+
+Spoken fact sheet. Pause after each prompt, answer, then listen.
+
+Prompt: where this is passed. Answer: in rdi, as a hidden first argument.
+
+Prompt: size of Counter with one long long. Answer: 8.
+
+Prompt: size of Base with a vptr and a long long, and of Der with one more long long. Answer: 16 and 24.
+
+Prompt: cost of a virtual call. Answer: two dependent loads and an indirect jump, usually no inlining.
+
+Prompt: destructor order. Answer: reverse order of construction, at every scope exit.
+
+Prompt: member construction order. Answer: declaration order, bases first.
+
+Prompt: rule of zero. Answer: self-managing members, declare none of the five.
+
+Prompt: what suppresses implicit moves. Answer: a user-declared destructor or copy operation.
+
+Prompt: what std move is. Answer: a cast to an rvalue reference; it moves nothing.
+
+Prompt: copy-and-swap guarantee. Answer: strong, at the cost of one allocation per assignment.
+
+Prompt: when vector moves on growth. Answer: when the move constructor is no-except, or T cannot be copied.
+
+Prompt: size of Vec of T. Answer: 24 bytes, three pointers.
+
+Implementation routines, described.
+
+Routine one, an RAII wrapper. Acquire the resource in the constructor and throw if it fails. Release it in the destructor if it is still held. Delete the copies. Write a no-except move constructor that takes the handle and nulls the source, and a move assignment that releases the current handle, takes the source's, and guards against self-move. The trap: forgetting to null the source, so two destructors release one handle.
+
+Routine two, MyString with copy-and-swap. Constructor allocates length plus 1 and copies the bytes with the null. Copy constructor allocates and copies. Move constructor exchanges pointer and length with null and zero. Assignment takes the parameter by value, swaps, returns this. Destructor deletes the array. The trap: missing no-except on the move.
+
+Routine three, Vec of T growth. Compute the new capacity, allocate raw storage, move-construct the old elements in, destroy the old elements, free the old buffer, and only then update the three pointers. push back grows if full, constructs in place at end, and increments end last. The trap: a throwing move breaks the strong guarantee, and pushing an element of the vector itself breaks if grow runs first.
+
+Routine four, counting calls. Add a puts to every special member, run the snippet, and compare with your prediction. The trap: expecting copies or moves where C plus plus 17 guarantees elision.
+
+Reading route and lab.
+
+Main book: Stroustrup, A Tour of C plus plus, second edition, chapters 1 to 5: The Basics, User-Defined Types, Modularity, Classes, and Essential Operations.
+
+Meyers, Effective C plus plus, third edition, chapter 2, items 5 to 12, and chapter 3, Resource Management, items 13 to 17.
+
+Meyers, Effective Modern C plus plus, chapter 5, Rvalue References, Move Semantics, and Perfect Forwarding, items 23 to 30.
+
+Sutter, More Exceptional C plus plus, Exception Safety Issues and Techniques, items 17 to 23.
+
+Stroustrup, The C plus plus Programming Language, third edition, chapter 10, Classes, and chapter 11, Operator Overloading; this is C plus plus 98, so read it for the mechanics only.
+
+The C plus plus Core Guidelines, rules C dot 20 to C dot 22, on the rule of zero and five. And Compiler Explorer.
+
+The Columbia W4995 lecture notes and code, lectures 01 to 07.
+
+Lab 04 is in the Labs folder under lab 04 cpp object model raii. Follow Columbia W4995 lectures 01 to 07 and build MyString, with the Basic-4 and copy-and-swap, and then Vec of T, with growth, the strong guarantee, placement new and a move constructor. These are Columbia's lecture-code exercises; its graded lab handouts are not public. Instrument every special member and check your predicted call counts, and run the tests under ASan and UBSan. Optional: the CS 61 C plus plus Patterns and Containers notes. The lab readme gives the measurable target and deliverable.
+
+Self-test. Pause after each question and answer it before moving on.
+
+Question one. Where does this live when a member function starts executing on x86-64 Linux? Pause.
+
+Question two. Draw the layout of a class with a virtual function and two int members. What is its size? Pause.
+
+Question three. Why does declaring a destructor suppress the implicit move constructor, and why does that matter? Pause.
+
+Question four. What does std move of x compile to? Pause.
+
+Question five. Give the strong-guarantee argument for copy-and-swap assignment, and its cost. Pause.
+
+Question six. Why does std vector of T copy instead of move on growth when T's move constructor is not no-except? Pause.
+
+Question seven. In Vec of T, why separate allocation from construction? Pause.
+
+Question eight. Which special members does the compiler generate for a struct holding a std string and a raw int pointer, and which of them is wrong if the struct owns the pointer? Pause.
+
+Question nine. For a function f returning MyString by value, and s initialised from f, how many constructor calls happen in C plus plus 17, and why? Pause.
+
+Question ten. What happens, step by step, during delete p for a class type? And during placement new of T at buf? Pause.
+
+Glossary.
+
+RAII: resource acquisition is initialisation; a resource is owned by an object whose destructor releases it.
+
+this: the hidden pointer argument of a member function, passed in rdi.
+
+Name mangling: encoding scope and parameter types into a symbol name so overloads link.
+
+Standard layout: a class whose data layout matches the equivalent C struct.
+
+vptr: the hidden pointer in each object of a class with virtual functions, pointing into its vtable.
+
+vtable: the per-class table of virtual function pointers, in read-only data.
+
+Special members: default constructor, destructor, copy and move constructors, copy and move assignment.
+
+Rule of zero: let member types manage resources and declare no special members.
+
+Rule of five: an owning class declares all five copy, move and destroy operations.
+
+Deep copy: copying the pointed-to data, not just the pointer.
+
+Copy-and-swap: assignment that takes a by-value copy and swaps with it.
+
+lvalue, prvalue, xvalue: an object with identity, a pure value that initialises an object, and an object whose resources may be stolen.
+
+std move: a cast to an rvalue reference.
+
+Copy elision: constructing a returned prvalue directly in the caller's storage, guaranteed since C plus plus 17.
+
+NRVO: the named return value optimisation, allowed but not guaranteed.
+
+Strong guarantee: commit or rollback.
+
+Placement new: running a constructor on storage you already own.
+
+Amortised constant time: the average cost per push back when capacity grows by a constant factor.
+
+The whole topic in five lines.
+
+One: C plus plus objects are C structs plus compiler-inserted calls; this is a hidden first argument, and virtual classes add a vptr.
+
+Two: constructors and destructors bracket every lifetime, and destructors run on every exit path, which is what RAII builds on.
+
+Three: use the rule of zero by default, and the rule of five when you own a raw resource.
+
+Four: moves transfer ownership of the handle, not the data, so mark them no-except; returning by value is cheap through guaranteed elision, NRVO or an implicit move.
+
+Five: Vec of T is three pointers, raw storage and placement new, which is the machine-level view of std vector.

@@ -1,0 +1,343 @@
+Class 16. Capstone: performance engineering and SIMD. A narrated listening version.
+
+How to listen.
+
+This is the listening version of class 16, the last class of the course C and C++ through Computer Systems. It follows the class slides and the unit rules file, with the same examples, re-voiced for the ear.
+
+The body has twelve parts: one, where this class sits and the goals; two, measure first, the methodology and a minimal timing harness; three, profiling with perf and the top-down method; four, what compilers cannot do: aliasing, side effects, and the strlen trap; five, inside the out-of-order core; six, breaking the dependency chain; seven, branches, predict or avoid; eight, SIMD, one instruction and many lanes, and auto-vectorisation; nine, intrinsics, an AVX2 and FMA saxpy; ten, the roofline model and its arithmetic, with the matrix-multiply progression; eleven, Bentley's rules and bit hacks; twelve, the capstone, re-profiling your own systems. Then pitfalls, a spoken fact sheet, the routines described, the reading route and the lab, a self-test, a glossary, and the whole topic in five lines.
+
+Code and tool commands are never read aloud. Section numbers of the main book, Computer Systems: A Programmer's Perspective, third edition, called CS APP, are spoken as "section 5 point 7". Register names are spelled as words, x m m, y m m and z m m. Greek letters are said by name: pi, beta, alpha.
+
+Part one. Where this sits, and the goals.
+
+The previous class, 15, was about many cores: coherence, atomics, work and span. This class is one core, used well: measurement, what compilers can and cannot do, the out-of-order engine, branches, SIMD, and the roofline model. The capstone: re-profile your class 09 allocator and your class 12 io61 library with these tools.
+
+The model courses. MIT 6.172, Fall 2018: lecture 1, Intro and Matrix Multiplication; lecture 2, Bentley's Rules; lecture 3, Bit Hacks; lecture 4, Architecture and Vectorization; lecture 9, What Compilers Can and Cannot Do; lecture 10, Measurement and Timing. Harvard CS 61 Unit 2, on compiler optimisations, CS APP sections 5 to 5 point 6 and section 5 point 14. And CMU 15-213, the Program Optimization lecture, on CS APP chapter 5.
+
+Seven goals. One, measure run time so that the numbers mean something: warm-up, repetition, medians, stated conditions. Two, read perf stat counters and place a hotspot in the top-down categories. Three, recognise optimisation blockers, aliasing and calls with side effects, and remove them by hand. Four, reason about the out-of-order core with latency and throughput bounds, and break dependency chains. Five, replace unpredictable branches with data-dependent arithmetic. Six, vectorise: help the auto-vectoriser, then write AVX2 intrinsics with a scalar tail. Seven, place a kernel on a roofline and decide whether it is compute-bound or memory-bound. The rules file adds link-time optimisation and fast-math as tools used knowingly, and a contrast with ARM's NEON.
+
+Checklist for part one. You should be able to name the seven goals and the two systems the capstone re-profiles.
+
+Part two. Measure first: methodology.
+
+Five rules. Know what you time: cold or warm caches, page faults on first touch, which is class 10, or the page cache, which is class 12. Repeat and summarise: run many times, and report the median and the spread, the minimum and the quartiles, not one run. Control noise: frequency scaling and turbo, other processes, thermal state, code and data alignment, and address space randomisation; pin the thread with taskset, and state the CPU model, the compiler and the flags. Keep the work alive: the compiler deletes computations whose results are unused. And compare against the best baseline, with the same inputs and the same machine.
+
+The key idea: a number without its conditions, meaning machine, compiler, flags, input size and cache state, is not a measurement. Every timing in your lab report carries them.
+
+The rules file adds that MIT 6.172 lecture 10, Measurement and Timing, covers the noise sources: frequency scaling, interrupts, cache state and code alignment. Compare ratios to a baseline. It also warns about the pitfalls of the steady clock and of the rdtsc time-stamp counter.
+
+Two point one. A minimal timing harness.
+
+The harness has two pieces. The first, do not optimize, takes a value and passes it to an empty inline assembly statement that claims to read it and to touch memory. That is a GCC and Clang trick: it forces the value to exist, so the compiler cannot delete the work that produced it.
+
+The second, median ns, takes a callable f and a repetition count that defaults to 31. Step one: allocate a vector of that many doubles for the times. Step two: call f once as a warm-up, to settle the caches and take the page faults. Step three: for each repetition, read the steady clock, call f, read the clock again, and store the difference in nanoseconds. Step four: use nth element to put the middle value in place, at index reps over 2. Step five: return it, which is the median.
+
+You use it by passing a lambda that calls do not optimize on the result of sum4 over the array. For serious work, use Google Benchmark, which does the same with more care; for very short kernels, time a loop of many calls.
+
+Checklist for part two. You should be able to list the five methodology rules, the conditions every timing must carry, and the five steps of the harness.
+
+Part three. Profile: perf and the top-down method.
+
+Counters, from perf stat with a list of events. Cycles and instructions give IPC, instructions per cycle, which is instructions divided by cycles. Then branch misses, cache misses, L1 data-cache load misses, and data TLB load misses.
+
+Where the time goes, from perf record with call graphs, then perf report: sampled hot functions and lines. perf annotate shows the hot instructions.
+
+The top-down method, from Yasin at Intel. All pipeline slots split into four level-one classes: Retiring, Bad speculation, Front-end bound, and Back-end bound. Back-end bound splits again into memory-bound and core-bound. perf stat with the topdown option reports them on supported CPUs. Bakhvalov's free book, Performance Analysis and Tuning on Modern CPUs, from the gap list, teaches the method.
+
+The rules file adds that gprof or VTune can stand in for perf, and that on Windows with MinGW, where there is no perf, you use WSL2, where perf support varies, a Linux virtual machine, or a vendor profiler.
+
+Checklist for part three. You should be able to compute IPC, name the four top-down classes and the two halves of back-end bound, and say which perf command answers "how much" and which answers "where".
+
+Part four. What compilers cannot do: aliasing and side effects.
+
+The CS APP section 5 point 1 example. twiddle1 takes two long pointers, xp and yp, and adds the value at yp to the value at xp, twice. twiddle2 adds twice the value at yp to the value at xp, once. They are equal unless xp equals yp. In that case twiddle1 quadruples the value: the first add doubles it, and the second adds the doubled value to itself. twiddle2 triples it. So the compiler may not turn twiddle1 into twiddle2.
+
+The second example: a function scale takes a restrict float pointer dst, a restrict const float pointer src, a float k and a count n, and sets each destination element to k times the source element. The restrict qualifiers promise no overlap.
+
+Four points. Memory aliasing: two pointers may name the same object, so every store may change what a later load sees. The compiler must reload, and often cannot vectorise. restrict, from C99, spelled with two leading underscores in GCC and Clang C plus plus, promises no overlap; breaking the promise is undefined behaviour. Function calls: an opaque call may have side effects, so the compiler cannot move or merge it. Inlining, through the same translation unit, static functions, or link-time optimisation, exposes the body. And strict aliasing, from class 03, lets the compiler assume a float pointer and an int pointer do not alias.
+
+Four point one. Loop-invariant code: the strlen trap.
+
+lower1 converts a string to lower case. Its loop runs i from zero while i is less than strlen of s; for each character between capital A and capital Z, it subtracts the difference between capital A and small a. That is order n squared. lower2 calls strlen once, before the loop, stores it in len, hoisted by hand, and loops while i is less than len. That is order n.
+
+Three points. The loop writes to s, so the compiler cannot prove strlen of s is unchanged, and must call it every iteration; CS APP section 5 point 4. It is an asymptotic slowdown hidden in a condition: invisible on short test strings, quadratic on a 1 megabyte input. The same pattern appears in C plus plus: v dot size is fine, because it is inline with no side effects, but a virtual or out-of-line call in the condition is not.
+
+Checklist for part four. You should be able to explain why twiddle1 cannot become twiddle2, what restrict promises, and why lower1 is quadratic.
+
+Part five. Inside the out-of-order core, CS APP section 5 point 7.
+
+The pipeline, in order: fetch, with the branch predictor; decode into micro-ops; rename registers; a scheduler where micro-ops wait for their operands; then the execution units, the ALU and branch unit, the floating-point and SIMD unit, and the load and store unit. Alongside, the reorder buffer, which retires in program order.
+
+Three points. Instructions issue in order, execute as soon as their operands are ready, and retire in order. Hundreds of micro-ops can be in flight. There are two limits, CS APP sections 5 point 7 point 2 to 5 point 7 point 3. The latency bound: a chain of dependent operations runs no faster than the sum of the latencies. The throughput bound: the number of functional units and ports. And the latencies and throughputs per instruction come from CS APP's reference-machine table in section 5 point 7 point 2, and from Agner Fog's manual 4, Instruction tables, for real CPUs.
+
+The rules file expresses both bounds in CPE, CS APP's cycles per element: the run time per element of a loop. The latency bound says CPE is at least the latency of the operation on the critical path. The throughput bound says CPE is at least 1 over the issue capacity of the functional units. Look the numbers up in Fog's manual 4 or on uops dot info, not from memory.
+
+Checklist for part five. You should be able to walk the pipeline stages in order, define CPE, and state the latency and throughput bounds.
+
+Part six. Breaking the dependency chain.
+
+sum1 takes an array of doubles and a count. It sets s to zero, adds each element to s in turn, and returns s. That is one chain.
+
+sum4 keeps four accumulators, s0 to s3, all zero. Its main loop runs while i plus 4 is at most n, stepping i by 4: it adds element i to s0, element i plus 1 to s1, element i plus 2 to s2, and element i plus 3 to s3. A tail loop adds any remaining elements to s0. It returns s0 plus s1, added to s2 plus s3.
+
+The picture: for sum1, a single column of four additions, each feeding the next. For sum4, four short independent columns side by side.
+
+Three points. In sum1, each add waits for the previous one, so the time is about n times the floating-point add latency. In sum4, four independent chains overlap in the pipelined adder: up to four times fewer cycles, until the throughput bound. And the compiler will not do this for floats by itself: floating-point addition is not associative, so the result changes. Integers it may reassociate.
+
+The rules file generalises: k-way unrolling with k accumulators, or the reassociation transformation of CS APP section 5 point 9, lets the core overlap k independent chains, approaching the throughput bound. For floating point this changes the result, through non-associativity, class 02; the comment on sum4 says it: four chains, different rounding.
+
+A self-check question: sum1 runs at one add per floating-point add latency; predict sum4's bound, and say what limits unrolling further. The answer is in the two bounds you have just heard.
+
+Checklist for part six. You should be able to describe sum1 and sum4, explain why four chains run faster, and say why the compiler will not make the change for doubles.
+
+Part seven. Branches: predict or avoid.
+
+sum big walks an array of unsigned chars and, if an element is at least 128, adds it to the sum. On random data, about 50 per cent of those branches are mispredicted.
+
+sum big branchless removes the branch. For each element, it computes the comparison, element at least 128, as 0 or 1, converts it to a long and negates it, which gives a mask of all ones or all zeros. It ands the element with that mask and adds the result. Big elements pass through; small ones become zero.
+
+Three points. A mispredicted branch flushes the work issued after it, a penalty of many cycles, CS APP section 5 point 11 point 2. Predictable branches, such as loop exits or branches on sorted data, are nearly free. The experiment: time sum big on random data, then on the same data sorted. Then check whether your compiler already emitted a conditional move, cmov, or SIMD code for the branchy version, at optimisation level two against level three. And branchless code always does both sides' work, so it wins only when the branch is unpredictable.
+
+The rules file adds: data-dependent branches on random data mispredict often; use cmov-friendly code, arithmetic masks, or sort the data.
+
+Checklist for part seven. You should be able to describe the mask trick, explain why sorting the data speeds up the branchy version, and say when branchless code is slower.
+
+Part eight. SIMD: one instruction, many lanes.
+
+The picture: register y m m 0 holds eight floats, x0 to x7. Register y m m 1 holds y0 to y7. One instruction, vaddps, writes into y m m 2 the eight sums, x0 plus y0 through x7 plus y7. One instruction, eight adds.
+
+The families. On x86-64: SSE, 128-bit x m m registers, 4 floats; AVX and AVX2, 256-bit y m m registers, 8 floats, where AVX2 adds integer operations and gathers and FMA3 adds fused multiply-add; and AVX-512, 512-bit z m m registers with mask registers. On AArch64: NEON, 128 bits, and SVE, scalable.
+
+Two more points. Lanes are independent; operations across lanes, such as horizontal sums, shuffles and permutes, are separate and slower. And data parallelism multiplies throughput only if the data arrive fast enough, which is the roofline question.
+
+Eight point one. Auto-vectorisation: help the compiler.
+
+The compile line asks gcc at level three, tuned for the native machine, to report missed vectorisations; clang has its own remark flag for the loop vectoriser. The function add takes three restrict float pointers, c, a and b, and a count, and sets each c element to the a element plus the b element. It vectorises. The function prefix takes a float array and, for i from 1, adds element i minus 1 into element i. It does not vectorise: that is a loop-carried dependency.
+
+Four points. The vectoriser wants a countable loop, contiguous, unit-stride accesses, no aliasing it cannot rule out, or else it adds a run-time overlap check, no dependency between iterations, and no calls it cannot inline. Floating-point reductions, adding each element into s, need permission to reassociate: fast-math, or associative-math, or an OpenMP simd reduction pragma, and each one changes rounding. Array-of-structs layouts force strided or gather loads, while struct-of-arrays layouts vectorise, class 08's data-layout lesson again. And read the compiler's report and the assembly, in Compiler Explorer, before writing intrinsics.
+
+The rules file gives the report flags as the vec-optimized and vec-missed optimisation-info options, and warns: do not assume level three vectorised a loop without reading the report. It also explains why gcc does not vectorise sum1 at level three without fast-math: the floating-point reduction needs permission to reassociate.
+
+Checklist for part eight. You should be able to give the lane counts for x m m and y m m with floats, list the vectoriser's requirements, and explain why prefix does not vectorise while add does.
+
+Part nine. Intrinsics: an AVX2 and FMA saxpy.
+
+saxpy computes y equals a times x plus y. Build with level two plus the AVX2 and FMA flags, and check the CPU before calling.
+
+The routine takes a float a, a const float pointer x, a float pointer y, and a count n. Step one: broadcast a to all eight lanes of a register, with set1. Step two: loop while i plus 8 is at most n, stepping by 8. Inside, load eight floats of x starting at i, unaligned, which is fine; load eight floats of y; compute the fused multiply-add of a times x plus y with fmadd; and store the eight results back into y, unaligned. Step three: the scalar tail, which for each remaining element sets y to a times x plus y. The dispatch check uses the compiler's built-in CPU-supports test, for AVX2 and for FMA.
+
+Three points. The tail handles n modulo 8 elements; forgetting it is the classic SIMD bug. FMA rounds once, while a times x plus y in scalar code may round twice, so results can differ in the last bit: compare with a tolerance. And intrinsics tie code to an instruction set: keep a scalar version, dispatch at run time, and port to NEON, with the arm neon header, separately.
+
+The rules file adds: intrinsics compile to single instructions; compile with the AVX2 and FMA flags or with a target attribute on the function, and dispatch at run time on CPUs that may lack them. The aligned load, without the u, needs 32-byte alignment; use the unaligned load or align the array to 32. And a binary built for the native machine crashes with an illegal instruction on a machine that lacks those instructions.
+
+Checklist for part nine. You should be able to walk the three steps of saxpy, say how many floats fit in a y m m register and what fmadd computes, and name the three classic intrinsics bugs: no tail, no dispatch, wrong alignment.
+
+Part ten. The roofline model.
+
+The chart has arithmetic intensity, I, in flops per byte, on a log scale across, and performance, in flops per second, on a log scale up. A rising line, beta times I, is the memory roof. A flat line, pi, is the compute roof. They meet at the ridge point, I star. saxpy sits low on the rising slope. Blocked matrix multiply sits to the right, under the flat roof.
+
+Four points. Attainable performance P equals the minimum of pi and beta times I, with pi the peak compute rate, beta the memory bandwidth, and I the flops per byte moved to or from memory. Left of the ridge, a kernel is memory-bound: faster arithmetic, SIMD or FMA, cannot help; reduce the bytes, through reuse, blocking or smaller types. Right of the ridge, it is compute-bound: vectorise, use FMA, break dependency chains. And measure beta with a streaming benchmark, and compute pi as cores times frequency times flops per cycle; draw the roofline of your machine. Hennessy and Patterson, sixth edition, chapter 4, presents the model.
+
+Ten point one. Roofline arithmetic: where kernels sit.
+
+saxpy, on floats. Per element, 2 flops, a multiply and an add. Bytes: read x i, read y i, and write y i, 4 bytes each, so 12 bytes. I equals 2 over 12, which is one sixth of a flop per byte. So P is at most beta over 6. For any current machine this is far left of the ridge: the AVX2 version is limited by memory once the arrays exceed the caches.
+
+Dot product, on floats: 2 flops per 8 bytes read, so I is one quarter. Also memory-bound for large n.
+
+Matrix multiply, C plus-equals A times B, for n by n doubles: 2 n cubed flops. Naively each inner step reloads from memory. With b by b blocks that fit in cache, each loaded element is reused about b times, so I grows with b until the kernel becomes compute-bound.
+
+The key idea: compute I for your kernel before optimising. If it sits under the memory slope, SIMD instructions alone will not move it; data reuse will.
+
+Ten point two. Matrix multiply: the MIT 6.172 lecture 1 progression.
+
+Six steps. One, the naive triple loop in the order i, j, k, which walks B by column, with stride n. Two, interchange to i, k, j, so all inner accesses have stride 1; CS APP section 6 point 6 point 2 compares all six orders. Three, compiler flags: level three, tuned for the native machine. Four, a parallel outer loop, classes 14 and 15. Five, tiling for the caches, class 08. Six, vectorise the micro-kernel, this class.
+
+The picture: matrix B divided into tiles. The i, j, k order walks down a column; the i, k, j order walks along a row; and one tile is reused in cache.
+
+The lecture reports the speedup of each step on its machine. Reproduce the steps and record your own ratios; do not reuse theirs.
+
+Checklist for part ten. You should be able to state the roofline formula, compute saxpy's intensity of one sixth and the dot product's one quarter, explain how blocking raises matrix multiply's intensity, and list the six steps in order.
+
+Part eleven. Bentley's rules and bit hacks, MIT 6.172 lectures 2 and 3.
+
+Bentley's rules, in four families. Data structures: packing, encoding, augmentation, precomputation, caching, sparsity. Logic: constant folding, common subexpressions, short-circuiting, ordering tests. Loops: hoisting, sentinels, unrolling, fusion, eliminating wasted iterations. Functions: inlining, tail-recursion elimination, coarsening recursion.
+
+Three bit hacks. Branchless minimum of two ints x and y: take x exclusive-or y; and it with the negation of the comparison x less than y, which is all ones when x is smaller and all zeros otherwise; then exclusive-or the result with y. If x is smaller, the mask keeps x exclusive-or y, and y exclusive-or that gives x; otherwise the mask gives zero and the result is y.
+
+Is x a power of two, for x greater than zero: x is non-zero, and x and x minus 1 is zero. The rules file states the underlying fact: x and x minus 1 clears the lowest set bit.
+
+Count the set bits with the built-in popcount; the rules file also names the built-in count of trailing zeros, ctz.
+
+The caution: check that a hack beats what the compiler already emits, which is often a cmov or a single instruction.
+
+Checklist for part eleven. You should be able to name the four families of Bentley's rules with two rules each, and explain the branchless minimum and the power-of-two test step by step.
+
+Part twelve. Capstone: re-profile your own systems.
+
+The allocator, from class 09. Run perf record on the Malloc Lab traces: is the time in find fit? That is a search problem, solved by segregated lists. Count cache misses per operation: free-list walks are pointer chases. Record throughput against utilisation, before and after each change.
+
+io61, from class 12. Run strace with the count option: how many system calls per test? That is the s term of the input and output cost model. Run perf stat: is the remaining time copying, which is memory-bound, or per-byte logic? Does a larger slot, mmap, or memcpy-based block reads move the ratio against stdio?
+
+For each: state the bottleneck with evidence, a counter, a profile line or a roofline position; make one change; re-measure; and keep a table of ratios against the baseline.
+
+The key idea: the loop is measure, find the bottleneck, change one thing, and measure again. Optimising without the first step is guessing.
+
+The rules file closes with Amdahl's law in its CS APP section 1 point 9 form: when a fraction alpha of the time is sped up by a factor k, the speedup S is 1 divided by the quantity 1 minus alpha, plus alpha over k. Profile first.
+
+Checklist for part twelve. You should be able to describe the evidence you would gather for the allocator and for io61, recite the measure-change-measure loop, and state Amdahl's law with alpha and k.
+
+Pitfalls.
+
+The error is benchmarking at optimisation level zero, or letting the optimiser delete the benchmarked work. The correction is to time optimised builds and keep the result alive.
+
+The error is one run, no spread, no conditions, with turbo boost on or a laptop on battery. The correction is repeated runs, a median and spread, and stated conditions.
+
+The error is optimising the wrong thing. The correction is to profile first: code that takes 2 per cent of the profile can give at most 2 per cent.
+
+The error is a micro-benchmark that fits in L1 while the real input does not, or the reverse. The correction is to benchmark at the real size.
+
+The error is fast-math everywhere. The correction is to use it knowingly, because it also assumes no NaNs or infinities, which can break correct code.
+
+The error is assuming level three vectorised a loop. The correction is to read the optimisation report.
+
+The error is missing SIMD tails and unchecked instruction-set support, which crashes older CPUs with an illegal instruction, as does a native-tuned binary run on another machine. The correction is a scalar tail and run-time dispatch.
+
+The error is an aligned load on unaligned data. The correction is the unaligned load, or align the data to 32 bytes.
+
+The error is ignoring the roofline, vectorising a memory-bound loop and expecting eight times. The correction is to compute the intensity first.
+
+The error is hand-tuning what the compiler already does. The correction is to check the assembly; otherwise the code gets harder to read for no gain.
+
+The final warning: speedups do not transfer between machines. A ratio from a lecture, a blog or this course is a hypothesis to test on your CPU.
+
+Spoken fact sheet. Pause after each prompt, answer, then listen.
+
+Prompt: IPC. Answer: instructions divided by cycles.
+
+Prompt: the four top-down classes. Answer: retiring, bad speculation, front-end bound, back-end bound.
+
+Prompt: when twiddle1 and twiddle2 differ. Answer: when xp equals yp: four times against three times.
+
+Prompt: cost of strlen in the loop condition. Answer: order n squared instead of order n.
+
+Prompt: latency bound. Answer: CPE at least the latency on the critical path.
+
+Prompt: throughput bound. Answer: CPE at least 1 over the issue capacity.
+
+Prompt: sum4's gain over sum1. Answer: up to four times fewer cycles, until the throughput bound.
+
+Prompt: floats per y m m register. Answer: 8; 4 in x m m.
+
+Prompt: the roofline. Answer: P is the minimum of pi and beta times I.
+
+Prompt: saxpy intensity. Answer: 2 flops over 12 bytes, one sixth.
+
+Prompt: dot product intensity. Answer: one quarter.
+
+Prompt: matrix multiply flops. Answer: 2 n cubed.
+
+Prompt: Amdahl with alpha and k. Answer: 1 over the quantity 1 minus alpha plus alpha over k.
+
+Implementation routines, described.
+
+Routine one, the timing harness. Warm up once, time 31 repetitions with the steady clock, keep the result alive with the empty-assembly sink, and return the median with nth element. The trap: the compiler deleting unused work.
+
+Routine two, multiple accumulators. Split the loop over k accumulators stepping by k, add a scalar tail, and combine the partial sums pairwise at the end. The trap: expecting bit-identical floating-point results.
+
+Routine three, branchless select. Turn the comparison into 0 or 1, negate it into a mask, and and the value with the mask. The trap: using it where the branch is predictable.
+
+Routine four, the AVX2 saxpy. Broadcast a, loop in steps of 8 with unaligned loads, fused multiply-add and an unaligned store, then a scalar tail; guard the call with a CPU check. The traps: a missing tail, an aligned load on unaligned data, a last-bit difference from fused rounding.
+
+Routine five, the optimisation loop. Measure, find the bottleneck with a counter or profile, change one thing, re-measure, and log the ratio with CPU, compiler and flags.
+
+Reading route and lab.
+
+Main book: CS APP, third edition, chapter 5, Optimizing Program Performance, sections 5 point 1 to 5 point 14; the rules file names section 5 point 7, Understanding Modern Processors, 5 point 8, Loop Unrolling, 5 point 9, Enhancing Parallelism, and 5 point 14, Identifying and Eliminating Performance Bottlenecks.
+
+Hennessy and Patterson, sixth edition, chapter 3, instruction-level parallelism, and chapter 4, data-level parallelism in vector, SIMD and GPU architectures, with the roofline.
+
+Agner Fog, manual 1, Optimizing software in C plus plus; manual 2, Optimizing subroutines in assembly; manual 3, the microarchitecture manual, all on disk; and manual 4, Instruction tables, online.
+
+Kusswurm, Modern X86 Assembly Language Programming, 2019, chapters 4 to 16, on AVX, AVX2, AVX-512 and optimisation, in MASM syntax.
+
+Guntheroth, Optimized C plus plus, chapter 1, An Overview of Optimization, chapter 3, Measure Performance, and chapter 7, Optimize Hot Statements.
+
+Andrist and Sehr, C plus plus High Performance, second edition, chapter 3, Analyzing and Measuring Performance, and chapter 14, Parallel Algorithms.
+
+Zhirkov, Low-Level Programming, chapter 16, Performance. Stallings, Computer Organization and Architecture, eighth edition, chapter 14, Instruction-Level Parallelism and Superscalar Processors.
+
+Gap books: Bakhvalov, Performance Analysis and Tuning on Modern CPUs, second edition, free; and Warren, Hacker's Delight, second edition. Also the Intel Intrinsics Guide.
+
+Lab 16 is in the Labs folder under lab 16 performance simd capstone. Do MIT 6.172 HW2, Profiling, HW3, Vectorization, Project 1, Bit Hacks, and the lecture 1 matrix-multiply progression, from OCW Fall 2018, using Linux perf with GCC or Clang. Optional: the CS APP Performance Lab or Architecture Lab, Y86-64, from the CS APP labs page. Capstone: re-profile your class 09 allocator and class 12 io61. Measurable output: for each optimisation step, the median speedup ratio against the naive baseline, with spread, plus each kernel's measured arithmetic intensity and its position on your machine's roofline. State the CPU model, compiler version and flags.
+
+Self-test. Pause after each question and answer it before moving on.
+
+Question one. List four conditions you must state with a timing, and one way each can distort it. Pause.
+
+Question two. Why can the compiler not merge the two statements of twiddle1? What would restrict change? Pause.
+
+Question three. sum1 runs at one add per floating-point add latency. Predict sum4's bound, and say what limits unrolling further. Pause.
+
+Question four. When does a branchless rewrite, or a cmov, make code slower? Pause.
+
+Question five. Why does prefix not vectorise, while add does? And why does gcc not vectorise sum1 at level three without fast-math? Pause.
+
+Question six. Compute the arithmetic intensity of c i equals a i times b i on doubles. Memory-bound or compute-bound on your machine? Pause.
+
+Question seven. Your profile says 70 per cent of cycles are back-end bound, memory. Which optimisations from this course apply? Pause.
+
+Question eight. How many floats fit in a y m m register, and what does the fmadd intrinsic compute? Pause.
+
+Question nine. A function is 30 per cent of run time and you make it ten times faster. What is the overall speedup? Pause.
+
+Glossary.
+
+Median and spread: the middle timing and the range around it, reported instead of a single run.
+
+IPC: instructions retired per cycle.
+
+Top-down method: classifying pipeline slots as retiring, bad speculation, front-end or back-end bound.
+
+Aliasing: two pointers naming the same memory.
+
+restrict: a C promise that a pointer's object is reached through no other pointer.
+
+Loop-invariant code motion: hoisting a computation that does not change out of a loop.
+
+CPE: cycles per element.
+
+Latency bound: the speed limit set by a chain of dependent operations.
+
+Throughput bound: the speed limit set by the number of functional units.
+
+Reassociation: regrouping additions to create independent chains; it changes floating-point results.
+
+Branch misprediction: a wrong guess that flushes the work issued after the branch.
+
+cmov: the conditional move instruction, which selects without branching.
+
+SIMD: single instruction, multiple data, one instruction across many lanes.
+
+FMA: fused multiply-add, computing a times x plus y with one rounding.
+
+Scalar tail: the loop that handles the elements left over after the vector loop.
+
+Run-time dispatch: choosing a code path after checking which instructions the CPU supports.
+
+Arithmetic intensity: flops per byte moved to or from memory.
+
+Roofline: attainable performance as the minimum of peak compute and bandwidth times intensity.
+
+Tiling: working on cache-sized blocks so loaded data is reused.
+
+The whole topic in five lines.
+
+One: measure with stated conditions, repetitions and medians, and profile before changing anything.
+
+Two: aliasing and opaque calls block the compiler; restrict, inlining and hoisting unblock it.
+
+Three: the out-of-order core is bounded by latency chains and by throughput, and independent accumulators trade one for the other; unpredictable branches cost a flush, which masks and cmov avoid.
+
+Four: SIMD multiplies arithmetic throughput; auto-vectorise first, then intrinsics with tails and dispatch.
+
+Five: the roofline, P equals the minimum of pi and beta times I, says whether arithmetic or memory is the limit, and therefore which optimisation can work.

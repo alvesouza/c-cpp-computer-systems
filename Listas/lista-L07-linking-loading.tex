@@ -1,0 +1,877 @@
+% =============================================================================
+% L07 --- Compilation, linking and loading: exercise list with answer key (one source, two PDFs).
+%
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L07-linking-loading.tex            (list)
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L07-linking-loading-gabarito \
+%            "\def\buildkey{}\input{lista-L07-linking-loading.tex}"                            (answer key)
+% Run each twice; check: pdffonts <pdf> (all Type 1, uni = yes).
+% Programs in the solutions: Listas/check/L07/ (run.ps1, observed output in run-output.txt;
+% p710/run710.py); numbers: Listas/check/L07-check.py.
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{listings}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{C and C++ through Computer Systems}
+\newcommand{\listatema}{L07 --- Compilation, linking and loading}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L07\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+
+% ====================== CODE ======================
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,
+  breaklines=true,frame=single,framerule=0.3pt,rulecolor=\color{black!40},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  showstringspaces=false,upquote=true,tabsize=4,
+  literate={-}{-}1}  % keep the hyphen a plain ASCII '-' when copied
+\lstdefinestyle{c}{language=C}
+\lstdefinestyle{cpp}{language=C++}
+\lstdefinestyle{txt}{language={}}
+
+\newcommand{\csapp}{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (Global Edition, the copy on disk)}
+\newcommand{\imnote}{The on-disk \textit{Instructor's Solution Manual} is for the 2nd edition, whose Problems 7.6--7.11 have the same statements (checked against the 2nd-edition PDF)}
+\newcommand{\toolnote}{Observed on this machine: MSYS2 MinGW-w64 \texttt{gcc} 15.2.0, Windows x86-64 (PE/COFF objects, GNU \texttt{ld}); script \texttt{Listas/check/L07/run.ps1}, output saved in \texttt{run-output.txt}.}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\noindent\textbf{Instructions.} Eleven questions on symbols, symbol resolution, static
+libraries, relocation, executable files, library interpositioning and C++ linkage. Questions 1--9 are
+the Practice and Homework Problems of CS:APP 3e ch.~7, reproduced verbatim from the book PDF, with every
+figure or listing they refer to in a \emph{Referenced material} block. Questions 10--11 are original
+(interpositioning and C++ linkage have no exercise in the books on disk). The book assumes Linux x86-64
+and the \texttt{gcc} of 2015, which put uninitialised globals in COMMON (\texttt{-fcommon}); since
+GCC~10 the default is \texttt{-fno-common}. The solutions give the book's answer and then what a current
+\texttt{gcc} does, as observed with MSYS2 MinGW-w64 \texttt{gcc} 15.2 (\texttt{Listas/check/L07/}). Show
+your steps.\par}
+
+% ---------------------------------------------------------------- Q1
+\questao{Symbol table of \texttt{swap.o} (basic)}
+\fonte{\csapp, ch.~7, \S7.5, Practice Problem 7.1, printed p.~714 [PDF p.~714]; solution in the book,
+pp.~753--754.}
+This problem concerns the \texttt{m.o} and \texttt{swap.o} modules from Figure 7.5. For each symbol that
+is defined or referenced in \texttt{swap.o}, indicate whether or not it will have a symbol table entry in
+the \texttt{.symtab} section in module \texttt{swap.o}. If so, indicate the module that defines the
+symbol (\texttt{swap.o} or \texttt{m.o}), the symbol type (local, global, or extern), and the section
+(\texttt{.text}, \texttt{.data}, \texttt{.bss}, or COMMON) it is assigned to in the module.
+\begin{refmaterial}
+Figure 7.5 Example program for Practice Problem 7.1. (a) \texttt{m.c}, (b) \texttt{swap.c}:
+\begin{lstlisting}[style=c]
+/* (a) m.c */
+void swap();
+
+int buf[2] = {1, 2};
+
+int main()
+{
+    swap();
+    return 0;
+}
+\end{lstlisting}
+\begin{lstlisting}[style=c]
+/* (b) swap.c */
+extern int buf[];
+
+int *bufp0 = &buf[0];
+int *bufp1;
+
+void swap()
+{
+    int temp;
+
+    bufp1 = &buf[1];
+    temp = *bufp0;
+    *bufp0 = *bufp1;
+    *bufp1 = temp;
+}
+\end{lstlisting}
+The convention of \S7.5 (p.~713): ``COMMON: Uninitialized global variables. \texttt{.bss}: Uninitialized
+static variables, and global or static variables that are initialized to zero.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{Classify each name. \texttt{buf} is declared \texttt{extern} in \texttt{swap.c} and defined
+(initialised) in \texttt{m.c}; \texttt{bufp0} is a global defined and initialised here; \texttt{bufp1} is
+an uninitialised global; \texttt{swap} is a non-static function; \texttt{temp} is a local (stack)
+variable, which the linker never sees.}
+\passo{2}{Sections: initialised data goes to \texttt{.data}, functions to \texttt{.text}, an
+uninitialised global to COMMON under the book's convention.}
+\par\smallskip
+\begin{tabular}{lllll}\toprule
+Symbol & entry? & type & defined in & section\\\midrule
+\texttt{buf} & yes & extern & \texttt{m.o} & \texttt{.data}\\
+\texttt{bufp0} & yes & global & \texttt{swap.o} & \texttt{.data}\\
+\texttt{bufp1} & yes & global & \texttt{swap.o} & COMMON\\
+\texttt{swap} & yes & global & \texttt{swap.o} & \texttt{.text}\\
+\texttt{temp} & no & --- & --- & ---\\\bottomrule
+\end{tabular}
+\par\smallskip\noindent This agrees with the book's solution (p.~754).
+\passo{3}{Current \texttt{gcc}. With \texttt{gcc} $\ge 10$ (\texttt{-fno-common} by default)
+\texttt{bufp1} is placed in \texttt{.bss}, not COMMON. \toolnote{} \texttt{nm swap.o} prints
+\texttt{U buf}, \texttt{D bufp0}, \texttt{B bufp1}, \texttt{T swap} by default and \texttt{C bufp1}
+(COMMON) with \texttt{-fcommon}; \texttt{temp} has no entry.}
+\par\textbf{Answer.} The table above; \texttt{bufp1} is COMMON in the book (and with \texttt{-fcommon}),
+\texttt{.bss} with a current default \texttt{gcc}.
+\refbib{\texttt{rules/07\_linking-loading.md}, Key concepts ``Symbols''; deck \texttt{class-07}, frame
+``Symbols''; CS:APP 3e \S7.5, pp.~711--714.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Static symbols in \texttt{swap.o} (medium)}
+\fonte{\csapp, ch.~7, Homework Problem 7.6, printed pp.~750--751 [PDF pp.~750--751]; no answer in the
+book. \imnote, solution pp.~94--95 [PDF pp.~96--97].}
+This problem concerns the \texttt{m.o} module from Figure 7.5 and the following version of the
+\texttt{swap.c} function that counts the number of times it has been called:
+\begin{lstlisting}[style=c]
+extern int buf[];
+
+int *bufp0 = &buf[0];
+static int *bufp1;
+
+static void incr()
+{
+    static int count=0;
+
+    count++;
+}
+
+void swap()
+{
+    int temp;
+
+    incr();
+    bufp1 = &buf[1];
+    temp = *bufp0;
+    *bufp0 = *bufp1;
+    *bufp1 = temp;
+}
+\end{lstlisting}
+For each symbol that is defined and referenced in \texttt{swap.o}, indicate if it will have a symbol
+table entry in the \texttt{.symtab} section in module \texttt{swap.o}. If so, indicate the module that
+defines the symbol (\texttt{swap.o} or \texttt{m.o}), the symbol type (local, global, or extern), and the
+section (\texttt{.text}, \texttt{.data}, or \texttt{.bss}) it occupies in that module.
+\par\smallskip
+\begin{tabular}{lllll}\toprule
+Symbol & \texttt{swap.o .symtab} entry? & Symbol type & Module where defined & Section\\\midrule
+\texttt{buf}&&&&\\ \texttt{bufp0}&&&&\\ \texttt{bufp1}&&&&\\ \texttt{swap}&&&&\\ \texttt{temp}&&&&\\ \texttt{incr}&&&&\\ \texttt{count}&&&&\\\bottomrule
+\end{tabular}
+\begin{refmaterial}
+Figure 7.5(a), \texttt{m.c}, is reproduced in Question~1. The \S7.5 convention for COMMON and
+\texttt{.bss} is quoted there too. \S7.5 also says (p.~712): ``local procedure variables that are
+defined with the C \texttt{static} attribute are not managed on the stack. Instead, the compiler
+allocates space in \texttt{.data} or \texttt{.bss} for each definition and creates a local linker symbol
+in the symbol table with a unique name.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{\texttt{static} at file scope makes a name a \emph{local} linker symbol: visible in the whole
+module, invisible to other modules. So \texttt{bufp1}, \texttt{incr} and the function-scope
+\texttt{static count} are local symbols of \texttt{swap.o}; \texttt{temp} still has no entry.}
+\passo{2}{Sections. \texttt{bufp1} is an uninitialised static, so \texttt{.bss}. \texttt{count} is
+initialised \emph{to zero}: by the \S7.5 convention it goes to \texttt{.bss}, not \texttt{.data}.}
+\par\smallskip
+\begin{tabular}{lllll}\toprule
+Symbol & entry? & type & defined in & section\\\midrule
+\texttt{buf} & yes & extern & \texttt{m.o} & \texttt{.data}\\
+\texttt{bufp0} & yes & global & \texttt{swap.o} & \texttt{.data}\\
+\texttt{bufp1} & yes & local & \texttt{swap.o} & \texttt{.bss}\\
+\texttt{swap} & yes & global & \texttt{swap.o} & \texttt{.text}\\
+\texttt{temp} & no & --- & --- & ---\\
+\texttt{incr} & yes & local & \texttt{swap.o} & \texttt{.text}\\
+\texttt{count} & yes & local & \texttt{swap.o} & \texttt{.bss}\\\bottomrule
+\end{tabular}
+\passo{3}{Check. \toolnote{} \texttt{nm swap6.o} (this file) prints \texttt{U buf}, \texttt{D bufp0},
+\texttt{b bufp1}, \texttt{b count.0}, \texttt{t incr}, \texttt{T swap} (lower case = local), with and
+without \texttt{-fcommon}. The compiler renamed \texttt{count} to the unique local name
+\texttt{count.0}, as \S7.5 describes.}
+\passo{4}{Manual. The 2nd-edition manual's table agrees on every row except \texttt{count}, which it puts
+in \texttt{.data}. That contradicts the 3rd edition's own convention (zero-initialised statics go to
+\texttt{.bss}) and the observed \texttt{nm} output; \texttt{.bss} is the correct answer for the 3rd
+edition.}
+\par\textbf{Answer.} The table above (\texttt{count}: local, \texttt{swap.o}, \texttt{.bss}).
+\refbib{\texttt{rules/07\_linking-loading.md}, ``Symbols''; deck \texttt{class-07}, frame ``Symbols'';
+CS:APP 3e \S7.5, pp.~711--714.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Resolving multiply-defined symbols I (basic)}
+\fonte{\csapp, ch.~7, \S7.6.1, Practice Problem 7.2, printed p.~720 [PDF p.~720]; solution in the book,
+p.~754.}
+In this problem, let REF(x.i) $\to$ DEF(x.k) denote that the linker will associate an arbitrary reference
+to symbol x in module i to the definition of x in module k. For each example that follows, use this
+notation to indicate how the linker would resolve references to the multiply-defined symbol in each
+module. If there is a link-time error (rule 1), write ``error''. If the linker arbitrarily chooses one
+of the definitions (rule 3), write ``unknown''.
+\begin{lstlisting}[style=c]
+A. /* Module 1 */            /* Module 2 */
+   int main()                int main;
+   {                         int p2()
+   }                         {
+                             }
+   (a) REF(main.1) -> DEF(    .    )
+   (b) REF(main.2) -> DEF(    .    )
+
+B. /* Module 1 */            /* Module 2 */
+   void main()               int main = 1;
+   {                         int p2()
+   }                         {
+                             }
+   (a) REF(main.1) -> DEF(    .    )
+   (b) REF(main.2) -> DEF(    .    )
+
+C. /* Module 1 */            /* Module 2 */
+   int x;                    double x = 1.0;
+   void main()               int p2()
+   {                         {
+   }                         }
+   (a) REF(x.1) -> DEF(    .    )
+   (b) REF(x.2) -> DEF(    .    )
+\end{lstlisting}
+\begin{refmaterial}
+\S7.6.1 (p.~716): ``Functions and initialized global variables get strong symbols. Uninitialized global
+variables get weak symbols. [\ldots] Rule 1. Multiple strong symbols with the same name are not allowed.
+Rule 2. Given a strong symbol and multiple weak symbols with the same name, choose the strong symbol.
+Rule 3. Given multiple weak symbols with the same name, choose any of the weak symbols.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{A}{Module 1's \texttt{main} is a function (strong); module 2's \texttt{int main;} is an
+uninitialised global (weak). Rule 2: (a) REF(main.1) $\to$ DEF(main.1); (b) REF(main.2) $\to$
+DEF(main.1).}
+\passo{B}{Function \texttt{main} and initialised \texttt{int main = 1} are both strong: rule 1,
+\textbf{error}.}
+\passo{C}{\texttt{int x;} is weak, \texttt{double x = 1.0;} is strong. Rule 2: (a) REF(x.1) $\to$
+DEF(x.2); (b) REF(x.2) $\to$ DEF(x.2). (Module 1 then reads the low 4 bytes of a double as an int.)}
+\par\smallskip\noindent These agree with the book's solution (p.~754).
+\passo{Current gcc}{Weak (COMMON) globals exist only with \texttt{-fcommon}. \toolnote{} Linking each
+pair: A and C link with \texttt{-fcommon} but fail with the default \texttt{-fno-common}
+(``multiple definition of \texttt{main}'' / ``\texttt{x}''); B fails either way. Under
+\texttt{-fno-common}, \texttt{int main;} is an ordinary (strong) \texttt{.bss} definition, so rule 2
+never applies.}
+\par\textbf{Answer.} A: DEF(main.1), DEF(main.1). B: error. C: DEF(x.2), DEF(x.2) --- the book's
+\texttt{-fcommon} world; with \texttt{gcc} $\ge 10$ defaults, A and C are link errors too.
+\refbib{\texttt{rules/07\_linking-loading.md}, ``Resolution''; deck \texttt{class-07}, frame ``Symbol
+resolution and duplicate names''; CS:APP 3e \S7.6.1, pp.~716--720.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Resolving multiply-defined symbols II (medium)}
+\fonte{\csapp, ch.~7, Homework Problem 7.8, printed pp.~751--752 [PDF pp.~751--752]; no answer in the
+book. \imnote, solution p.~95 [PDF p.~97].}
+In this problem, let REF(x.i) $\to$ DEF(x.k) denote that the linker will associate an arbitrary reference
+to symbol x in module i to the definition of x in module k. For each example below, use this notation to
+indicate how the linker would resolve references to the multiply-defined symbol in each module. If there
+is a link-time error (rule 1), write ``error''. If the linker arbitrarily chooses one of the definitions
+(rule 3), write ``unknown''.
+\begin{lstlisting}[style=c]
+A. /* Module 1 */            /* Module 2 */
+   int main()                static int main=1[
+   {                         int p2()
+   }                         {
+                             }
+   (a) REF(main.1) -> DEF(    .    )
+   (b) REF(main.2) -> DEF(    .    )
+
+B. /* Module 1 */            /* Module 2 */
+   int x;                    double x;
+   void main()               int p2()
+   {                         {
+   }                         }
+   (a) REF(x.1) -> DEF(    .    )
+   (b) REF(x.2) -> DEF(    .    )
+
+C. /* Module 1 */            /* Module 2 */
+   int x=1;                  double x=1.0;
+   void main()               int p2()
+   {                         {
+   }                         }
+   (a) REF(x.1) -> DEF(    .    )
+   (b) REF(x.2) -> DEF(    .    )
+\end{lstlisting}
+{\small Note (list author, not the book): the ``\texttt{1[}'' in A, module 2, is a misprint of the Global
+Edition; the 2nd edition prints \texttt{static int main=1;}.}
+\begin{refmaterial}
+Rules 1--3 of \S7.6.1 and the strong/weak definition are quoted in Question~3.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{A}{\texttt{static} makes module 2's \texttt{main} a \emph{local} symbol, so there is only one
+global \texttt{main} and no conflict: (a) REF(main.1) $\to$ DEF(main.1); (b) REF(main.2) $\to$
+DEF(main.2).}
+\passo{B}{Two uninitialised globals, both weak: rule 3, \textbf{unknown}. (GNU \texttt{ld} in practice
+allocates one COMMON block of the largest size, here 8 bytes, but the rules promise nothing.)}
+\passo{C}{Two initialised globals, both strong: rule 1, \textbf{error}.}
+\passo{Check}{\toolnote{} A links with and without \texttt{-fcommon}; B links only with
+\texttt{-fcommon} (default: ``multiple definition of \texttt{x}''); C fails either way. The 2nd-edition
+manual gives the same three answers.}
+\par\textbf{Answer.} A: DEF(main.1), DEF(main.2). B: unknown (a link error with current \texttt{gcc}
+defaults). C: error.
+\refbib{\texttt{rules/07\_linking-loading.md}, ``Resolution''; deck \texttt{class-07}, frame ``Symbol
+resolution and duplicate names''; CS:APP 3e \S7.6.1.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Fixing the \texttt{double x} bug (basic)}
+\fonte{\csapp, ch.~7, Homework Problem 7.7, printed p.~751 [PDF p.~751]; no answer in the book.
+\imnote, solution p.~95 [PDF p.~97].}
+Without changing any variable names, modify \texttt{bar5.c} on page 719 so that \texttt{foo5.c} prints
+the correct values of \texttt{x} and \texttt{y} (i.e., the hex representations of integers 15213 and
+15212).
+\begin{refmaterial}
+\S7.6.1, pp.~718--719:
+\begin{lstlisting}[style=c]
+/* foo5.c */
+#include <stdio.h>
+void f(void);
+
+int y = 15212;
+int x = 15213;
+
+int main()
+{
+    f();
+    printf("x = 0x%x y = 0x%x \n",
+           x, y);
+    return 0;
+}
+\end{lstlisting}
+\begin{lstlisting}[style=c]
+/* bar5.c */
+double x;
+
+void f()
+{
+    x = -0.0;
+}
+\end{lstlisting}
+``On an x86-64/Linux machine, doubles are 8 bytes and ints are 4 bytes. On our system, the address of
+\texttt{x} is \texttt{0x601020} and the address of \texttt{y} is \texttt{0x601024}. Thus, the assignment
+\texttt{x = -0.0} in line 6 of \texttt{bar5.c} will overwrite the memory locations for \texttt{x} and
+\texttt{y} (lines 5 and 6 in \texttt{foo5.c}) with the double-precision floating-point representation of
+negative zero!''
+\begin{lstlisting}[style=txt]
+linux> gcc -Wall -Og -o foobar5 foo5.c bar5.c
+/usr/bin/ld: Warning: alignment 4 of symbol `x' in /tmp/cclUFK5g.o
+is smaller than 8 in /tmp/ccbTLcb9.o
+linux> ./foobar5
+x = 0x0 y = 0x80000000
+\end{lstlisting}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{Diagnosis. \texttt{bar5.c}'s \texttt{double x;} is weak, \texttt{foo5.c}'s \texttt{int x =
+15213;} is strong, so rule 2 binds \texttt{bar5.c}'s references to the 4-byte int. Storing the 8-byte
+$-0.0$ (bit pattern \texttt{0x8000000000000000}) writes \texttt{0x00000000} over \texttt{x} and
+\texttt{0x80000000} over \texttt{y}, which follows it in memory.}
+\passo{2}{Fix: give \texttt{bar5.c} its own private \texttt{x}.}
+\begin{lstlisting}[style=c]
+/* bar5.c, fixed */
+static double x;
+
+void f()
+{
+    x = -0.0;
+}
+\end{lstlisting}
+\passo{3}{Check (\texttt{Listas/check/L07/p77/}). \toolnote{} With \texttt{-fcommon} the original pair
+reproduces the book exactly: \texttt{x = 0x0 y = 0x80000000}. With the fixed \texttt{bar5.c} the program
+prints \texttt{x = 0x3b6d y = 0x3b6c} ($15213 = \texttt{0x3b6d}$, $15212 = \texttt{0x3b6c}$) with and
+without \texttt{-fcommon}. With the current default the original pair no longer links: ``multiple
+definition of \texttt{x}'' --- the bug turned into a link error. The manual gives the same fix.}
+\par\textbf{Answer.} Declare \texttt{x} in \texttt{bar5.c} as \texttt{static double x;}.
+\refbib{\texttt{rules/07\_linking-loading.md}, ``Resolution'' and pitfalls; deck \texttt{class-07},
+frame ``Motivation: three messages and a silent bug''; CS:APP 3e \S7.6.1, pp.~718--719.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{A variable called \texttt{main} (medium)}
+\fonte{\csapp, ch.~7, Homework Problem 7.9, printed p.~752 [PDF p.~752]; no answer in the book.
+\imnote, solution pp.~95--96 [PDF pp.~97--98] (it says \texttt{0x55}, as the 2nd edition's statement
+does).}
+Consider the following program, which consists of two object modules:
+\begin{lstlisting}[style=c]
+/* foo6.c */
+void p2(void);
+
+int main()
+{
+    p2();
+    return 0;
+}
+\end{lstlisting}
+\begin{lstlisting}[style=c]
+/* bar6.c */
+#include <stdio.h>
+
+char main;
+
+void p2()
+{
+    printf("0x%x\n", main);
+}
+\end{lstlisting}
+When this program is compiled and executed on an x86-64 Linux system, it prints the string
+\texttt{0x48\textbackslash n} and terminates normally, even though function \texttt{p2} never initializes
+variable \texttt{main}. Can you explain this?
+\resolespaco
+\begin{sol}
+\passo{1}{Resolution. \texttt{char main;} is an uninitialised global, a weak (COMMON) symbol; the
+function \texttt{main} in \texttt{foo6.c} is strong. Rule 2 binds \texttt{bar6.c}'s reference to the
+function: the ``variable'' \texttt{main} lives at the address of the first byte of \texttt{main}'s
+machine code.}
+\passo{2}{Value. \texttt{p2} reads that byte and prints it. With \texttt{-Og} on x86-64, \texttt{main}
+starts with a stack adjustment such as \texttt{sub \$0x8,\%rsp} = \texttt{48 83 ec 08}; \texttt{0x48} is
+the REX.W prefix of that instruction. In the 2nd edition (IA32) the first instruction was
+\texttt{push \%ebp} = \texttt{0x55}.}
+\passo{3}{Check (\texttt{Listas/check/L07/p79/}). \toolnote{} With \texttt{-fcommon -Og} the program
+prints \texttt{0x48}, and \texttt{objdump -d} shows \texttt{main} starting with \texttt{48 83 ec 28 sub
+\$0x28,\%rsp} (Windows reserves 32 bytes of shadow space); with \texttt{-fcommon -O0} it prints
+\texttt{0x55}, the first byte of \texttt{push \%rbp}. With the default \texttt{-fno-common} the link fails:
+``multiple definition of \texttt{main}''.}
+\par\textbf{Answer.} The linker resolves the weak \texttt{char main} to the strong function
+\texttt{main}, so \texttt{p2} prints the first byte of \texttt{main}'s code, \texttt{0x48} (the REX.W
+prefix of \texttt{sub \$imm,\%rsp}); nothing ever ``initialises'' it. Current \texttt{gcc} defaults
+reject the program at link time.
+\refbib{\texttt{rules/07\_linking-loading.md}, ``Resolution''; deck \texttt{class-07}, frame ``Symbol
+resolution and duplicate names''; CS:APP 3e \S7.6.1.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Minimal command lines for static libraries (hard)}
+\fonte{\csapp, ch.~7, Homework Problem 7.10, printed pp.~752--753 [PDF pp.~752--753]; no answer in the
+book. \imnote, solution p.~96 [PDF p.~98].}
+Let $a$ and $b$ denote object modules or static libraries in the current directory, and let $a\to b$
+denote that $a$ depends on $b$, in the sense that $b$ defines a symbol that is referenced by $a$. For
+each of the following scenarios, show the minimal command line (i.e., one with the least number of object
+file and library arguments) that will allow the static linker to resolve all symbol references:
+\begin{enumerate}[label=\Alph*.,leftmargin=2em]
+\item \texttt{p.o} $\to$ \texttt{libx.a} $\to$ \texttt{p.o}
+\item \texttt{p.o} $\to$ \texttt{libx.a} $\to$ \texttt{liby.a} and \texttt{liby.a} $\to$ \texttt{libx.a}
+\item \texttt{p.o} $\to$ \texttt{libx.a} $\to$ \texttt{liby.a} $\to$ \texttt{libz.a} and \texttt{liby.a}
+$\to$ \texttt{libx.a} $\to$ \texttt{libz.a}
+\end{enumerate}
+\begin{refmaterial}
+\S7.6.3 (p.~724), the linker's algorithm: ``the linker maintains a set $E$ of relocatable object files
+that will be merged to form the executable, a set $U$ of unresolved symbols (i.e., symbols referred to but
+not yet defined), and a set $D$ of symbols that have been defined in previous input files. Initially,
+$E$, $U$, and $D$ are empty. For each input file $f$ on the command line, the linker determines if $f$ is
+an object file or an archive. If $f$ is an object file, the linker adds $f$ to $E$, updates $U$ and $D$
+to reflect the symbol definitions and references in $f$, and proceeds to the next input file. If $f$ is
+an archive, the linker attempts to match the unresolved symbols in $U$ against the symbols defined by the
+members of the archive. If some archive member $m$ defines a symbol that resolves a reference in $U$, then
+$m$ is added to $E$, and the linker updates $U$ and $D$ to reflect the symbol definitions and references
+in $m$. This process iterates over the member object files in the archive until a fixed point is reached
+where $U$ and $D$ no longer change. At this point, any member object files not contained in $E$ are
+simply discarded and the linker proceeds to the next input file. If $U$ is nonempty when the linker
+finishes scanning the input files on the command line, it prints an error and terminates.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $E$, $U$, $D$: the linker's sets of \S7.6.3. Assume, as the problem intends, that a library's
+symbol needed ``later'' lives in a member not yet pulled in.
+\end{notacao}
+\passo{A}{\texttt{p.o} is an object file, so all its definitions are in $D$ before \texttt{libx.a} is
+scanned; \texttt{libx.a}'s reference back to \texttt{p.o} resolves at once:
+\texttt{gcc p.o libx.a}.}
+\passo{B}{After \texttt{p.o libx.a liby.a}, \texttt{liby.a}'s member references a \texttt{libx.a} symbol
+that was not pulled the first time, so $U\neq\emptyset$; \texttt{libx.a} must appear again:
+\texttt{gcc p.o libx.a liby.a libx.a}.}
+\passo{C}{Same cycle between \texttt{libx.a} and \texttt{liby.a}, and both need \texttt{libz.a}, which must
+come after the last scan that can add a reference to it:
+\texttt{gcc p.o libx.a liby.a libx.a libz.a}.}
+\passo{Check}{\texttt{Listas/check/L07/p710/run710.py} builds each scenario as real archives (e.g.\ for B:
+\texttt{x1.o} calls \texttt{y1}, \texttt{y1.o} calls \texttt{x2}, \texttt{x2.o} a separate member of
+\texttt{libx.a}) and tries \emph{every} command line with \texttt{p.o} once, by increasing length, with
+MinGW \texttt{gcc}/GNU \texttt{ld} (observed, about 4 minutes): A minimal length 2,
+\texttt{p.o libx.a}; B length 4, only \texttt{p.o libx.a liby.a libx.a}; C length 5,
+\texttt{p.o libx.a liby.a libx.a libz.a} and also \texttt{p.o libx.a liby.a libz.a libx.a}. The second C
+line works only because \texttt{z1} and \texttt{z2} sit in the same member \texttt{z.o}, already pulled
+in by \texttt{liby.a}. Likewise, when \texttt{x1} and \texttt{x2} are in \emph{one} member (variant B2),
+\texttt{p.o libx.a liby.a} (length 3) suffices. The manual's answers equal the ones above.}
+\par\textbf{Answer.} A: \texttt{gcc p.o libx.a}. B: \texttt{gcc p.o libx.a liby.a libx.a}. C:
+\texttt{gcc p.o libx.a liby.a libx.a libz.a}. Minimality is at the granularity of archive
+\emph{members}: the answers hold whatever the members are; shorter lines can work when the needed
+symbols happen to share a member.
+\refbib{\texttt{rules/07\_linking-loading.md}, ``Archives'' and pitfalls; deck \texttt{class-07}, frame
+``Static libraries and the order rule''; CS:APP 3e \S7.6.2--7.6.3, pp.~720--725.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{Relocating a PC-relative call (medium)}
+\fonte{\csapp, ch.~7, Homework Problem 7.12, printed p.~753 [PDF p.~753]; no answer in the book (the
+2nd-edition Problem 7.12 is a different, IA32 problem). Practice Problem 7.5, its twin, is solved in the
+book, pp.~754--755.}
+Consider the call to function \texttt{swap} in object file \texttt{m.o} (Problem 7.6).
+\begin{lstlisting}[style=txt]
+   9:    e8 00 00 00 00          callq   e <main+0xe>          swap()
+\end{lstlisting}
+with the following relocation entry:
+\begin{lstlisting}[style=txt]
+r.offset = 0xa
+r.symbol = swap
+r.type   = R_X86_64_PC32
+r.addend = -4
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.,leftmargin=2em]
+\item Suppose that the linker relocates \texttt{.text} in \texttt{m.o} to address \texttt{0x4004e0} and
+\texttt{swap} to address \texttt{0x4004f8}. Then what is the value of the relocated reference to
+\texttt{swap} in the \texttt{callq} instruction?
+\item Suppose that the linker relocates \texttt{.text} in \texttt{m.o} to address \texttt{0x4004d0} and
+\texttt{swap} to address \texttt{0x400500}. Then what is the value of the relocated reference to
+\texttt{swap} in the \texttt{callq} instruction?
+\end{enumerate}
+\begin{refmaterial}
+Figure 7.10 Relocation algorithm (p.~727):
+\begin{lstlisting}[style=c]
+foreach section s {
+    foreach relocation entry r {
+        refptr = s + r.offset; /* ptr to reference to be relocated */
+
+        /* Relocate a PC-relative reference */
+        if (r.type == R_X86_64_PC32) {
+            refaddr = ADDR(s) + r.offset; /* ref's run-time address */
+            *refptr = (unsigned) (ADDR(r.symbol) + r.addend - refaddr);
+        }
+
+        /* Relocate an absolute reference */
+        if (r.type == R_X86_64_32)
+            *refptr = (unsigned) (ADDR(r.symbol) + r.addend);
+    }
+}
+\end{lstlisting}
+Problem 7.6 refers to \texttt{m.o} from Figure 7.5 (\texttt{m.c}, Question 1).
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $\mathrm{ADDR}(s)$: run-time address of \texttt{m.o}'s \texttt{.text}; $\mathrm{ADDR}(\texttt{swap})$:
+run-time address of \texttt{swap}; \textit{refaddr}: run-time address of the 4-byte field patched.
+\end{notacao}
+\passo{A}{$\textit{refaddr} = \texttt{0x4004e0} + \texttt{0xa} = \texttt{0x4004ea}$;
+value $= \texttt{0x4004f8} + (-4) - \texttt{0x4004ea} = \texttt{0xa}$. Bytes in the instruction:
+\texttt{e8 0a 00 00 00} (little-endian). Check: the next instruction is at
+$\texttt{0x4004ea}+4=\texttt{0x4004ee}$, and $\texttt{0x4004ee}+\texttt{0xa} = \texttt{0x4004f8}$.}
+\passo{B}{$\textit{refaddr} = \texttt{0x4004d0} + \texttt{0xa} = \texttt{0x4004da}$;
+value $= \texttt{0x400500} - 4 - \texttt{0x4004da} = \texttt{0x22}$, bytes \texttt{e8 22 00 00 00}.
+Check: $\texttt{0x4004de} + \texttt{0x22} = \texttt{0x400500}$.}
+\par\noindent Both values are asserted in \texttt{Listas/check/L07-check.py}, which also reproduces the
+book's solved twins (Practice Problems 7.4 and 7.5: \texttt{0x5} and \texttt{0xa}).
+\par\textbf{Answer.} A: \texttt{0xa}. B: \texttt{0x22}.
+\refbib{\texttt{rules/07\_linking-loading.md}, ``Relocation''; deck \texttt{class-07}, frames
+``Relocation entries'' and ``Worked exercise: patch the call''; CS:APP 3e \S7.7, pp.~725--731.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Memory size versus file size of the data segment (basic)}
+\fonte{\csapp, ch.~7, Homework Problem 7.11, printed p.~753 [PDF p.~753]; no answer in the book.
+\imnote{} (its figure has other sizes, 0x104 and 0xe8), solution p.~96 [PDF p.~98].}
+The program header in Figure 7.14 indicates that the data segment occupies \texttt{0x230} bytes in memory.
+However, only the first \texttt{0x228} bytes of these come from the sections of the executable file. What
+causes this discrepancy?
+\begin{refmaterial}
+Figure 7.14 Program header table for the example executable \texttt{prog} (p.~732). off: offset in object
+file; vaddr/paddr: memory address; align: alignment requirement; filesz: segment size in object file;
+memsz: segment size in memory; flags: run-time permissions.
+\begin{lstlisting}[style=txt]
+    Read-only code segment
+1   LOAD off    0x0000000000000000 vaddr 0x0000000000400000 paddr 0x0000000000400000 align 2**21
+2        filesz 0x000000000000069c memsz 0x000000000000069c flags r-x
+    Read/write data segment
+3   LOAD off    0x0000000000000df8 vaddr 0x0000000000600df8 paddr 0x0000000000600df8 align 2**21
+4        filesz 0x0000000000000228 memsz 0x0000000000000230 flags rw-
+\end{lstlisting}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{The data segment holds \texttt{.data} followed by \texttt{.bss}. \texttt{.bss} (uninitialised
+and zero-initialised statics) has no bytes in the file: the loader just maps memory and fills it with
+zeros. So $\texttt{memsz} - \texttt{filesz} = \texttt{0x230} - \texttt{0x228} = 8$ bytes is the size of
+\texttt{.bss} in this program.}
+\passo{2}{Check (\texttt{Listas/check/L07/p711/bss.c}). \toolnote{} A program with a 1~MiB
+zero-initialised static array gives a 263{,}745-byte \texttt{.exe} whose \texttt{.bss} section has size
+\texttt{0x100ba0} and flag \texttt{ALLOC} only (no \texttt{CONTENTS}); giving the array one non-zero
+initialiser moves it to \texttt{.data} and the file grows to 1{,}312{,}321 bytes. The manual's
+explanation is the same.}
+\par\textbf{Answer.} The last 8 bytes of the segment are \texttt{.bss}, which occupies memory but no
+space in the file; the loader zero-fills it.
+\refbib{\texttt{rules/07\_linking-loading.md}, ``Object files'' and ``Loading''; deck \texttt{class-07},
+frame ``Executable object files and loading''; CS:APP 3e \S7.4 and \S7.8, pp.~710--711, 731--733.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Counting \texttt{malloc} calls by interpositioning (hard)}
+\origem{original exercise on library interpositioning, built on \texttt{rules/07\_linking-loading.md}
+(``Interposition'', pitfalls), deck \texttt{class-07} frame ``Library interpositioning at run time'', and
+CS:APP 3e \S7.13, pp.~743--749.}
+The program below is to be instrumented so that it reports how many times \texttt{malloc} and
+\texttt{free} are called.
+\begin{lstlisting}[style=c]
+/* prog.c */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(void)
+{
+    int *a = malloc(10 * sizeof *a);
+    char *b = malloc(100);
+    char *c = strdup("hello");        /* malloc happens inside the C library */
+    free(a);
+    a = malloc(20 * sizeof *a);
+    printf("%s\n", c);
+    free(a); free(b); free(c);
+    return 0;
+}
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*),leftmargin=2em]
+\item \emph{Compile time.} Write a header \texttt{malloc.h} and a file \texttt{mymalloc\_ct.c} that
+count the calls, and the \texttt{gcc} commands that build them with a copy of \texttt{prog.c} that
+includes \texttt{"malloc.h"}. Which calls can this method see?
+\item \emph{Link time.} Write \texttt{mymalloc\_lt.c} for \texttt{gcc -Wl,--wrap,malloc -Wl,--wrap,free}
+and give the build commands. Which references does \texttt{--wrap} rewrite?
+\item Both versions were built and run with MSYS2 MinGW-w64 \texttt{gcc} 15.2 on Windows. They printed:
+compile time \texttt{malloc=3 free=4}; link time \texttt{malloc=5 free=4}; link time with three
+command-line arguments (\texttt{./lt.exe a bb ccc}) \texttt{malloc=8 free=4}. Explain each number.
+\item \emph{Run time (Linux).} Write \texttt{mymalloc\_rt.c} for \texttt{LD\_PRELOAD}, explain why it
+must not call \texttt{printf} inside the wrapper, and say whether it sees the \texttt{malloc} inside
+\texttt{strdup}.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{A macro renames the calls in every translation unit compiled with the header; the wrappers
+themselves are compiled without it, so their \texttt{malloc} is the real one.}
+\begin{lstlisting}[style=c]
+/* malloc.h */
+#include <stdlib.h>
+#define malloc(size) mymalloc(size)
+#define free(ptr) myfree(ptr)
+void *mymalloc(size_t size);
+void myfree(void *ptr);
+\end{lstlisting}
+\begin{lstlisting}[style=c]
+/* mymalloc_ct.c -- compiled WITHOUT -I. */
+#include <stdio.h>
+#include <stdlib.h>
+
+static int n_malloc, n_free;
+
+void *mymalloc(size_t size) { n_malloc++; return malloc(size); }
+void myfree(void *ptr)      { n_free++; free(ptr); }
+
+static void report(void) { printf("compile-time: malloc=%d free=%d\n", n_malloc, n_free); }
+__attribute__((constructor)) static void init(void) { atexit(report); }
+\end{lstlisting}
+\begin{lstlisting}[style=txt]
+gcc -std=c17 -Wall -Wextra -c mymalloc_ct.c
+gcc -std=c17 -Wall -Wextra -I. -o ct prog_ct.c mymalloc_ct.o
+\end{lstlisting}
+It sees only calls written in source compiled with the header --- never calls made inside libraries.
+\passo{b}{\texttt{--wrap,malloc} makes the linker resolve every \emph{undefined} reference to
+\texttt{malloc} in the objects it links to \texttt{\_\_wrap\_malloc}, and every reference to
+\texttt{\_\_real\_malloc} to the real \texttt{malloc}.}
+\begin{lstlisting}[style=c]
+/* mymalloc_lt.c */
+#include <stdio.h>
+#include <stdlib.h>
+
+void *__real_malloc(size_t size);
+void __real_free(void *ptr);
+
+static int n_malloc, n_free;
+
+void *__wrap_malloc(size_t size) { n_malloc++; return __real_malloc(size); }
+void __wrap_free(void *ptr)      { n_free++; __real_free(ptr); }
+
+static void report(void) { printf("link-time: malloc=%d free=%d\n", n_malloc, n_free); }
+__attribute__((constructor)) static void init(void) { atexit(report); }
+\end{lstlisting}
+\begin{lstlisting}[style=txt]
+gcc -std=c17 -Wall -Wextra -c mymalloc_lt.c prog.c
+gcc -Wl,--wrap,malloc -Wl,--wrap,free -o lt prog.o mymalloc_lt.o
+\end{lstlisting}
+It rewrites references in every object file and static-archive member the static linker processes ---
+including the C run-time start-up objects --- but not code inside shared libraries/DLLs, which is not
+being linked.
+\passo{c}{Compile time: the 3 \texttt{malloc}s written in \texttt{main} are counted; \texttt{strdup}'s
+allocation happens inside the C runtime DLL and is not, yet \texttt{free(c)} is written in
+\texttt{main}, so \texttt{free} counts 4 --- the counts do not balance, which is exactly the hazard of
+compile-time interposition. Link time: the same 3 + 4 from \texttt{prog.o}, plus 2 more \texttt{malloc}s
+from MinGW's start-up code, which is statically linked into every program: \texttt{crtexe.c}'s
+\texttt{duplicate\_ppstrings} copies \texttt{argv} with one \texttt{malloc} for the pointer array and one
+per argument string, i.e.\ $1+\texttt{argc}$ calls. With no arguments $\texttt{argc}=1$: $3+2=5$; with
+three arguments $\texttt{argc}=4$: $3+5=8$. (Observed in a diagnostic build whose
+\texttt{\_\_wrap\_malloc} printed \texttt{\_\_builtin\_return\_address(0)}; \texttt{addr2line} mapped the
+two extra callers to \texttt{duplicate\_ppstrings}, \texttt{crtexe.c} lines 291 and 298.)
+\texttt{strdup}'s \texttt{malloc} is still invisible: it is inside the DLL. These builds use no \texttt{-O} flag. At \texttt{-O2}, \texttt{gcc} deletes the \texttt{malloc}/\texttt{free} pairs whose memory is never used: \texttt{gcc -O2 -S prog.c} calls only \texttt{strdup}, \texttt{puts} and \texttt{free}, so link-time wrapping would count only the start-up allocations. Compile-time wrapping survives \texttt{-O2}, because \texttt{mymalloc} is an opaque function.}
+\passo{d}{Run time: \texttt{LD\_PRELOAD} puts the library first in the dynamic linker's search order, so
+\emph{every} dynamic reference to \texttt{malloc} --- the program's and the shared libraries' own --- binds
+to it; \texttt{dlsym(RTLD\_NEXT, "malloc")} finds the next (real) one.}
+\begin{lstlisting}[style=c]
+/* mymalloc_rt.c: gcc -shared -fPIC -o mymalloc.so mymalloc_rt.c -ldl
+   run:           LD_PRELOAD=./mymalloc.so ./prog                       */
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+static long n_malloc, n_free;
+
+void *malloc(size_t size) {
+    static void *(*real)(size_t);
+    if (!real) real = (void *(*)(size_t))dlsym(RTLD_NEXT, "malloc");
+    n_malloc++;
+    return real(size);
+}
+
+void free(void *ptr) {
+    static void (*real)(void *);
+    if (!real) real = (void (*)(void *))dlsym(RTLD_NEXT, "free");
+    if (ptr) n_free++;
+    real(ptr);
+}
+
+static void put_long(long v) {            /* no stdio: stdio may call malloc */
+    char buf[24]; int i = sizeof buf;
+    do { buf[--i] = (char)('0' + v % 10); v /= 10; } while (v);
+    write(2, buf + i, sizeof buf - (size_t)i);
+}
+
+__attribute__((destructor)) static void report(void) {
+    write(2, "run-time: malloc=", 17); put_long(n_malloc);
+    write(2, " free=", 6);             put_long(n_free);
+    write(2, "\n", 1);
+}
+\end{lstlisting}
+\texttt{printf} may itself call \texttt{malloc} (glibc allocates the \texttt{stdout} buffer on first
+use), which would re-enter the wrapper and recurse; hence the \texttt{write}-based report. Because glibc
+calls \texttt{malloc} through its dynamic symbol (the glibc manual's ``Replacing \texttt{malloc}''
+section relies on this), the allocation inside \texttt{strdup} \emph{is} counted, and so is
+\texttt{printf}'s buffer: expect $\texttt{malloc}\ge 4$. \textit{Not run on this machine} (needs Linux or
+WSL2; this Windows machine has neither) --- the expected counts of (d) are unverified; (a)--(c) were
+observed.
+\par\textbf{Answer.} (a) and (b): the code above; compile time sees only calls in recompiled source, link
+time sees every reference in statically linked objects (here also the CRT's $1+\texttt{argc}$
+\texttt{argv} copies), run time also sees calls from inside shared libraries. (c) 3/4; $3+2=5$; $3+5=8$.
+(d) No \texttt{printf} inside the wrapper (re-entrant \texttt{malloc}); \texttt{strdup}'s call is seen.
+\refbib{\texttt{rules/07\_linking-loading.md}, ``Interposition'' and pitfalls; deck \texttt{class-07},
+frame ``Library interpositioning at run time''; CS:APP 3e \S7.13, pp.~743--749; programs in
+\texttt{Listas/check/L07/interpose/}.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q11
+\questao{C++ names in the object file: \texttt{extern "C"} and the ODR (medium)}
+\origem{original exercise on C++ and the linker, built on \texttt{rules/07\_linking-loading.md} (``C++
+and the linker'', pitfalls), deck \texttt{class-07} frame ``C++ and the linker'', and CS:APP 3e \S7.6
+Aside ``Mangling of linker symbols in C++ and Java'', p.~716.}
+A C library is compiled with \texttt{gcc -c add.c}; its header was shipped without any C++ support:
+\begin{lstlisting}[style=c]
+/* add.h */                          /* add.c */
+int add(int a, int b);               #include "add.h"
+                                     int add(int a, int b) { return a + b; }
+\end{lstlisting}
+\begin{lstlisting}[style=cpp]
+// main.cpp, compiled with g++ -std=c++20 -c main.cpp
+#include <cstdio>
+#include "add.h"
+int main() { std::printf("%d\n", add(2, 3)); }
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*),leftmargin=2em]
+\item \texttt{g++ -o m main.o add.o} fails. Which symbol does \texttt{main.o} reference, which does
+\texttt{add.o} define, and what is the error?
+\item Fix \texttt{add.h} so that it works from both C and C++, without touching \texttt{add.c}.
+\item Two files \texttt{a.cpp} and \texttt{b.cpp} each contain \texttt{inline int version()} --- returning
+1 in \texttt{a.cpp} and 2 in \texttt{b.cpp} --- plus a non-inline \texttt{version\_a()} /
+\texttt{version\_b()} that returns \texttt{version()}. \texttt{main} prints both. Why is there no
+duplicate-symbol error, and what can the program print at \texttt{-O0} and at \texttt{-O2}?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{In C++, \texttt{add(int,int)} has C++ linkage, so \texttt{main.o} references the mangled
+(Itanium ABI) name \texttt{\_Z3addii} (\texttt{\_Z}, length-prefixed name \texttt{3add}, parameter
+types \texttt{i i}). \texttt{add.o}, compiled as C, defines plain \texttt{add}. The names differ, so the
+reference stays undefined. \toolnote{} \texttt{nm main.o}: \texttt{U \_Z3addii}; \texttt{nm add.o}:
+\texttt{T add}; link: ``undefined reference to `\texttt{add(int, int)}'\,'' (\texttt{ld} demangles the
+name in the message).}
+\passo{b}{Give the declaration C linkage when compiled as C++:}
+\begin{lstlisting}[style=c]
+/* add.h */
+#ifdef __cplusplus
+extern "C" {
+#endif
+int add(int a, int b);
+#ifdef __cplusplus
+}
+#endif
+\end{lstlisting}
+Observed: \texttt{nm main\_fixed.o} now shows \texttt{U add}; the program links and prints \texttt{5}.
+\passo{c}{An inline function is emitted, out of line, in every translation unit that needs it, as a
+COMDAT (``keep one'') symbol; the linker silently keeps one copy and discards the rest, so two
+definitions of \texttt{\_Z7versionv} are not an error. Here the two bodies differ: an ODR violation,
+undefined behaviour, no diagnostic required. Observed (\texttt{Listas/check/L07/cxx/}): at \texttt{-O0}
+the calls are real, and the kept copy is the first one the linker sees --- linking \texttt{a.o b.o}
+prints \texttt{a=1 b=1}, linking \texttt{b.o a.o} prints \texttt{a=2 b=2}; at \texttt{-O2} each TU
+inlines its own body and both orders print \texttt{a=1 b=2}. \texttt{nm a.o} at \texttt{-O0} shows
+\texttt{\_Z7versionv} in its own section \texttt{.text\$\_Z7versionv} (a PE COMDAT section; ELF uses a
+COMDAT group and a weak symbol).}
+\par\textbf{Answer.} (a) \texttt{\_Z3addii} referenced, \texttt{add} defined: undefined reference.
+(b) \texttt{extern "C"} guarded by \texttt{\_\_cplusplus}. (c) Inline definitions are COMDAT, one copy
+kept; with different bodies the result depends on link order and optimisation level (observed
+\texttt{1 1}, \texttt{2 2} or \texttt{1 2}) --- an undiagnosed ODR violation.
+\refbib{\texttt{rules/07\_linking-loading.md}, ``C++ and the linker''; deck \texttt{class-07}, frame
+``C++ and the linker''; CS:APP 3e p.~716 (Aside; note its \texttt{bar\_\_3Fooil} scheme is the old
+cfront one, not today's Itanium ABI).}
+\end{sol}
+
+\end{document}

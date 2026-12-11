@@ -1,0 +1,395 @@
+Class 05. Machine-level programming one: x86-64 basics. A narrated listening version.
+
+How to listen.
+
+This is the listening version of class 05 of the course C and C++ through Computer Systems. It follows the class slides and the unit rules file, with the same examples and the same numbers, re-voiced for the ear.
+
+The body has ten parts: one, where this class sits, and one C function as two programs; two, the programmer-visible state and the integer registers; three, operand forms, with a worked exercise; four, data movement; five, arithmetic, logic and load effective address; six, condition codes and the instructions that read them; seven, branches against conditional moves; eight, loops and switch jump tables; nine, AT and T against Intel syntax; ten, a worked reverse-engineering exercise and the tools for reading machine code. Then pitfalls, a spoken fact sheet, the routines described, the reading route, a self-test, a glossary, and the whole topic in five lines.
+
+Assembly is never read aloud as text. Each listing is described as the sequence of things the processor does. Register names are spoken as words, for example "r d i" or "e a x". In AT and T syntax, the course's default, the source operand comes first and the destination last; every description here gives the effect, so you do not have to track operand order by ear. Hex values are spoken digit by digit.
+
+Part one. Where this sits.
+
+The previous class covered C plus plus objects and the calls the compiler inserts. This class covers the instructions the compiler actually emits: registers, operands, data movement, arithmetic, condition codes, branches, loops and switches. The next class, 06, covers procedures, the stack, objects in assembly, and attacks on the stack.
+
+The model course is Harvard CS 61, Unit 2, Assembly and machine programming, which maps to CS:APP third edition section 1.4 and sections 3.0 to 3.7, with Pset 2, BinaryBomb, and the Assembly exercises. The class also mirrors the CMU 15-213 lectures Machine-Level Programming one and two, and the Bomb Lab. The syntax is AT and T, as used by gcc, objdump and CS:APP, with one part on Intel syntax. All listings are gcc 15.2 output for the x86-64 System V ABI unless stated otherwise.
+
+The goals. Name the 16 general-purpose registers, their 32, 16 and 8-bit parts, and their ABI roles. Evaluate any memory operand by hand. Read move, move with zero or sign extension, load effective address, arithmetic, logic and shift instructions, including the implicit zero-extension of 32-bit writes. Explain the condition codes and map compare and test, followed by set, jump or conditional move, back to C comparisons, signed and unsigned. Recognise how gcc translates if, loops and switch. Reverse-engineer a short function from its level two assembly.
+
+The motivation. A C function called scale takes two longs, x and y, and returns x plus 4 times y.
+
+At optimisation level zero, it becomes ten instructions. Push the frame pointer rbp. Copy the stack pointer into rbp. Store x from rdi into the stack slot 8 bytes below rbp. Store y from rsi into the slot 16 bytes below. Load y back into rax. Compute 4 times y into rdx with a load effective address. Load x back into rax. Add rdx into rax. Pop rbp. Return. Every variable gets a stack slot, and each statement is translated alone, for the debugger.
+
+At level two, it becomes two instructions: one load effective address that computes rdi plus rsi times 4 into rax, and return. One address computation does the whole job.
+
+Reading assembly tells you what you actually pay for, what the optimiser assumed, as in class 03, and, in the Bomb lab, what a program does when you have no source.
+
+Checklist for part one. You should be able to explain why the level zero version of scale is ten instructions and the level two version is two.
+
+Part two. The programmer-visible state.
+
+Inside one CPU core, the programmer sees four things: 16 general-purpose registers of 64 bits; the instruction pointer rip, which is the program counter; the condition codes; and the registers xmm0 to xmm15, for floating point and SIMD. Outside, memory holds code, data and heap, and the stack. The CPU sends addresses to memory, and data and instructions travel both ways.
+
+The instruction set hides caches, pipelines, register renaming and out-of-order execution: you see a sequential machine, CS:APP section 3.2.1. Memory is a byte-addressed array; C types, arrays and structs do not exist at this level, only sizes and addresses. The CS:APP size suffixes are b for 1 byte, w for 2 bytes, called word for historical reasons, l for 4 bytes, and q for 8 bytes.
+
+Two point one. Integer registers.
+
+Picture rax as 64 bits, numbered 63 down to 0. Its low 32 bits, bits 31 to 0, are eax. Its low 16 bits are ax. Its low 8 bits are al.
+
+The key rule: writing a 32-bit register zeroes bits 63 to 32. Writing an 8-bit or 16-bit part leaves the rest unchanged. That is why an exclusive-or of eax with itself is the idiomatic way to set rax to zero.
+
+The register table, row by row, with each register's System V role and who saves it.
+
+rax, with parts eax, ax and al: the return value; saved by the caller.
+
+rbx, with parts ebx, bx and bl: no fixed role; saved by the callee.
+
+rcx, with parts ecx, cx and cl: the fourth argument; caller-saved.
+
+rdx, with parts edx, dx and dl: the third argument; caller-saved.
+
+rsi, with parts esi, si and sil: the second argument; caller-saved.
+
+rdi, with parts edi, di and dil: the first argument; caller-saved.
+
+rbp, with parts ebp, bp and bpl: optionally the frame pointer; callee-saved.
+
+rsp, with parts esp, sp and spl: the stack pointer.
+
+r8 and r9, with parts such as r8d, r8w and r8b: the fifth and sixth arguments; caller-saved.
+
+r10 and r11: scratch; caller-saved.
+
+r12 to r15: no fixed role; callee-saved.
+
+So the six argument registers, in order, are rdi, rsi, rdx, rcx, r8 and r9.
+
+Checklist for part two. You should be able to list the 16 registers, the argument order, the return register, which registers are callee-saved, and the zero-extension rule.
+
+Part three. Operand forms.
+
+The slide's table has eight forms. For each: how it is written, what value it gives, and an example.
+
+Immediate: a dollar sign followed by a constant; the value is the constant itself. Example: dollar hex one zero.
+
+Register: a percent sign and a register name; the value is the register's contents. Example: rax.
+
+Absolute: a bare constant; the value is the memory at that address. Example: hex six zero one zero four zero.
+
+Indirect: a register in parentheses; the value is the memory at the address held in the register. Example: rdi in parentheses.
+
+Base plus displacement: a constant followed by a register in parentheses; the value is the memory at the constant plus the register. Example: 8 then rsp in parentheses.
+
+Indexed: two registers in parentheses; the value is the memory at the base register plus the index register. Example: rdi and rsi in parentheses.
+
+Scaled indexed: a constant, then in parentheses a base register, an index register and a scale s; the value is the memory at the constant plus the base plus the index times s. Example: 4, then rdi, rsi and 8 in parentheses.
+
+RIP-relative: a constant or symbol followed by rip in parentheses; the value is the memory at the constant plus the address of the next instruction. Example: the global lt cnt, relative to rip.
+
+Three rules. The scale s is 1, 2, 4 or 8, exactly the sizes of C scalar types, so an array element a of i is one operand. At most one operand of an instruction may be in memory, so there is no memory-to-memory move. RIP-relative addressing is how position-independent code reaches globals; that is class 07.
+
+Three point one. Worked exercise: evaluate operands.
+
+The registers: rax holds hex two zero zero, rcx holds 2, and rdx holds hex one zero. Memory, in 8-byte words: at hex two zero zero is hex one one; at hex two zero eight is hex two two; at hex two one zero is hex three three; at hex two one eight is hex four four. Evaluate eight operands. Try each before the answer.
+
+One: the register rax. Answer: hex two zero zero, the register's contents.
+
+Two: the immediate dollar hex two zero eight. Answer: hex two zero eight itself.
+
+Three: the absolute address hex two zero eight. Answer: the memory there, hex two two.
+
+Four: rax in parentheses. Answer: the memory at hex two zero zero, which is hex one one.
+
+Five: 8, then rax in parentheses. Answer: the memory at hex two zero eight, which is hex two two.
+
+Six: rax and rdx in parentheses. Answer: the memory at hex two zero zero plus hex one zero, which is hex two one zero, holding hex three three.
+
+Seven: hex one zero, then rax, rcx and 4 in parentheses. Answer: hex one zero plus hex two zero zero plus 2 times 4 is hex two one eight; the value is hex four four.
+
+Eight: hex one F eight, then no base, rcx and 8 in parentheses. Answer: hex one F eight plus 2 times 8 is hex two zero eight; the value is hex two two.
+
+And a load effective address with the operand from item seven, into rbx, puts the address hex two one eight in rbx without touching memory.
+
+Checklist for part three. You should be able to name the eight operand forms and compute the address and value of any of them by hand.
+
+Part four. Data movement.
+
+The slide's C has three functions. swap takes two pointers to long, xp and yp, and exchanges what they point to through a temporary. zx takes an unsigned char and returns it as an int. sx takes an int and returns it as a long.
+
+swap compiles to four moves and a return: load the long at the address in rdi into rax, which is t equals star xp; load the long at the address in rsi into rdx; store rdx to the address in rdi, which is star xp equals the old star yp; store rax to the address in rsi, which is star yp equals t.
+
+zx compiles to a single move with zero extension from the byte register dil into eax: zero-extend a byte.
+
+sx compiles to a single move with sign extension from the 32-bit edi into the 64-bit rax: sign-extend 32 to 64.
+
+Five rules. A move copies a source to a destination, source first in AT and T. Pointers are just addresses in registers; dereferencing is a memory operand. A memory-to-memory copy needs two instructions, through a register. The zero-extending and sign-extending moves widen with zeros or with copies of the sign, as in class 02; there is no zero-extending move from 32 to 64 bits, because a 32-bit move already zeroes the top. A quad move with an immediate takes a sign-extended 32-bit constant, and the movabs instruction takes a full 64-bit one. Push subtracts 8 from rsp and then stores; pop loads and then adds 8 to rsp.
+
+The rules file adds the instruction cltq, which sign-extends eax into rax.
+
+Checklist for part four. You should be able to describe swap instruction by instruction, and say which move zero-extends and which sign-extends.
+
+Part five. Arithmetic, logic and load effective address.
+
+The instruction table, row by row.
+
+Load effective address, from S into D: D gets the address of S, with no memory access.
+
+Increment, decrement, negate and not, on D: D plus 1, D minus 1, minus D, and the complement of D.
+
+Add and subtract, S then D: D becomes D plus S, or D minus S.
+
+Integer multiply, S then D: D becomes D times S, keeping the low 64 bits.
+
+And, or and exclusive-or, S then D: bitwise.
+
+Shift arithmetic left, or shift logical left, by k: D shifted left by k.
+
+Shift arithmetic right by k: right shift filling with the sign.
+
+Shift logical right by k: right shift filling with zeros.
+
+Signed division: first cqto sign-extends rax into rdx, then idivq divides the 128-bit value held in rdx and rax together by S, leaving the quotient in rax and the remainder in rdx.
+
+Note that subtract, S then D, computes D minus S: the operand order is reversed from the mathematics.
+
+The example: m12 multiplies a long by 12. It compiles to a load effective address computing rdi plus rdi times 2, which is 3 x, then a left shift by 2, which gives 12 x, and a return.
+
+Three points. Load effective address computes a plus b times s plus d in one instruction without touching the flags, so compilers use it for arithmetic, not only for addresses. The shift count is an immediate or the register cl, taken modulo 64, or modulo 32 for 32-bit shifts. And signed and unsigned add are the same instruction, as the wheel of class 02 showed.
+
+The rules file adds a three-instruction example. scale of x, y and z returns x plus 4 y plus 12 z. The first load effective address computes x plus 4 y into rax. The second computes z plus 2 z, which is 3 z, into rdx. The third computes rax plus 4 times rdx, which adds 12 z. Then return.
+
+Checklist for part five. You should be able to give the effect of each instruction in the table, explain why subtract computes destination minus source, and describe how lea does multiplication by 3, 5 or 9.
+
+Part six. Condition codes, compare and test, set and jumps.
+
+Arithmetic and logic set four flags. CF, the carry flag, signals unsigned overflow. ZF, the zero flag, signals a zero result. SF, the sign flag, signals a negative result. OF, the overflow flag, signals signed overflow. Load effective address sets none of them.
+
+Compare with operands b then a sets the flags for a minus b. Test with operands b then a sets them for a and b. Neither stores a result. Testing a register against itself means compare with zero.
+
+Three families read the flags. Set with a condition suffix writes 0 or 1 into a byte register. Jump with a condition suffix jumps. Conditional move with a condition suffix moves only if the condition holds.
+
+The condition suffixes, read after compare b, a.
+
+e and ne: ZF set, or not set: a equals b, or a not equal to b.
+
+s and ns: SF set, or not: negative, or non-negative.
+
+l, less: SF exclusive-or OF: a less than b, signed.
+
+le, less or equal: SF exclusive-or OF, or ZF: a at most b, signed.
+
+g, greater: not SF exclusive-or OF, and not ZF: a greater than b, signed.
+
+ge, greater or equal: not SF exclusive-or OF: a at least b, signed.
+
+b, below: CF: a less than b, unsigned.
+
+be, below or equal: CF or ZF: a at most b, unsigned.
+
+a, above: not CF and not ZF: a greater than b, unsigned.
+
+ae, above or equal: not CF: a at least b, unsigned.
+
+So l and g, less and greater, are signed; b and a, below and above, are unsigned. The instruction tells you which C type the compiler saw. As the rules file puts it: signedness lives in the instruction chosen, not in the data.
+
+Checklist for part six. You should be able to name the four flags, say what compare and test compute, and pick the signed and unsigned jump for any C comparison. Remember that compare rsi, rdi followed by jump-if-less tests whether rdi is less than rsi.
+
+Part seven. Branches against conditional moves.
+
+The first function, absdiff, takes longs x and y and returns y minus x if x is less than y, else x minus y. At levels one and two it compiles to: copy y into rdx and subtract x, giving y minus x; copy x into rax and subtract y, giving x minus y; compare y with x; and conditionally move rdx into rax if x is less than y, signed. Then return. Both sides are computed and one is selected.
+
+A conditional move has no misprediction, but it is legal only when both sides are cheap, free of side effects, and cannot fault. An expression like p, if p is not null, then star p, else 0, must branch, because evaluating star p when p is null would fault.
+
+The second function, absdiff se, has side effects. Two global counters, lt cnt and ge cnt. If x is less than y, it increments lt cnt and returns y minus x; otherwise it increments ge cnt and returns x minus y. It compiles to a branch: compare y with x; if x is greater than or equal to y, jump to the second arm. The first arm copies y into rax, adds 1 to lt cnt in memory, addressed relative to rip, subtracts x from rax, and returns. The second arm copies x into rax, adds 1 to ge cnt, subtracts y, and returns.
+
+The rules file summarises: an if becomes a compare and a conditional jump; a conditional move is used when both arms are cheap and free of side effects, so there is no branch to mispredict.
+
+Checklist for part seven. You should be able to explain why absdiff uses a conditional move and absdiff se uses a branch, and name the three conditions that make a conditional move legal.
+
+Part eight. Loops.
+
+The C function sumarr takes a pointer to long a and a count n, starts s at 0, loops i from 0 while i is less than n, adds a of i to s, and returns s.
+
+At level two it compiles as follows. Test n against itself; if n is less than or equal to zero, jump to the exit, which clears eax and returns zero. Otherwise compute the end pointer, a plus n times 8, into rdx, and clear eax, so s is zero. The loop body: add the long at the address in rdi into rax, which is s plus equals star a; add 8 to rdi, which is a plus plus; compare rdi with the end pointer; and if not equal, jump back to the top of the body. After the loop, return.
+
+Four points. This is the guarded do-while: test once before entering, then test at the bottom, so each iteration has one taken branch, CS:APP section 3.6.7. The induction variable was rewritten: the index i disappeared, and the loop walks a pointer to a precomputed end. One add instruction loads from memory and adds in one step. And level one may keep a jump-to-middle form instead.
+
+Eight point one. Switch and jump tables.
+
+The C function disp takes an unsigned long op and switches on it: case 0 calls a0, case 1 calls a1, and so on through case 6, which calls a6.
+
+At level two, gcc compiles it like this. Compare op with 6; if op is above 6, unsigned, jump to the default, which just returns. Because the comparison is unsigned, it also catches values that would be negative if viewed as signed. Then load the address of the jump table, relative to rip, into rdx. Load the 32-bit entry at rdx plus op times 4, sign-extended to 64 bits, into rax. Add the table base to rax. And jump indirectly to the address in rax. The table itself lives in read-only data: entry 0 is the offset of the case 0 code from the table base, entry 1 the offset of the case 1 code, and so on through case 6. Each case is a tail call: the case 0 code jumps straight to a0, the case 1 code to a1.
+
+This is the position-independent form, with relative offsets. Non-PIE code may use a single indirect jump through a table of absolute 8-byte addresses, indexed by op times 8, as printed in CS:APP section 3.6.8.
+
+Dense case values give an array of targets indexed by the value, which is constant-time dispatch. Sparse values give a tree of compares: gcc chose compares for a 5-case switch over values 100 to 106.
+
+The rules file gives another switch, sw, taking x and n. Case 100 returns x times 13. Case 102 adds 10 to x and falls through into case 103, which returns x plus 11. Cases 104 and 106 return x times x. The default returns 0. Its dense labels give a jump table.
+
+Checklist for part eight. You should be able to rewrite a for loop in guarded do-while form, recognise a jump table in a listing, and explain why the bounds check uses an unsigned above-comparison.
+
+Part nine. AT and T against Intel syntax.
+
+The slide shows the first lines of sumarr in both syntaxes. In AT and T, as printed by gcc, objdump and gdb, registers carry a percent sign, immediates a dollar sign, the size is a suffix on the mnemonic such as addq, and memory is written displacement, then base, index and scale in parentheses. In Intel syntax, as printed with the masm equals intel option, by MSVC and in the Intel manuals, the same lines read: test rsi with rsi; jump if less or equal; load effective address into rdx of the bracketed expression rdi plus rsi times 8; exclusive-or eax with eax; add to rax the quad word pointed to by rdi; add 8 to rdi.
+
+The four differences. Operand order: AT and T is source then destination; Intel is destination then source. Registers and immediates: AT and T marks them with percent and dollar; Intel uses bare names and numbers. Operand size: AT and T uses the mnemonic suffix; Intel takes it from the register, or from a size keyword such as QWORD PTR. Memory: AT and T writes displacement, base, index, scale; Intel writes base plus index times scale plus displacement in square brackets.
+
+To switch tools to Intel syntax, use the objdump option dash capital M intel, or the gdb setting disassembly flavor intel. Kusswurm's book uses Intel syntax with MASM and the Windows ABI, which uses different argument registers. Pick one dialect per file and say which.
+
+Checklist for part nine. You should be able to translate an AT and T line into Intel and back, without reversing the operands by mistake.
+
+Part ten. Worked exercise: reverse-engineer a function.
+
+The function is mystery, taking longs x, y and z. At level two it is six instructions. Exclusive-or rsi into rdi. Load effective address rsi plus rsi times 4 into rax. Shift rdi arithmetically right by 3. And rdx into rdi. Add rdi into rax. Return. Write the C, and say which operations are signed, before the answer.
+
+The answer. rdi is x, rsi is y, rdx is z. The first instruction makes x the exclusive-or of x and y. The second computes y plus 4 y, which is 5 y, into rax. The third shifts x right by 3 with an arithmetic shift, so it is a signed shift. The fourth ands x with z. The fifth returns x plus 5 y. As C: let t be x exclusive-or y; let u be t shifted right by 3, an arithmetic and therefore signed shift; return u and z, plus y times 5.
+
+The compiler interleaved the independent lea with the exclusive-or chain: the instruction order in the output need not follow the statement order.
+
+Ten point one. Tools for reading machine code.
+
+Four commands, in words. Compile to assembly at level two with the option that drops asynchronous unwind tables, which removes the noisy cfi directives. Compile an object at level two and disassemble it with objdump dash d, which shows the bytes and the instructions. Disassemble a program with objdump dash d dash capital S to interleave the source, which needs debug info. And in gdb on the bomb: disassemble phase 1, set a breakpoint at a raw address, step one instruction, examine the string at rdi, and show the registers.
+
+Compiler Explorer shows live C and C plus plus to assembly for many compilers, with colour-matched lines; try levels zero, one and two side by side. Instruction encodings are variable length, from 1 to 15 bytes; objdump shows them, and jump targets are relative to the program counter, CS:APP section 3.6.4. In the Bomb lab, break before the explosion function and inspect registers rather than guessing: set the breakpoint on explode bomb first.
+
+The rules file gives the bomb session as a sequence: start gdb on the bomb; break at explode bomb, always first; run; disassemble phase 1; examine as a string the address that phase 1 compares your input against; then step instructions, show registers, and dump six decimal words at the stack pointer.
+
+Checklist for part ten. You should be able to reconstruct mystery in C and name the tools for going from a binary to C.
+
+Pitfalls.
+
+The error is reading AT and T operands in Intel order, or the reverse. The correction: subtract rsi, rdi in AT and T means rdi minus equals rsi.
+
+The error is forgetting that a 32-bit write clears the upper half, while 8 and 16-bit writes do not. The correction is to apply the zero-extension rule every time a register is written.
+
+The error is confusing load effective address, which is address arithmetic, with move from memory, which is a load; or reading a move from the memory at rax into rbx as copying the pointer. The correction: lea never touches memory, and a parenthesised operand always does.
+
+The error is mixing signed and unsigned conditions. The correction: jump-if-less against jump-if-below, and arithmetic against logical right shift, reveal the C types.
+
+The error is forgetting that compare rsi, rdi then jump-if-less tests rdi less than rsi. The correction: compare b, a sets flags for a minus b.
+
+The error is studying level zero code. The correction: it is a debugging aid, not what ships.
+
+The error is assuming instruction count predicts speed. The correction: latency, dependencies and cache misses dominate, classes 08 and 16.
+
+The error is missing the unsigned bounds check before a jump table and misreading the default case. The correction: look for compare and jump-if-above just before the indirect jump.
+
+The error, in the bomb, is running past explode bomb. The correction is to set a breakpoint on it first.
+
+Spoken fact sheet. Pause after each prompt, answer, then listen.
+
+Prompt: the argument registers in order. Answer: rdi, rsi, rdx, rcx, r8, r9.
+
+Prompt: the return register. Answer: rax.
+
+Prompt: callee-saved registers. Answer: rbx, rbp, and r12 to r15.
+
+Prompt: the size suffixes. Answer: b 1, w 2, l 4, q 8 bytes.
+
+Prompt: the general memory operand. Answer: displacement plus base plus index times scale, with scale 1, 2, 4 or 8.
+
+Prompt: what a 32-bit write does. Answer: zeroes bits 63 to 32.
+
+Prompt: compare b, a. Answer: sets flags for a minus b.
+
+Prompt: test b, a. Answer: sets flags for a and b.
+
+Prompt: signed less. Answer: SF exclusive-or OF.
+
+Prompt: unsigned below. Answer: CF.
+
+Prompt: x times 12. Answer: lea for 3 x, then shift left by 2.
+
+Prompt: signed division setup. Answer: cqto, then idivq; quotient in rax, remainder in rdx.
+
+Implementation routines, described.
+
+Routine one, reverse-engineering a function. Map the argument registers to parameter names. Walk the instructions in order, writing each effect as a C assignment. Note the signedness from the shifts and condition codes. Collapse temporaries into expressions. Then compile your C at level two and compare. The trap: assuming the instruction order matches the statement order.
+
+Routine two, defusing a bomb phase. Break on explode bomb, run, disassemble the phase, find the comparison against your input, examine the string or the values it reads, step instruction by instruction while watching registers, and write down the reconstructed C. The trap: running without the breakpoint.
+
+Routine three, comparing optimisation levels. Compile the same function at levels zero, one and two in Compiler Explorer, with unwind tables off, and identify the guarded do-while, the conditional moves, and any jump table. The trap: reasoning from level zero code.
+
+Reading route and lab.
+
+Main book: CS:APP third edition, chapter 3, Machine-Level Representation of Programs, sections 3.1 to 3.6, from A Historical Perspective through Control.
+
+The CS:APP instructor's solution manual, second edition, chapter 3; it is IA32-based and the homework numbers differ, so use it with care.
+
+Zhirkov, Low-Level Programming, chapter 1, Basic Computer Architecture, and chapter 2, Assembly Language.
+
+Kusswurm, Modern X86 Assembly Language Programming, 2019, chapters 1 to 3, with MASM, Intel syntax and the Windows x64 ABI.
+
+Stallings, Computer Organization and Architecture, eighth edition, chapters 10 to 11, Instruction Sets.
+
+Van Hoey, Beginning x64 Assembly Programming, chapters 1 to 10, with NASM; on disk but not in the syllabus. And Compiler Explorer.
+
+Lab 05 is in the Labs folder under lab 05 x86 64 basics. Use CS 61 Pset 2, BinaryBomb, or the CMU Bomb Lab self-study bomb, which needs no grading server. Defuse each phase with gdb and objdump, and write down the C you reconstructed for every phase. Also do the CS 61 Assembly exercises, which have public solutions. The lab readme gives the measurable target and the deliverable.
+
+Self-test. Pause after each question and answer it before moving on.
+
+Question one. After moving minus 1 into rax as a quad, then moving 5 into eax, what is rax? And if the second move were 5 into al instead? Pause.
+
+Question two. Which instruction computes rdx equals rdi plus 8 times rsi plus 16 without touching the flags? Pause.
+
+Question three. After compare rsi, rdi, which jump implements if x greater than y for long? For unsigned long? Pause.
+
+Question four. Why does absdiff se use a branch while absdiff uses a conditional move? Pause.
+
+Question five. In disp, why is the unsigned jump-if-above correct even if the C variable were a signed long? Pause.
+
+Question six. Translate into C: a load effective address of rdi plus rdi times 4 into rax, followed by a load effective address of rax plus rax times 4 into rax. Pause.
+
+Question seven. What does moving minus 1 into eax leave in rax? And moving minus 1 into al? Pause.
+
+Question eight. Translate into C a quad move from the memory at 8 plus rdi plus rsi times 8 into rax, assuming rdi holds a pointer to long a. Pause.
+
+Question nine. Which flags decide jump-if-less, jump-if-below and jump-if-equal? Pause.
+
+Question ten. How do you recognise a jump table in objdump output, and how do you dump it in gdb? Pause.
+
+Question eleven. Name two differences between the System V and Windows x64 calling conventions. Pause.
+
+Glossary.
+
+ISA: the instruction set architecture, the sequential machine the programmer sees.
+
+General-purpose registers: the sixteen 64-bit integer registers, rax through r15.
+
+rip: the instruction pointer, which is the program counter.
+
+Condition codes: the carry, zero, sign and overflow flags.
+
+Immediate: a constant operand, marked with a dollar sign in AT and T.
+
+RIP-relative addressing: addressing relative to the next instruction, used by position-independent code.
+
+Load effective address: an instruction that computes an address expression without accessing memory.
+
+Zero extension and sign extension: widening with zeros, or with copies of the sign bit.
+
+Conditional move: an instruction that copies only if a condition holds, avoiding a branch.
+
+Guarded do-while: a loop form that tests once before entry and then at the bottom of each iteration.
+
+Induction-variable rewrite: replacing an index with a pointer that walks to a precomputed end.
+
+Jump table: an array of code targets indexed by a switch value.
+
+Tail call: ending a function by jumping, not calling, into another.
+
+AT and T syntax: source first, percent and dollar marks, size suffixes.
+
+Intel syntax: destination first, bare names, square-bracket memory operands.
+
+The whole topic in five lines.
+
+One: x86-64 state is 16 integer registers, rip, the flags, the xmm registers, and byte-addressed memory.
+
+Two: one general memory operand form, displacement plus base plus index times scale, covers globals, pointers, arrays and struct fields.
+
+Three: move moves, lea computes, and 32-bit writes zero-extend.
+
+Four: the flags plus set, jump and conditional move give signed conditions, less and greater, and unsigned ones, below and above, which expose the C types.
+
+Five: loops become guarded do-whiles over pointers, dense switches become jump tables, and level two output read with Compiler Explorer, objdump and gdb is the program that actually runs.

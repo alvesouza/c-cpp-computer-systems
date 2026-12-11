@@ -1,0 +1,335 @@
+Class 03. Objects in memory, pointers and undefined behaviour. A narrated listening version.
+
+How to listen.
+
+This is the listening version of class 03 of the course C and C++ through Computer Systems. It follows the class slides and the unit rules file, with the same examples and numbers, re-voiced for the ear.
+
+The body has nine parts: one, where this class sits, and a check that disappears; two, the address space of a Linux process and storage duration; three, alignment and padding; four, arrays and pointer arithmetic; five, arrays are not pointers; six, effective type, strict aliasing, and type punning done right; seven, a taxonomy of undefined behaviour and how optimisers exploit it; eight, the sanitizers and Valgrind, and how to read their reports; nine, a worked exercise on layout and addresses. Then pitfalls, a spoken fact sheet, the routines described, the reading route, a self-test, a glossary, and the whole topic in five lines.
+
+Code and assembly are never read aloud; you hear what they do, in order. Addresses and hex values are spoken digit by digit.
+
+Part one. Where this sits, and a check that disappears.
+
+The previous class covered what bit patterns mean as integers and floats. This class covers where objects live, how big they are, how pointers address them, and what happens when a program breaks the rules. The next class, 04, covers C plus plus objects: constructors, destructors, RAII and move.
+
+The model course is Harvard CS 61, Unit 1, Data representation: arrays, structs and unions, which is CS:APP third edition sections 3.8 and 3.9, memory bugs in section 9.11, plus the undefined-behaviour readings by John Regehr and Chris Lattner, which CS 61 assigns because the textbook gets integer overflow wrong. The class also mirrors Brown CSCI 0300, Lab 2, Debugging, and Section 3, Working with Sanitizers.
+
+The goals. Place every kind of C object, meaning code, literals, globals, locals and heap blocks, in the process address space, and state its storage duration. Compute sizes, offsets and padding of structs from alignment rules, and reorder fields to shrink them. Compute addresses for pointer arithmetic and multi-dimensional arrays, and read the matching x86-64 addressing modes. Explain the difference between arrays and pointers, type punning and strict aliasing. Classify undefined behaviour and explain how optimisers exploit it. And use AddressSanitizer, UBSan, MSan and Valgrind, and read their reports.
+
+The motivation. A function called nullchk takes a pointer p. First it dereferences p and stores the value in x. Then it checks whether p is null, and if so returns minus 1. Otherwise it returns x. Compiled by gcc 15.2 at optimisation level two, the whole function becomes two instructions: load the int at the address in rdi into eax, and return. The if is gone.
+
+Why. Dereferencing a null pointer is undefined behaviour. After the dereference has executed, the compiler may assume p is not null, so the null test is dead code. This exact pattern caused a Linux kernel vulnerability in 2009, in the tun driver, catalogued as CVE 2009 1897. At optimisation level zero the check survives, so the bug appears only in release builds.
+
+The key idea: undefined behaviour is a contract. You promise it never happens; the compiler optimises on that promise.
+
+Checklist for part one. You should be able to explain why the null check in nullchk is deleted, and why it survives at level zero.
+
+Part two. The address space of a Linux process.
+
+Picture the address space as a column, from address zero at the bottom to the top. At the very bottom is an unmapped region, the null page, so that dereferencing null faults. Above it, going up: the text section, which holds code; the read-only data section; the data section; and the bss section. Above those comes the heap, which grows upward, through brk. Then a gap. Then the mmap region, which holds shared libraries. Then another gap. Then the user stack, which grows downward, with the stack pointer rsp at its lowest used address. At the very top is the kernel, inaccessible to user code.
+
+Where each C entity lives, item by item. Functions live in text, which is readable and executable. String literals and const globals live in read-only data. Initialised globals and initialised statics live in data. Globals that are zero or uninitialised live in bss, which takes no space in the file. Small malloc blocks come from the heap. Large malloc blocks, and explicit mmap calls, come from the mmap region. Local variables live on the stack, or only in registers.
+
+With address space layout randomisation, the start addresses of the stack, heap, mmap region and, for position-independent executables, the text are randomised on every run; that is class 06. You can inspect a live map by reading the maps file under slash proc, slash the process id.
+
+Two point one. Storage duration and lifetime.
+
+The slide shows four declarations. A global int called counter has static duration. A pointer msg to the string literal hi: the literal also has static duration. A function called bad declares a local int x equal to 42 and returns its address; x is automatic, so the returned pointer dangles. A function called ok allocates one int with malloc, stores 42 into it if the allocation succeeded, and returns the pointer; the block has allocated duration, and the caller frees it.
+
+The four durations. Static lasts the whole program. Automatic lasts until the block exits. Allocated lasts from malloc to free. Thread lasts for the thread, declared with thread local.
+
+Using an object after its lifetime is undefined behaviour, even if the bytes are still there. gcc warns with the return-local-address warning, and at level two it compiles bad to an exclusive-or of eax with itself and a return: it returns a null pointer on purpose, so the bug crashes early. Modifying a string literal is also undefined, because it lives in read-only data.
+
+Checklist for part two. You should be able to sketch the segments from the null page to the kernel, place each kind of C object in one, and name the four storage durations.
+
+Part three. Alignment and padding.
+
+The slide compares two structs with the same four members. Struct S declares, in order, a char c, an int i, a char d, and a long l. Its size is 24. Struct T declares a long l, an int i, a char c, and a char d. Its size is 16.
+
+The layout of S, byte by byte. c sits at offset 0, one byte. Then 3 bytes of padding, offsets 1 to 3, because i needs an address divisible by 4. i sits at offsets 4 to 7. d sits at offset 8. Then 7 bytes of padding, offsets 9 to 15, because l needs an address divisible by 8. l sits at offsets 16 to 23. Total 24.
+
+The layout of T. l at offsets 0 to 7. i at 8 to 11. c at 12. d at 13. Then 2 bytes of padding, offsets 14 and 15. Total 16.
+
+The rules. Each type of size K, here 1, 4 or 8, must start at an address that is a multiple of K; this is the x86-64 ABI. The struct's alignment is the largest member alignment. Padding goes between members and at the end, so that in an array every element stays aligned; in other words, the size is a multiple of the struct's alignment. Ordering members from largest to smallest minimises padding. C guarantees members appear in declaration order; the offset of l in S is 16.
+
+The rules file gives a second pair. A struct with a char, a double and a char is 24 bytes, with 7 plus 7 bytes of padding. Reordered as a double and two chars, it is 16. A static assertion can lock the layout in: assert at compile time that the offset of c in the good struct is 8.
+
+Checklist for part three. You should be able to compute offsets and size for any struct of chars, shorts, ints, longs, doubles and pointers, and reorder it to the minimum.
+
+Part four. Arrays and pointer arithmetic.
+
+The address formulas. For an array A of N elements of type T, at address x A, with L the size of T: the address of element i is x A plus L times i. For a two-dimensional array D with R rows and C columns: the address of element i, j is x D plus L times the quantity C times i plus j. This is row-major order.
+
+The slide compiles two functions with gcc 15.2 at level two. The first, get, takes a pointer to long a and an index i, and returns a of i. It compiles to a single move that loads from the address rdi plus rsi times 8, that is a plus 8 i. The second, get2, takes a two-dimensional int array with 5 columns, and indices i and j, and returns A of i, j. It compiles to three steps: a load effective address that computes i plus 4 i, which is 5 i; a second load effective address that computes A plus 4 times 5 i, which is A plus 20 i, the start of row i; and then a load of 4 bytes from that row start plus 4 j.
+
+Four rules. p plus i advances by i elements, not bytes; the scale factors 1, 2, 4 and 8 are built into the addressing mode, which has a base, an index and a scale. Pointer subtraction also counts elements: the address of a of 7 minus the address of a of 2 is 5, of type ptrdiff t. A valid pointer points into an object or one past its end; anything else, even without dereferencing it, is undefined. And the row length 5 must be known at compile time, unless you use a variable-length array parameter.
+
+The rules file adds: arithmetic is defined only within one array object and one past its end; dereferencing the one-past pointer is undefined; comparing pointers into different objects with less-than is undefined; and a pointer to freed memory is indeterminate, so even using its value is undefined.
+
+Checklist for part four. You should be able to state both address formulas, read the scaled addressing mode, and say which pointer values are valid.
+
+Part five. Arrays are not pointers.
+
+The slide declares an array a of five ints, and a pointer p initialised from a, which decays to the address of a of 0. The size of a is 20, the whole array. The size of p is 8, a pointer. The address of a, plus 1, moves forward 20 bytes, because its type is pointer to array of five ints.
+
+Then a function f with a parameter declared as int a of 5. Inside f, the size of a is 8, not 20, because a parameter declared as an array is a pointer.
+
+Then two strings. A char array s1 initialised from the literal hi is an array of 3 chars, including the terminating null, and it is writable. A char pointer s2 initialised from the literal hi points into read-only data.
+
+The rules. An array expression decays to a pointer to its first element, except as the operand of size of, of unary address-of, and in string-literal initialisers. A parameter declared as an array is a pointer, and its length is lost; the sizeof-array-argument warning catches this. Declaring extern int pointer x in one file with int x of 10 in another is a classic bug, because the linker matches names, not types; that is van der Linden, chapter 4. Writing H into s1 of 0 is fine; writing H into s2 of 0 is undefined, usually a segmentation fault.
+
+The rules file shows the remedy for lost lengths: a sum function takes a pointer to const long and an explicit length n of type size t, starts a long accumulator at 0, loops i from 0 while i is less than n, adds a of i, and returns the sum.
+
+Checklist for part five. You should be able to give the three exceptions to decay, the size of an array and of a pointer to it, and explain the extern mismatch bug.
+
+Part six. Effective type and strict aliasing.
+
+The slide shows a function alias that takes a pointer to int i and a pointer to float f. It stores 1 through i, stores 0.0 through f, and returns the int through i. The question: must it reload the int after the float store?
+
+gcc 15.2 at level two says no. It stores 1 through rdi, moves the constant 1 into eax as the return value without reloading, stores zero bits through rsi, and returns.
+
+The rule, from C17 section 6.5 paragraph 7: an object may be accessed only through an lvalue of its own, or a compatible, type; a signed or unsigned variant; a qualified version; or a character type. So an int pointer and a float pointer are assumed not to overlap, and the store through f cannot change the int. If you call alias with the address of x and the same address cast to a float pointer, you get 1, not the bits of 0.0. At level zero you get 0. The escape hatch is the no-strict-aliasing option, which the Linux kernel uses.
+
+Six point one. Type punning done right.
+
+The slide starts with a float f equal to 1.0. Reading its bits by casting its address to a pointer to uint32 t and dereferencing is undefined behaviour.
+
+The right way in both C and C plus plus: declare a uint32 t called good, and memcpy the float's 4 bytes into it. The result is hex three F eight zero, zero zero zero zero. In bits, that is the sign bit zero, then the exponent zero one one one, one one one one, which is 127, then twenty-three zeros.
+
+A second way, valid in C only: a union of a float and a uint32 t, initialised through the float member with 1.0, and then read through the integer member. C allows reading a different union member than the last one written, and the bytes are reinterpreted. C plus plus does not; there it is undefined.
+
+The C plus plus 20 way: bit cast to uint32 t of f.
+
+Three points. A memcpy of a known small size is not a call: at level two, gcc on Linux turns it into one register move, from xmm0 to eax. A char pointer or unsigned char pointer may inspect any object's bytes, which is how memcpy itself is allowed. And the compiler's freedom to keep values in registers is the reason strict aliasing exists.
+
+Checklist for part six. You should be able to state who may access an object, explain why alias returns 1, and name the legal ways to read a float's bits in C and in C plus plus.
+
+Part seven. A taxonomy of undefined behaviour.
+
+The slide's table has seven classes. For each: examples, then the tool that catches it.
+
+Spatial memory errors: out-of-bounds reads and writes, buffer overflows, bad pointer arithmetic. Caught by ASan, and by Valgrind on the heap.
+
+Temporal memory errors: use after free, double free, use after scope or after return. Caught by ASan and Valgrind.
+
+Uninitialised reads: reading an indeterminate local or a fresh malloc block. Caught by MSan, which is clang only, and by Valgrind.
+
+Arithmetic: signed overflow, a shift equal to or wider than the width, division by zero, and INT MIN divided by minus 1. Caught by UBSan.
+
+Type: strict-aliasing violations and misaligned access. UBSan catches alignment; aliasing is mostly not caught.
+
+Pointer: null dereference, and invalid comparison or subtraction. UBSan catches null; otherwise a crash.
+
+Concurrency: data races. Caught by ThreadSanitizer, in class 14.
+
+ASan, MSan and TSan cannot be combined in one build; ASan and UBSan can.
+
+The rules file adds that UB is a property of the execution, and the optimiser may assume it never happens: it can delete null checks after a dereference and remove impossible branches.
+
+Seven point one. How optimisers exploit UB.
+
+Four cases on the slide.
+
+Case one: a signed counter i runs from 0 while i is at most n, adding a of i to s. gcc widens i to a 64-bit pointer increment and computes the trip count, n plus 1, up front. That is valid only because a signed i cannot overflow.
+
+Case two: the test whether x plus 100 is less than x, guarding a call to an overflow handler. For signed x, the test folds to false, and the handler disappears.
+
+Case three: a 32-bit value v shifted left by k. If k could be 32, the shift is undefined, so after it the compiler may assume k is less than 32 elsewhere.
+
+Case four: a global table of four ints, and a function exists that loops i from 0 while i is at most 4, returning 1 if table of i equals v, and 0 after the loop. Reading table of 4 is undefined, so the loop must exit through return 1 before ever reaching it. gcc 15.2 at level two compiles exists to: move 1 into eax, return.
+
+Two summaries. Regehr: UB is a precondition of every operation. Lattner: it is what makes C fast.
+
+The rules file adds one more example of the same shape as nullchk: a function first reads the int at p into v, then checks for null and returns minus 1, then returns v; the null check is dead code at level two.
+
+Checklist for part seven. You should be able to name the seven classes, the tool for each, which sanitizers combine, and explain each of the four optimisation cases. You should be able to explain why UB can travel backwards in time.
+
+Part eight. How AddressSanitizer works.
+
+Picture application memory as a row of 8-byte granules: a redzone on the left, a 40-byte object in the middle, and a redzone on the right. Each 8-byte granule maps to one shadow byte. The shadow address is the application address shifted right by 3, plus a fixed offset.
+
+The shadow values. 0 means all 8 bytes are addressable. A value k from 1 to 7 means the first k bytes are addressable. A negative value means poisoned: a redzone, freed memory, and so on.
+
+The compiler instruments each load and store with a shadow check. malloc adds redzones around each block. free poisons the block and puts it in quarantine, so it is not reused at once. The cost is more memory and more run time; measure it on your lab code, and never ship it.
+
+Eight point one. Reading an ASan report.
+
+The slide's program, built with debug info, level one and the address sanitizer, does four things. It mallocs room for 10 ints. It reads a of 10, one past the end. It frees the block. Then it writes a of 0, after the free.
+
+The first bad access aborts the run with a report in four pieces. First, a header naming the bug class: error, AddressSanitizer, heap-buffer-overflow. Second, the access: a read of size 4, the address, and the stack trace with file and line numbers thanks to debug info. Third, where that address sits: just past a 40-byte region, and the stack that allocated the region. Fourth, a shadow-memory dump around the address, with a legend.
+
+Fix the read on line 5 and rerun: the next report is heap-use-after-free, with three stacks: the access, the free, and the original malloc.
+
+Eight point two. UBSan, MSan and Valgrind.
+
+The slide's UBSan program sets x to INT MAX and adds 1, a signed overflow; then sets k to 33 and returns 1 shifted left by k, a shift that is too large. Built with the undefined sanitizer, it prints, and by default keeps running: at file ub dot c, line 5, column 11, runtime error, signed integer overflow, 2147483647 plus 1 cannot be represented in type int. And a second error: shift exponent 33 is too large.
+
+UBSan inserts cheap checks at each risky operation. Use the no-sanitize-recover option for all checks to abort at the first error.
+
+MSan, clang only, with the memory sanitizer option, tracks initialisation bit by bit, and reports use of uninitialized value where a branch or a call depends on it. Every linked library must be instrumented.
+
+Valgrind memcheck needs no recompilation; it runs the binary on a synthetic CPU. It reports messages such as invalid read of size 4, and conditional jump or move depends on uninitialised values, and leaks at exit. It is much slower than ASan, and it misses stack and global overflows.
+
+The rules file adds the daily commands as a sequence: build with the C17 standard, debug info, level one, the frame pointer kept, and both the address and undefined sanitizers, then run. For Valgrind, build a plain binary without ASan and run it under Valgrind with full leak checking. Do not combine ASan and Valgrind; choose one per run. And none of these tools proves the absence of bugs; they report the bugs a run reaches.
+
+Checklist for part eight. You should be able to explain the shadow-byte encoding, including what the value 4 means, read the four pieces of an ASan report, and choose between ASan, UBSan, MSan and Valgrind.
+
+Part nine. Worked exercise: layout and addresses.
+
+On x86-64 Linux, take a struct P with four members in order: a short s, a double d, a char array c of 3, and an int pointer p. And take an int array A with 4 rows and 6 columns, at address hex one zero zero zero. Three questions. Think about each before the answer.
+
+Question one: the offsets, and the size of struct P.
+
+Answer: s at offset 0, 2 bytes. Padding from 2 to 7. d at 8. c at 16 to 18. Padding from 19 to 23. p at 24. Size 32, a multiple of 8.
+
+Question two: the address of A of 2, 3; the address of A of 1, plus 1; and the value of the address of A of 3, 5 minus the address of A of 0, 0.
+
+Answer: hex one zero zero zero, plus 4 times the quantity 6 times 2 plus 3, which is plus 60, giving hex one zero three C. The address of A of 1, plus 1, is the address of row 2, which is hex one zero zero zero plus 48, giving hex one zero three zero. And the difference is 6 times 3 plus 5, which is 23 elements.
+
+Question three: in an array arr of 10 struct P, where does arr of 3 dot p start, relative to arr?
+
+Answer: 3 times 32, plus 24, which is 120 bytes.
+
+Checklist for part nine. You should be able to redo all three answers without notes.
+
+Pitfalls.
+
+The error is reading assembly or crashes as what UB does. The correction is that the next compiler version may do something else.
+
+The error is off-by-one loops, with i at most n, and strcpy into a buffer one byte too small because the terminating null was forgotten. The correction is that a char buffer of N holds N minus 1 characters plus the null.
+
+The error is returning or storing the address of a local, or using a pointer after realloc moved the block. The correction is to respect lifetimes and always use the pointer realloc returns.
+
+The error is casting pointers between unrelated types to reinterpret data. The correction is memcpy, or bit cast in C plus plus.
+
+The error is taking size of on an array parameter, or size of the pointer instead of size of what it points to in a malloc call. The correction is to pass lengths explicitly and write size of star p.
+
+The error is assuming malloc memory is zeroed, or that a freed block is gone. The correction is calloc for zeroed memory, and treating freed pointers as dead.
+
+The error is testing a pointer after freeing it. The correction is that the pointer is indeterminate; set it to null if it lives on.
+
+The error is using strncpy and assuming a terminating null, using gets, or reading a string with an unbounded scanf. The correction is that strncpy does not always terminate, gets was removed in C11, and the scanf string conversion needs a width.
+
+The error is malloc of n times the element size with an unchecked n. The correction is calloc of n and the size, or an explicit overflow check.
+
+The error is running sanitizers only at level zero, or testing only with sanitizers off. The correction is to run the test suite under ASan plus UBSan in continuous integration, at the optimisation level you ship, since some bugs appear only after optimisation.
+
+Spoken fact sheet. Pause after each prompt, answer, then listen.
+
+Prompt: address of element i of a one-dimensional array. Answer: base plus element size times i.
+
+Prompt: address of element i, j of a two-dimensional array with C columns. Answer: base plus element size times the quantity C times i plus j.
+
+Prompt: the struct size rule. Answer: each member aligned to its own alignment, and the total a multiple of the largest member alignment.
+
+Prompt: char, int, char, long. Answer: 24 bytes; reordered long, int, char, char, 16 bytes.
+
+Prompt: the three exceptions to array decay. Answer: size of, address-of, and string-literal initialisers.
+
+Prompt: who may access an object. Answer: its own or a compatible type, a signed or unsigned variant, a qualified version, or a character type.
+
+Prompt: the bits of float 1.0. Answer: hex three F eight zero, zero zero zero zero.
+
+Prompt: the ASan shadow mapping. Answer: address shifted right by 3, plus an offset; one shadow byte per 8 bytes.
+
+Prompt: shadow values. Answer: 0 all addressable, 1 to 7 the first k addressable, negative poisoned.
+
+Prompt: which sanitizers combine. Answer: ASan with UBSan; not ASan, MSan and TSan together.
+
+Implementation routines, described.
+
+Routine one, shrinking a struct. List the members with their sizes. Sort them from largest alignment to smallest. Recompute offsets, adding padding only where a member would be misaligned, then round the total up to the largest alignment. Lock the result with a static assertion on an offset. The trap: forgetting the tail padding.
+
+Routine two, the sanitizer build. Compile with debug info, level one, the frame pointer kept, and the address and undefined sanitizers; run the tests; read the first report top to bottom, meaning bug class, access, allocation site and shadow dump; fix; rerun. Add the no-recover option to stop at the first UBSan error. The trap: combining ASan with Valgrind or with MSan.
+
+Routine three, the Valgrind run. Build a plain binary with debug info, run it under memcheck with full leak checking, and read invalid reads, uninitialised conditional jumps, and the leak summary. The trap: expecting it to find stack or global overflows.
+
+Routine four, reading a float's bits. memcpy the float into a 32-bit unsigned integer, or in C plus plus use bit cast. The trap: a pointer cast, which is a strict-aliasing violation.
+
+Reading route and lab.
+
+CS:APP third edition, section 3.8, Array Allocation and Access, section 3.9, Heterogeneous Data Structures, and section 9.11, Common Memory-Related Bugs in C Programs.
+
+Regehr, A Guide to Undefined Behavior in C and C plus plus, on his blog. Lattner, What Every C Programmer Should Know About Undefined Behavior, on the LLVM blog, 2011, in three parts.
+
+Gustedt, Modern C, chapter 11, Pointers, chapter 12, The C memory model, and chapter 13, Storage.
+
+Seacord, Effective C, chapter 2, chapter 6, Dynamically Allocated Memory, and chapter 11, Debugging, Testing, and Analysis.
+
+van der Linden, Expert C Programming, chapter 3, Unscrambling Declarations in C, chapter 4, The Shocking Truth: C Arrays and Pointers Are NOT the Same, and chapters 9 to 10.
+
+Seacord, Secure Coding in C and C plus plus, second edition, chapter 2, Strings, and chapter 5, Integer Security.
+
+Kernighan and Ritchie, chapters 5 to 6. And the GCC manual page on instrumentation options.
+
+Lab 03 is in the Labs folder under lab 03 memory pointers ub. It uses Brown CSCI 0300 Lab 2, Debugging, and Section 3, Working with Sanitizers; Stanford CS107 assign2, C Strings, for pointer and string handling; and, as a self-test, CS 61 Test 1, with public solutions. Run everything under the address and undefined sanitizers; the lab readme gives the measurable target and the deliverable.
+
+Self-test. Pause after each question and answer it before moving on.
+
+Question one. Which section holds a static int n with no initialiser? A static int m equal to 3? The literal abc? Pause.
+
+Question two. Reorder a struct of a char a, a double b, a char c and an int d to minimise its size. What size do you get? Pause.
+
+Question three. What are the size and alignment of a struct of a char a, an int b and a short c on x86-64, and what is its minimum size after reordering? Pause.
+
+Question four. Why may gcc compile alias to return 1 without reloading? Name two legal ways to read a float's bits. Pause.
+
+Question five. Why is computing a plus 11 for an int array of 10 undefined even without dereferencing, while a plus 10 is valid as long as you do not dereference it? Pause.
+
+Question six. Which tool would you use for an uninitialised read; a heap overflow; signed overflow; a data race; a binary you cannot recompile? Pause.
+
+Question seven. Name the class of bug, and the tool, for reading buf of n, returning the address of a local, freeing twice, and testing an uninitialised int. Pause.
+
+Question eight. Explain the shadow-byte value 4 in ASan. Pause.
+
+Question nine. Why can UB travel backwards in time and change code that runs before the faulty statement? Pause.
+
+Question ten. How do ASan and Valgrind differ in the way they find a heap overflow, and in cost? Pause.
+
+Question eleven. In C, when is extern int a of unknown size in one file, and int pointer a in another, a bug? Pause.
+
+Glossary.
+
+Text, read-only data, data, bss: the sections for code, constants, initialised globals, and zeroed globals.
+
+Storage duration: static, thread, automatic, or allocated.
+
+Dangling pointer: a pointer to an object whose lifetime has ended.
+
+Alignment: the number an object's address must be divisible by.
+
+Padding: unused bytes inserted to keep members and array elements aligned.
+
+Row-major order: rows stored one after another, so the column index varies fastest.
+
+Decay: the conversion of an array expression to a pointer to its first element.
+
+One past the end: the only out-of-object pointer value that may be formed, never dereferenced.
+
+Effective type: the type through which an object may be accessed.
+
+Strict aliasing: the compiler's assumption that pointers to unrelated types do not overlap.
+
+Type punning: reading an object's bytes as another type; legal through memcpy, bit cast, or, in C, a union.
+
+Shadow memory: ASan's map of which application bytes are addressable.
+
+Redzone: a poisoned guard area around each allocation.
+
+Quarantine: ASan's holding area for freed blocks, delaying reuse.
+
+UBSan, MSan, TSan: sanitizers for undefined operations, uninitialised reads, and data races.
+
+Valgrind memcheck: a dynamic binary instrumentation tool that needs no recompilation.
+
+The whole topic in five lines.
+
+One: a process is a map of segments, and each kind of C object has a home and a storage duration.
+
+Two: alignment drives padding, so order members largest first.
+
+Three: pointer arithmetic scales by element size, x86-64 addressing modes implement it directly, and arrays decay to pointers but are not pointers.
+
+Four: strict aliasing lets the compiler keep values in registers, so pun with memcpy or bit cast.
+
+Five: undefined behaviour is a promise you make to the optimiser, and sanitizers check that promise at run time, so build and test with them every day.

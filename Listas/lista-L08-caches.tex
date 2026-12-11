@@ -1,0 +1,899 @@
+% =============================================================================
+% L08 --- Memory hierarchy and caches: exercise list with answer key (one source, two PDFs).
+%
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L08-caches.tex            (list)
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L08-caches-gabarito \
+%            "\def\buildkey{}\input{lista-L08-caches.tex}"                            (answer key)
+% Run each twice; check: pdffonts <pdf> (all Type 1, uni = yes).
+% Numbers: python Listas/check/L08-check.py (cache simulator, asserts every count and rate).
+% Programs in the solutions: Listas/check/L08/ (transpose.c, matmul.c; outputs in RESULTS.txt).
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{listings}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{C and C++ through Computer Systems}
+\newcommand{\listatema}{L08 --- Memory hierarchy and caches}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L08\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+
+% ====================== CODE ======================
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,
+  breaklines=true,frame=single,framerule=0.3pt,rulecolor=\color{black!40},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  showstringspaces=false,upquote=true,tabsize=4,
+  literate={-}{-}1}  % keep the hyphen a plain ASCII '-' when copied
+\lstdefinestyle{c}{language=C}
+\lstdefinestyle{cpp}{language=C++}
+
+% ====================== LOCAL HELPERS ======================
+% 13-bit address format, one box per bit (CS:APP Problems 6.12--6.15); #1..#13 = contents of bits 12..0
+\newcommand{\addrrow}[1]{{\footnotesize\begin{tabular}{|*{13}{p{1.4em}|}}\hline #1\\\hline\end{tabular}\\[-1pt]
+  \begin{tabular}{*{13}{p{1.4em}}}\scriptsize 12&\scriptsize 11&\scriptsize 10&\scriptsize 9&\scriptsize 8&\scriptsize 7&\scriptsize 6&\scriptsize 5&\scriptsize 4&\scriptsize 3&\scriptsize 2&\scriptsize 1&\scriptsize 0\end{tabular}}}
+\newcommand{\emptyaddr}{\addrrow{&&&&&&&&&&&&}}
+\newcommand{\memref}{\begin{tabular}{ll}\toprule Parameter & Value\\\midrule
+  Cache block offset (CO) & 0x\\ Cache set index (CI) & 0x\\ Cache tag (CT) & 0x\\
+  Cache hit? (Y/N) & \\ Cache byte returned & 0x\\\bottomrule\end{tabular}}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\noindent\textbf{Instructions.} Eleven exercises on Unit 08 (\texttt{rules/08\_caches.md},
+deck \texttt{Aula/class-08/class-08-caches.pdf}): locality, cache geometry $(S,E,B,m)$, address
+decomposition and lookup, hit/miss tracing, the 3 Cs, write policies, average memory access time, loop
+order and blocking. Ten are real exercises from Bryant and O'Hallaron, \emph{Computer Systems: A
+Programmer's Perspective}, 3rd ed.\ (the on-disk copy is the \textbf{Global Edition}; problem numbers below
+are the ones it prints) and Hennessy and Patterson, \emph{Computer Architecture: A Quantitative Approach},
+6th ed., Appendix B; their statements are reproduced verbatim, with every table, figure value and
+referenced problem in a \emph{Referenced material} block. Question 11 is original and says so. Difficulty:
+Questions 1--3 basic, 4--8 medium, 9--11 hard. \texttt{Listas/check/L08-check.py} (a small LRU cache
+simulator) reproduces every count and rate in the solutions; the C programs of Questions 10--11 are in
+\texttt{Listas/check/L08/}, with their observed output in \texttt{RESULTS.txt}. Show your steps.\par}
+
+% ---------------------------------------------------------------- Q1
+\questao{Rank three loops by spatial locality (array of structs).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (Global
+Edition), Ch.~6, Practice Problem 6.8 and Figure 6.20, printed p.~645 [PDF p.~645]; answer in the book,
+``Solution to Problem 6.8'', p.~699.}
+The three functions in Figure 6.20 perform the same operation with varying degrees of spatial locality.
+Rank-order the functions with respect to the spatial locality enjoyed by each. Explain how you arrived at
+your ranking.
+\begin{refmaterial}
+\textit{Figure 6.20 Code examples for Practice Problem 6.8.}
+
+(a) An array of structs
+\begin{lstlisting}[style=c]
+#define N 1000
+
+typedef struct {
+    int vel[3];
+    int acc[3];
+} point;
+
+point p[N];
+\end{lstlisting}
+(b) The \texttt{clear1} function
+\begin{lstlisting}[style=c]
+void clear1(point *p, int n)
+{
+    int i, j;
+
+    for (i = 0; i < n; i++) {
+        for (j = 0; j < 3; j++)
+            p[i].vel[j] = 0;
+        for (j = 0; j < 3; j++)
+            p[i].acc[j] = 0;
+    }
+}
+\end{lstlisting}
+(c) The \texttt{clear2} function
+\begin{lstlisting}[style=c]
+void clear2(point *p, int n)
+{
+    int i, j;
+
+    for (i = 0; i < n; i++) {
+        for (j = 0; j < 3; j++) {
+            p[i].vel[j] = 0;
+            p[i].acc[j] = 0;
+        }
+    }
+}
+\end{lstlisting}
+(d) The \texttt{clear3} function
+\begin{lstlisting}[style=c]
+void clear3(point *p, int n)
+{
+    int i, j;
+
+    for (j = 0; j < 3; j++) {
+        for (i = 0; i < n; i++)
+            p[i].vel[j] = 0;
+        for (i = 0; i < n; i++)
+            p[i].acc[j] = 0;
+    }
+}
+\end{lstlisting}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item \texttt{sizeof(point)} $= 24$ bytes: \texttt{vel[j]} at byte offset $4j$, \texttt{acc[j]} at $12+4j$.
+\end{notacao}
+\passo{1 (layout)}{The array is 1000 consecutive 24-byte structs; inside one struct the six \texttt{int}s
+sit at offsets $0,4,8$ (\texttt{vel}) and $12,16,20$ (\texttt{acc}).}
+\passo{2 (\texttt{clear1})}{Per struct it writes offsets $0,4,8,12,16,20$, then moves to the next struct:
+the whole array is written in address order, a stride-1 pattern.}
+\passo{3 (\texttt{clear2})}{Structs are still visited in order, but inside each struct the offsets are
+$0,12,4,16,8,20$: it hops back and forth (stride not 1), although every write stays inside the same 24
+bytes.}
+\passo{4 (\texttt{clear3})}{The inner loops run over $i$: consecutive writes are $24$ bytes apart
+(stride 6 \texttt{int}s), and the array is swept six times, once per field. It hops inside the struct and
+from struct to struct.}
+\par\textbf{Answer.} \texttt{clear1} (best, stride 1) $>$ \texttt{clear2} (in-struct hops of $\pm 12$ bytes)
+$>$ \texttt{clear3} (stride 24 bytes, six passes over the array). This agrees with the book's solution.
+\refbib{\texttt{rules/08\_caches.md}, Learning goals (score a loop nest); deck class 08, ``Locality''; CS:APP
+3e \S6.2.1--6.2.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Cache parameters from $(m, C, B, E)$.}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP} 3rd ed.\ (Global Edition), Ch.~6, Practice Problem 6.9,
+printed p.~652 [PDF p.~652]; answer in the book, ``Solution to Problem 6.9'', p.~699.}
+The following table gives the parameters for a number of different caches. For each cache, determine the
+number of cache sets ($S$), tag bits ($t$), set index bits ($s$), and block offset bits ($b$).
+\begin{center}\small
+\begin{tabular}{lrrrrrrrr}
+\toprule
+Cache & $m$ & $C$ & $B$ & $E$ & $S$ & $t$ & $s$ & $b$\\
+\midrule
+1. & 32 & 1,024 & 4 & 1 & & & & \\
+2. & 32 & 1,024 & 8 & 4 & & & & \\
+3. & 32 & 1,024 & 32 & 32 & & & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{refmaterial}
+Figure 6.26 (Summary of cache parameters): $S=2^s$ number of sets; $E$ number of lines per set; $B=2^b$
+block size (bytes); $m=\log_2(M)$ number of physical (main memory) address bits; $s=\log_2(S)$;
+$b=\log_2(B)$; $t=m-(s+b)$ number of tag bits; $C=B\times E\times S$ cache size (bytes), not including
+overhead such as the valid and tag bits.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{$S = C/(B\cdot E)$, then $s=\log_2 S$, $b=\log_2 B$, $t = m-s-b$.}
+\passo{2}{Cache 1: $S=1024/(4\cdot1)=256$, $s=8$, $b=2$, $t=32-10=22$. Cache 2: $S=1024/32=32$, $s=5$,
+$b=3$, $t=24$. Cache 3: $S=1024/(32\cdot32)=1$ (fully associative), $s=0$, $b=5$, $t=27$.}
+\par\textbf{Answer.}
+\begin{center}\small
+\begin{tabular}{lrrrrrrrr}
+\toprule
+Cache & $m$ & $C$ & $B$ & $E$ & $S$ & $t$ & $s$ & $b$\\\midrule
+1. & 32 & 1,024 & 4 & 1 & 256 & 22 & 8 & 2\\
+2. & 32 & 1,024 & 8 & 4 & 32 & 24 & 5 & 3\\
+3. & 32 & 1,024 & 32 & 32 & 1 & 27 & 0 & 5\\\bottomrule
+\end{tabular}
+\end{center}
+Same as the book's solution; asserted in \texttt{L08-check.py}.
+\refbib{\texttt{rules/08\_caches.md}, Key concepts (cache geometry); deck class 08, ``Generic cache
+organisation''; CS:APP 3e \S6.4.1.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Is a cache worth it without locality? (AMAT, gain and loss).}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed., Appendix B,
+Exercise B.1 (by Amr Zaky), printed p.~B-60 [PDF p.~766]; no answer in the book; solution in the on-disk
+\textit{Solutions Manual} (6th ed.), p.~B-1 [PDF p.~126].}
+B.1 [10/10/10/15] $\langle$B.1$\rangle$ You are trying to appreciate how important the principle of locality
+is in justifying the use of a cache memory, so you experiment with a computer having an L1 data cache and a
+main memory (you exclusively focus on data accesses). The latencies (in CPU cycles) of the different kinds
+of accesses are as follows: cache hit, 1 cycle; cache miss, 110 cycles; main memory access with cache
+disabled, 105 cycles.
+\begin{enumerate}[label=\alph*.]
+\item {[10]} $\langle$B.1$\rangle$ When you run a program with an overall miss rate of 3\%, what will the
+average memory access time (in CPU cycles) be?
+\item {[10]} $\langle$B.1$\rangle$ Next, you run a program specifically designed to produce completely random
+data addresses with no locality. Toward that end, you use an array of size 1 GB (all of which fits in the
+main memory). Accesses to random elements of this array are continuously made (using a uniform random
+number generator to generate the elements indices). If your data cache size is 64 KB, what will the
+average memory access time be?
+\item {[10]} $\langle$B.1$\rangle$ If you compare the result obtained in part (b) with the main memory
+access time when the cache is disabled, what can you conclude about the role of the principle of locality
+in justifying the use of cache memory?
+\item {[15]} $\langle$B.1$\rangle$ You observed that a cache hit produces a gain of 104 cycles (1 cycle vs.\
+105), but it produces a loss of 5 cycles in the case of a miss (110 cycles vs.\ 105). In the general case,
+we can express these two quantities as G (gain) and L (loss). Using these two quantities (G and L),
+identify the highest miss rate after which the cache use would be disadvantageous.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $r$ miss rate; $h=1-r$ hit rate; $T_{\text{off}}=105$ cycles (cache disabled); $T_{\text{on}}$ average
+access time with the cache.
+\end{notacao}
+\passo{a}{$\text{AMAT}=h\cdot 1 + r\cdot 110 = 0.97 + 0.03\cdot110 = 4.27$ cycles.}
+\passo{b}{With uniformly random indices, the probability that the touched block is cached is at most the
+fraction of the array the cache holds: $h = 64\,\text{KB}/1\,\text{GB} = 2^{16}/2^{30}=2^{-14}\approx
+6.1\times10^{-5}$. Then $\text{AMAT}= h\cdot1+(1-h)\cdot110 = 110-109h \approx 109.99$ cycles.}
+\passo{c}{$109.99 > 105$: without locality the cache only adds its lookup cost to every access. A cache pays
+off only because real programs reuse data (temporal) and touch neighbours (spatial).}
+\passo{d}{$T_{\text{on}}=(1-r)(T_{\text{off}}-G)+r(T_{\text{off}}+L)$. The cache is disadvantageous when
+$T_{\text{on}}\ge T_{\text{off}}$, i.e.\ $-(1-r)G + rL \ge 0$, i.e.
+\begin{equation*}
+r \;\ge\; \frac{G}{G+L}.
+\end{equation*}
+With the numbers of the statement, $G=104$, $L=5$: $r \ge 104/109 \approx 0.954$. Check: at $r=104/109$,
+$T_{\text{on}}=(1-r)\cdot1+r\cdot110=105=T_{\text{off}}$.}
+\par\textbf{Answer.} (a) 4.27 cycles; (b) $\approx 109.99$ cycles; (c) without locality the cache is a
+liability; (d) the cache stops paying off for miss rates above $G/(G+L)$, here $104/109\approx 95.4\%$.
+\par\textit{Comparison with the solutions manual.} (a)--(c) agree. In (d) the manual derives the same
+formula but plugs in ``$G=109$'', giving $109/114\approx0.96$; the statement defines $G=104$ (105 vs.\ 1
+cycle), so the threshold is $104/109\approx0.954$. The difference is small, but the manual's number does not
+follow from the statement. All values asserted in \texttt{L08-check.py}.
+\refbib{\texttt{rules/08\_caches.md}, Key concepts (metrics, AMAT); deck class 08, ``Cache performance
+metrics''; H\&P 6e \S B.1.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Address decomposition and lookup in a 2-way cache.}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP} 3rd ed.\ (Global Edition), Ch.~6, Practice Problems
+6.12--6.16, printed pp.~664--666 [PDF pp.~664--666]; answers in the book, ``Solution to Problem
+6.12''--``6.16'', pp.~699--701.}
+\textbf{6.12} The problems that follow will help reinforce your understanding of how caches work. Assume
+the following:
+\begin{itemize}
+\item The memory is byte addressable.
+\item Memory accesses are to 1-byte words (not to 4-byte words).
+\item Addresses are 13 bits wide.
+\item The cache is two-way set associative ($E = 2$), with a 4-byte block size ($B = 4$) and eight sets
+($S = 8$).
+\end{itemize}
+The contents of the cache are as follows, with all numbers given in hexadecimal notation.
+\begin{center}\footnotesize
+\textit{2-way set associative cache}\\[2pt]
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{c|cccccc|cccccc}
+\toprule
+& \multicolumn{6}{c|}{Line 0} & \multicolumn{6}{c}{Line 1}\\
+Set index & Tag & Valid & Byte 0 & Byte 1 & Byte 2 & Byte 3 & Tag & Valid & Byte 0 & Byte 1 & Byte 2 & Byte 3\\
+\midrule
+0 & 09 & 1 & 86 & 30 & 3F & 10 & 00 & 0 & --- & --- & --- & ---\\
+1 & 45 & 1 & 60 & 4F & E0 & 23 & 38 & 1 & 00 & BC & 0B & 37\\
+2 & EB & 0 & --- & --- & --- & --- & 0B & 0 & --- & --- & --- & ---\\
+3 & 06 & 0 & --- & --- & --- & --- & 32 & 1 & 12 & 08 & 7B & AD\\
+4 & C7 & 1 & 06 & 78 & 07 & C5 & 05 & 1 & 40 & 67 & C2 & 3B\\
+5 & 71 & 1 & 0B & DE & 18 & 4B & 6E & 0 & --- & --- & --- & ---\\
+6 & 91 & 1 & A0 & B7 & 26 & 2D & F0 & 0 & --- & --- & --- & ---\\
+7 & 46 & 0 & --- & --- & --- & --- & DE & 1 & 12 & C0 & 88 & 37\\
+\bottomrule
+\end{tabular}
+\end{center}
+The following figure shows the format of an address (1 bit per box). Indicate (by labeling the diagram)
+the fields that would be used to determine the following:
+\begin{itemize}[label={}]
+\item CO. The cache block offset
+\item CI. The cache set index
+\item CT. The cache tag
+\end{itemize}
+\begin{center}\emptyaddr\end{center}
+
+\textbf{6.13} Suppose a program running on the machine in Problem 6.12 references the 1-byte word at address
+0x0D53. Indicate the cache entry accessed and the cache byte value returned in hexadecimal notation.
+Indicate whether a cache miss occurs. If there is a cache miss, enter ``---'' for ``Cache byte returned.''
+\begin{enumerate}[label=\Alph*.]
+\item Address format (1 bit per box):\par\emptyaddr
+\item Memory reference:\par\memref
+\end{enumerate}
+
+\textbf{6.14} Repeat Problem 6.13 for memory address 0x0CB4.
+\begin{enumerate}[label=\Alph*.]
+\item Address format (1 bit per box):\par\emptyaddr
+\item Memory reference:\par\memref
+\end{enumerate}
+
+\textbf{6.15} Repeat Problem 6.13 for memory address 0x0A31.
+\begin{enumerate}[label=\Alph*.]
+\item Address format (1 bit per box):\par\emptyaddr
+\item Memory reference:\par\memref
+\end{enumerate}
+
+\textbf{6.16} For the cache in Problem 6.12, list all of the hexadecimal memory addresses that will hit in
+set 3.
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $b=\log_2 4=2$ offset bits, $s=\log_2 8=3$ index bits, $t=13-5=8$ tag bits.
+\item CO $=a\ \&\ \mathtt{0x3}$, CI $=(a\gg2)\ \&\ \mathtt{0x7}$, CT $=a\gg5$.
+\end{notacao}
+\passo{6.12}{Bits 1--0 are CO, bits 4--2 are CI, bits 12--5 are CT:
+\begin{center}\addrrow{CT&CT&CT&CT&CT&CT&CT&CT&CI&CI&CI&CO&CO}\end{center}}
+\passo{6.13}{0x0D53 = \texttt{0\,1101\,0101\,0011}:
+\begin{center}\addrrow{0&1&1&0&1&0&1&0&1&0&0&1&1}\end{center}
+CO $=$ 0x3, CI $=$ 0x4, CT $=$ 0x6A. Set 4 holds tags C7 and 05 (both valid): no match. \textbf{Miss}, byte
+returned ---.}
+\passo{6.14}{0x0CB4 = \texttt{0\,1100\,1011\,0100}:
+\begin{center}\addrrow{0&1&1&0&0&1&0&1&1&0&1&0&0}\end{center}
+CO $=$ 0x0, CI $=$ 0x5, CT $=$ 0x65. Set 5: tag 71 (valid), tag 6E (invalid). \textbf{Miss}, ---.}
+\passo{6.15}{0x0A31 = \texttt{0\,1010\,0011\,0001}:
+\begin{center}\addrrow{0&1&0&1&0&0&0&1&1&0&0&0&1}\end{center}
+CO $=$ 0x1, CI $=$ 0x4, CT $=$ 0x51. Set 4 has tags C7, 05. \textbf{Miss}, ---.}
+\passo{6.16}{Set 3 has one valid line, tag 0x32 (line 0, tag 06, is invalid). A hit needs CT $=$ 0x32, CI
+$=3$, any CO: $a = (\mathtt{0x32}\ll5)\,|\,(3\ll2)\,|\,\text{CO} = \mathtt{0x640} + \mathtt{0xC} + \text{CO}$.}
+\par\textbf{Answer.} 6.13: CO 0x3, CI 0x4, CT 0x6A, miss. 6.14: CO 0x0, CI 0x5, CT 0x65, miss. 6.15: CO 0x1,
+CI 0x4, CT 0x51, miss. 6.16: 0x064C, 0x064D, 0x064E, 0x064F. All agree with the book's solutions; the script
+checks them by brute force over all $2^{13}$ addresses.
+\refbib{\texttt{rules/08\_caches.md}, Key concepts (lookup); deck class 08, ``Set selection, line
+matching, word extraction''; CS:APP 3e \S6.4.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Hit/miss pattern of a $4\times4$ transpose in a tiny direct-mapped cache.}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP} 3rd ed.\ (Global Edition), Ch.~6, Homework Problems 6.34 and
+6.35, printed pp.~689--690 [PDF pp.~689--690]; no answer in the book. The 2nd-edition instructor's manual on
+disk solves the same statements as its Problems 6.35--6.36 (p.~92 [PDF p.~94]); see the comparison in the
+solution.}
+\textbf{6.34} Consider the following matrix transpose routine:
+\begin{lstlisting}[style=c]
+typedef int array[4][4];
+
+void transpose2(array dst, array src)
+{
+    int i, j;
+
+    for (i = 0; i < 4; i++) {
+        for (j = 0; j < 4; j++) {
+            dst[j][i] = src[i][j];
+        }
+    }
+}
+\end{lstlisting}
+Assume this code runs on a machine with the following properties:
+\begin{itemize}
+\item \texttt{sizeof(int) = 4}.
+\item The \texttt{src} array starts at address 0 and the \texttt{dst} array starts at address 64 (decimal).
+\item There is a single L1 data cache that is direct-mapped, write-through, write-allocate, with a block size
+of 16 bytes.
+\item The cache has a total size of 32 data bytes, and the cache is initially empty.
+\item Accesses to the \texttt{src} and \texttt{dst} arrays are the only sources of read and write misses,
+respectively.
+\end{itemize}
+\begin{enumerate}[label=\Alph*.]
+\item For each \texttt{row} and \texttt{col}, indicate whether the access to \texttt{src[row][col]} and
+\texttt{dst[row][col]} is a hit (h) or a miss (m). For example, reading \texttt{src[0][0]} is a miss and
+writing \texttt{dst[0][0]} is also a miss.
+\end{enumerate}
+\begin{center}\small
+\begin{tabular}{lcccc}
+\multicolumn{5}{c}{\texttt{dst} array}\\\toprule
+& Col.\ 0 & Col.\ 1 & Col.\ 2 & Col.\ 3\\\midrule
+Row 0 & m & & & \\ Row 1 & & & & \\ Row 2 & & & & \\ Row 3 & & & & \\\bottomrule
+\end{tabular}\qquad
+\begin{tabular}{lcccc}
+\multicolumn{5}{c}{\texttt{src} array}\\\toprule
+& Col.\ 0 & Col.\ 1 & Col.\ 2 & Col.\ 3\\\midrule
+Row 0 & m & & & \\ Row 1 & & & & \\ Row 2 & & & & \\ Row 3 & & & & \\\bottomrule
+\end{tabular}
+\end{center}
+\textbf{6.35} Repeat Problem 6.34 for a cache with a total size of 128 data bytes.
+\begin{center}\small
+\begin{tabular}{lcccc}
+\multicolumn{5}{c}{\texttt{dst} array}\\\toprule
+& Col.\ 0 & Col.\ 1 & Col.\ 2 & Col.\ 3\\\midrule
+Row 0 & & & & \\ Row 1 & & & & \\ Row 2 & & & & \\ Row 3 & & & & \\\bottomrule
+\end{tabular}\qquad
+\begin{tabular}{lcccc}
+\multicolumn{5}{c}{\texttt{src} array}\\\toprule
+& Col.\ 0 & Col.\ 1 & Col.\ 2 & Col.\ 3\\\midrule
+Row 0 & & & & \\ Row 1 & & & & \\ Row 2 & & & & \\ Row 3 & & & & \\\bottomrule
+\end{tabular}
+\end{center}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Block $=$ 16 bytes $=$ one row of 4 \texttt{int}s. \texttt{src} row $i$ is block $i$; \texttt{dst} row
+$j$ is block $4+j$.
+\item 32-byte cache: $S=2$ sets, set $=$ block mod 2. 128-byte cache: $S=8$ sets.
+\end{notacao}
+\passo{1 (32 bytes: mapping)}{\texttt{src} row $i$ $\to$ set $i \bmod 2$; \texttt{dst} row $j$ $\to$ set
+$j\bmod 2$. Row 0 of each array competes for set 0, row 1 for set 1, and so on: the cache can hold only two
+rows at a time.}
+\passo{2 (trace, $i=0$)}{\texttt{src[0][0]} m (set 0 $\leftarrow$ src row 0); \texttt{dst[0][0]} m (set 0
+$\leftarrow$ dst row 0); \texttt{src[0][1]} m (src row 0 was evicted); \texttt{dst[1][0]} m (set 1
+$\leftarrow$ dst row 1); \texttt{src[0][2]} \textbf{h} (set 0 still holds src row 0); \texttt{dst[2][0]} m
+(set 0 $\leftarrow$ dst row 2); \texttt{src[0][3]} m; \texttt{dst[3][0]} m.}
+\passo{3 (rule)}{A \texttt{dst} write never hits: between two writes to the same \texttt{dst} row $j$ (from
+$i$ to $i+1$) the set $j \bmod 2$ has been taken by \texttt{dst} row $j\pm2$ or by a \texttt{src} row. A
+read \texttt{src[i][j]} ($j\ge1$) hits exactly when the write just before it, \texttt{dst[j-1][i]}, went to
+the other set, i.e.\ when $(j-1)\bmod 2 \ne i \bmod 2$. Every \texttt{src[i][0]} misses (new row).}
+\passo{4 (128 bytes)}{8 sets: \texttt{src} rows use sets 0--3, \texttt{dst} rows sets 4--7. Nothing is
+evicted; only the first touch of each row misses.}
+\par\textbf{Answer.}
+\begin{center}\small
+\begin{tabular}{lcccc}
+\multicolumn{5}{c}{6.34: \texttt{dst}}\\\toprule & C0 & C1 & C2 & C3\\\midrule
+R0 & m & m & m & m\\ R1 & m & m & m & m\\ R2 & m & m & m & m\\ R3 & m & m & m & m\\\bottomrule
+\end{tabular}\quad
+\begin{tabular}{lcccc}
+\multicolumn{5}{c}{6.34: \texttt{src}}\\\toprule & C0 & C1 & C2 & C3\\\midrule
+R0 & m & m & h & m\\ R1 & m & h & m & h\\ R2 & m & m & h & m\\ R3 & m & h & m & h\\\bottomrule
+\end{tabular}\quad
+\begin{tabular}{lcccc}
+\multicolumn{5}{c}{6.35: both arrays}\\\toprule & C0 & C1 & C2 & C3\\\midrule
+R0 & m & h & h & h\\ R1 & m & h & h & h\\ R2 & m & h & h & h\\ R3 & m & h & h & h\\\bottomrule
+\end{tabular}
+\end{center}
+\par\textit{Comparison with the 2nd-edition instructor's manual.} For 6.35 (128 bytes) the manual agrees.
+For 6.34 (32 bytes) it prints \texttt{dst} $=$ mhmh/mmhm/mhmh/mmhm and \texttt{src} all misses; that table
+does not match the trace above nor the simulation in \texttt{L08-check.py}, which gives \texttt{dst} all
+misses and the \texttt{src} pattern shown. The same simulator reproduces the book's own printed solution of
+Practice Problem 6.17 (the $2\times2$ version), which calibrates it.
+\refbib{\texttt{rules/08\_caches.md}, Key concepts (miss classes); deck class 08, ``Conflict misses'' and
+``Transpose''; CS:APP 3e \S6.4.2 and Practice Problem 6.17.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{Direct-mapped vs.\ two-way: \texttt{x[0][i] * x[1][i]}.}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP} 3rd ed.\ (Global Edition), Ch.~6, Homework Problem 6.36,
+printed pp.~690--691 [PDF pp.~690--691]; no answer in the book. The 2nd-edition instructor's manual (its
+Problem 6.37, p.~92 [PDF p.~94]) answers it with different cache parameters; see the solution.}
+This problem tests your ability to predict the cache behavior of C code. You are given the following code to
+analyze:
+\begin{lstlisting}[style=c]
+int x[2][128];
+int i;
+int sum = 0;
+
+for (i = 0; i < 128; i++) {
+    sum += x[0][i] * x[1][i];
+}
+\end{lstlisting}
+Assume we execute this under the following conditions:
+\begin{itemize}
+\item \texttt{sizeof(int) = 4}.
+\item Array \texttt{x} begins at memory address 0x0 and is stored in row-major order.
+\item In each case below, the cache is initially empty.
+\item The only memory accesses are to the entries of the array \texttt{x}. All other variables are stored in
+registers.
+\end{itemize}
+Given these assumptions, estimate the miss rates for the following cases:
+\begin{enumerate}[label=\Alph*.]
+\item Case 1: Assume the cache is 512 bytes, direct-mapped, with 16-byte cache blocks. What is the miss rate?
+\item Case 2: What is the miss rate if we double the cache size to 1,024 bytes?
+\item Case 3: Now assume the cache is 512 bytes, two-way set associative using an LRU replacement policy,
+with 16-byte cache blocks. What is the cache miss rate?
+\item For case 3, will a larger cache size help to reduce the miss rate? Why or why not?
+\item For case 3, will a larger block size help to reduce the miss rate? Why or why not?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item \texttt{x[0][i]} is at byte $4i$, \texttt{x[1][i]} at $512+4i$; a 16-byte block holds 4
+\texttt{int}s; set $=\lfloor a/16\rfloor \bmod S$.
+\end{notacao}
+\passo{A}{512 bytes, DM: $S=32$. Block of \texttt{x[1][i]} $=32+\lfloor i/4\rfloor$, block of
+\texttt{x[0][i]} $=\lfloor i/4\rfloor$: same set (difference 32). Each access evicts the other row's block:
+miss rate $=100\%$ (all conflict misses after the first).}
+\passo{B}{1024 bytes, DM: $S=64$; the blocks are 32 sets apart, so both rows fit. Only the first access
+to each block misses: $1$ miss per 4 accesses, $25\%$.}
+\passo{C}{512 bytes, 2-way: $S=16$; both blocks land in the same set but it has two lines. Again only
+compulsory misses: $25\%$.}
+\passo{D}{No. The remaining misses are compulsory (first touch of each block); a larger cache cannot avoid
+them (simulated: 4\,KB 2-way still gives $25\%$).}
+\passo{E}{Yes. Compulsory misses are one per block, so the rate is $4/B$ for 4-byte \texttt{int}s: 32-byte
+blocks give $12.5\%$, 64-byte blocks $6.25\%$.}
+\par\textbf{Answer.} A: $100\%$; B: $25\%$; C: $25\%$; D: no (compulsory misses); E: yes (fewer blocks to
+fetch, rate $4/B$).
+\par\textit{Comparison with the 2nd-edition instructor's manual.} The manual restates the cases as 1024/2048
+bytes with 32-byte blocks and answers $100\%$, $12.5\%$, $12.5\%$; the printed statement (identical in the
+2nd and 3rd editions) says 512/1024 bytes with 16-byte blocks, which gives $100\%$, $25\%$, $25\%$. The
+reasoning in the manual is the same; only the parameters differ. Rates asserted in \texttt{L08-check.py}.
+\refbib{\texttt{rules/08\_caches.md}, Key concepts (miss classes; power-of-two strides); deck class 08,
+``Conflict misses''; CS:APP 3e \S6.4.2 (\texttt{dotprod} example).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Write-back with write-allocate: cycles per iteration of $d_i = a_i + b_i c_i$.}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed., Appendix B,
+Exercise B.8 and Figure B.32, printed p.~B-64 [PDF p.~770]; no answer in the book; solution in the on-disk
+\textit{Solutions Manual} (6th ed.), pp.~B-5--B-6 [PDF pp.~130--131].}
+B.8 [5/5/5] $\langle$B.3$\rangle$ We want to observe the following calculation
+\[
+d_i = a_i + b_i * c_i,\qquad i : (0 : 511)
+\]
+Arrays a, b, c, and d memory layout is displayed below (each has 512 4-byte-wide integer elements).
+
+The above calculation employs a for loop that runs through 512 iterations.
+
+Assume a 32 Kbyte 4-way set associative cache with a single cycle access time. The miss penalty is 100 CPU
+cycles/access, and so is the cost of a write-back. The cache is a write-back on hits write-allocate on misses
+cache (Figure B.32).
+\begin{enumerate}[label=\alph*.]
+\item {[5]} $\langle$B3$\rangle$ How many cycles will an iteration take if all three loads and single store
+miss in the data cache?
+\item {[5]} $\langle$B3$\rangle$ If the cache line size is 16 bytes, what is the average number of cycles an
+average iteration will take? (Hint: Spatial locality!)
+\item {[5]} $\langle$B3$\rangle$ If the cache line size is 64 bytes, what is the average number of cycles an
+average iteration will take?
+\item If the cache is direct-mapped and its size is reduced to 2048 bytes, what is the average number of
+cycles an average iteration will take?
+\end{enumerate}
+\begin{refmaterial}
+\textit{Figure B.32 Arrays layout in memory.}
+\begin{center}\small
+\begin{tabular}{ll}\toprule
+Mem.\ address in bytes & Contents\\\midrule
+0--2047 & Array a\\ 2048--4095 & Array b\\ 4096--6143 & Array c\\ 6144--8191 & Array d\\\bottomrule
+\end{tabular}
+\end{center}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $c$: cycles of one iteration when all four accesses hit (as in the manual); each miss adds 100
+cycles, each write-back of a dirty line adds 100 cycles.
+\item $L$: line size in bytes; $L/4$ elements per line.
+\end{notacao}
+\passo{a}{Three load misses and one store miss: $t = c + 4\cdot100 = c+400$ cycles.}
+\passo{b}{32 KB, 4-way, 16-byte lines: $S=512$ sets. The four arrays together are 8 KB $=512$ lines, one per
+set, so nothing is evicted during the loop and there are no write-backs. Each array misses once every 4
+iterations: $t=(c+400+3c)/4 = c+100$ cycles.}
+\passo{c}{64-byte lines: each array misses once every 16 iterations: $t=c+400/16 = c+25$ cycles.}
+\passo{d}{2048-byte DM cache: the arrays are exactly 2048 bytes apart, so $a_i,b_i,c_i,d_i$ map to the same
+line and every one of the 2048 accesses misses. Write-backs: the dirty line of $d$ is evicted by the next
+load that maps to its set, i.e.\ by $a_{i+1}$ when $a_{i+1}$ is in the same line as $a_i$, which happens
+in $L/4-1$ of every $L/4$ iterations. Over the loop that is $512\,(1-4/L)$ write-backs, so
+\begin{equation*}
+t = c + 400 + 100\left(1-\frac{4}{L}\right).
+\end{equation*}
+For $L=16$: $c+475$; for $L=64$: $c+493.75$; for $L=4$: $c+400$ (no write-back inside the loop).}
+\par\textbf{Answer.} (a) $c+400$; (b) $c+100$; (c) $c+25$; (d) every access misses, $c+400$ plus
+$100(1-4/L)$ for write-backs ($c+475$ with 16-byte lines, $c+493.75$ with 64-byte lines).
+\par\textit{Comparison with the solutions manual.} (a)--(c) agree. For (d) the manual gives
+$c+400+\tfrac{511}{512}\cdot100$, i.e.\ a write-back in every iteration but the first. That holds only if
+each $a_{i+1}$ load evicts the dirty line written by $d_i$, which is true for a single 2048-byte line, not
+for 16- or 64-byte lines: when $a_{i+1}$ starts a new line it goes to a different set and the dirty $d$ line
+stays. The simulation in \texttt{L08-check.py} counts 0, 384, 480 and 511 write-backs for $L=4,16,64,2048$.
+\refbib{\texttt{rules/08\_caches.md}, Key concepts (writes, AMAT); deck class 08, ``Issues with writes'';
+H\&P 6e \S B.1 and \S B.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{When more associativity means more misses.}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed., Appendix B,
+Exercise B.9, printed p.~B-64 [PDF p.~770]; no answer in the book; solution in the on-disk \textit{Solutions
+Manual} (6th ed.), p.~B-6 [PDF p.~131].}
+B.9 [20] $\langle$B.3$\rangle$ Increasing a cache's associativity (with all other parameters kept constant)
+statistically reduces the miss rate. However, there can be pathological cases where increasing a cache's
+associativity would increase the miss rate for a particular workload.
+
+Consider the case of direct-mapped compared to a two-way set associative cache of equal size. Assume that the
+set associative cache uses the LRU replacement policy. To simplify, assume that the block size is one word.
+Now, construct a trace of word accesses that would produce more misses in the two-way associative cache.
+
+(Hint: Focus on constructing a trace of accesses that are exclusively directed to a single set of the two-way
+set associative cache, such that the same trace would exclusively access two blocks in the direct-mapped
+cache.)
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Cache of 32 one-word blocks. DM: 32 sets, set $= w \bmod 32$. Two-way: 16 sets, set $= w \bmod 16$.
+\end{notacao}
+\passo{1 (idea)}{Pick three word addresses that all fall in one set of the two-way cache (so LRU with two
+ways cycles through three blocks and always evicts the next one needed), but that occupy only two sets of
+the direct-mapped cache, one of them owned by a single address.}
+\passo{2 (trace)}{$0, 16, 48, 0, 16, 48, \dots$ (word addresses). Two-way: $0,16,48 \bmod 16 = 0$, all in
+set 0. Direct-mapped: $0\to$ set 0; $16\to$ set 16; $48\to$ set 16.}
+\passo{3 (count)}{Direct-mapped: address 0 misses once, then always hits; 16 and 48 evict each other. Per
+round of three accesses: 2 misses, so the miss rate tends to $2/3$. Two-way LRU: when 0 is accessed the set
+holds $\{16,48\}$ with 16 the LRU, so 16 is evicted, then 16 misses and evicts 48, and so on: every access
+misses ($100\%$).}
+\par\textbf{Answer.} Trace $(0,16,48)^\ast$ on a 32-word cache: direct-mapped miss rate $\to 66.7\%$
+(simulated: 2001 misses in 3000 accesses), two-way LRU $100\%$ (3000 of 3000). Agrees with the solutions
+manual, which uses the same trace.
+\refbib{\texttt{rules/08\_caches.md}, Key concepts (3 Cs, LRU); deck class 08, ``Set associative caches'';
+H\&P 6e \S B.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Three summations, $N=64$ vs.\ $N=60$.}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP} 3rd ed.\ (Global Edition), Ch.~6, Homework Problem 6.37 and
+Figure 6.47, printed pp.~691--692 [PDF pp.~691--692]; no answer in the book. The 2nd-edition instructor's
+manual solves the same statement as its Problem 6.38 (p.~93 [PDF p.~95]).}
+This is another problem that tests your ability to analyze the cache behavior of C code. Assume we execute
+the three summation functions in Figure 6.47 under the following conditions:
+\begin{itemize}
+\item \texttt{sizeof(int) = 4}.
+\item The machine has a 4 KB direct-mapped cache with a 16-byte block size.
+\item Within the two loops, the code uses memory accesses only for the array data. The loop indices and the
+value \texttt{sum} are held in registers.
+\item Array \texttt{a} is stored starting at memory address 0x08000000.
+\end{itemize}
+Fill in the table for the approximate cache miss rate for the two cases $N = 64$ and $N = 60$.
+\begin{center}\small
+\begin{tabular}{lcc}\toprule
+Function & $N=64$ & $N=60$\\\midrule
+\texttt{sumA} & & \\ \texttt{sumB} & & \\ \texttt{sumC} & & \\\bottomrule
+\end{tabular}
+\end{center}
+\begin{refmaterial}
+\textit{Figure 6.47 Functions referenced in Problem 6.37.}
+\begin{lstlisting}[style=c]
+typedef int array_t[N][N];
+
+int sumA(array_t a)
+{
+    int i, j;
+    int sum = 0;
+    for (i = 0; i < N; i++)
+        for (j = 0; j < N; j++) {
+            sum += a[i][j];
+        }
+    return sum;
+}
+
+int sumB(array_t a)
+{
+    int i, j;
+    int sum = 0;
+    for (j = 0; j < N; j++)
+        for (i = 0; i < N; i++) {
+            sum += a[i][j];
+        }
+    return sum;
+}
+
+int sumC(array_t a)
+{
+    int i, j;
+    int sum = 0;
+    for (j = 0; j < N; j+=2)
+        for (i = 0; i < N; i+=2) {
+            sum += (a[i][j] + a[i+1][j]
+                    + a[i][j+1] + a[i+1][j+1]);
+        }
+    return sum;
+}
+\end{lstlisting}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Cache: $4096/16 = 256$ one-line sets. 0x08000000 is a multiple of 4096, so \texttt{a} starts at set 0.
+\item A row is $4N$ bytes: $N=64\Rightarrow 256$ bytes $=16$ blocks; $N=60 \Rightarrow 240$ bytes $=15$ blocks.
+\item Set of \texttt{a[i][j]} $=(\text{blocks per row}\cdot i + \lfloor j/4\rfloor) \bmod 256$.
+\end{notacao}
+\passo{\texttt{sumA}}{Stride 1: one miss per 4-\texttt{int} block, $25\%$ for both $N$.}
+\passo{\texttt{sumB}, $N=64$}{Column walk over 64 rows. Row $i$ and row $i+16$ map to the same set
+($16\cdot16=256$), so by the time the walk returns for column $j+1$ the block of row $i$ has been evicted
+by rows $i+16$, $i+32$, $i+48$: every access misses, $100\%$.}
+\passo{\texttt{sumB}, $N=60$}{Set of \texttt{a[i][j]} $=(15i+\lfloor j/4\rfloor)\bmod256$. Since
+$\gcd(15,256)=1$, the 60 rows of one column map to 60 distinct sets: the 60 blocks loaded for column $j$
+survive for columns $j+1..j+3$. One miss per 4 accesses, $25\%$.}
+\passo{\texttt{sumC}, $N=64$}{Each inner step touches \texttt{a[i][j]}, \texttt{a[i+1][j]} (two misses,
+new blocks) and \texttt{a[i][j+1]}, \texttt{a[i+1][j+1]} (two hits, same blocks). When the outer loop moves
+to $j+2$ (same blocks when $j \equiv 0 \pmod 4$), those blocks have again been evicted by rows 16 apart:
+2 misses per 4 accesses, $50\%$.}
+\passo{\texttt{sumC}, $N=60$}{Rows do not conflict (as for \texttt{sumB}); each block of a row is loaded once
+and used by 4 accesses (two in pass $j$, two in pass $j+2$): $25\%$.}
+\par\textbf{Answer.}
+\begin{center}\small
+\begin{tabular}{lcc}\toprule
+Function & $N=64$ & $N=60$\\\midrule
+\texttt{sumA} & 25\% & 25\%\\ \texttt{sumB} & 100\% & 25\%\\ \texttt{sumC} & 50\% & 25\%\\\bottomrule
+\end{tabular}
+\end{center}
+The simulation in \texttt{L08-check.py} gives exactly these rates, and the 2nd-edition instructor's manual
+prints the same table. Lesson: the power-of-two row length, not the loop order alone, causes the conflict
+misses; padding a row from 64 to 60 (or 68) \texttt{int}s removes them.
+\refbib{\texttt{rules/08\_caches.md}, Common pitfalls (power-of-two dimensions; column-major traversal); deck
+class 08, ``Pitfalls''; CS:APP 3e \S6.5.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{A fast transpose (blocking).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP} 3rd ed.\ (Global Edition), Ch.~6, Homework Problem 6.45,
+printed pp.~695--696 [PDF pp.~695--696]; no answer in the book (the 2nd-edition instructor's manual, its
+Problem 6.46, says ``No solution provided'').}
+In this assignment, you will apply the concepts you learned in Chapters 5 and 6 to the problem of optimizing
+code for a memory-intensive application. Consider a procedure to copy and transpose the elements of an
+$N\times N$ matrix of type \texttt{int}. That is, for source matrix $S$ and destination matrix $D$, we want
+to copy each element $s_{i,j}$ to $d_{j,i}$. This code can be written with a simple loop,
+\begin{lstlisting}[style=c]
+void transpose(int *dst, int *src, int dim)
+{
+    int i, j;
+
+    for (i = 0; i < dim; i++)
+        for (j = 0; j < dim; j++)
+            dst[j*dim + i] = src[i*dim + j];
+}
+\end{lstlisting}
+where the arguments to the procedure are pointers to the destination (\texttt{dst}) and source (\texttt{src})
+matrices, as well as the matrix size $N$ (\texttt{dim}). Your job is to devise a transpose routine that runs
+as fast as possible.
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $B=64$-byte lines, 4-byte \texttt{int}: 16 elements per line. $b$: tile side.
+\end{notacao}
+\passo{1 (why the simple loop is slow)}{The read of \texttt{src} is stride 1 ($1/16$ miss per element),
+but the write of \texttt{dst} is stride \texttt{dim}: for large \texttt{dim} each write touches a new line,
+and the line is evicted before the next column comes back to it: $\approx 1 + 1/16 = 1.0625$ misses per
+element.}
+\passo{2 (blocking)}{Process $b\times b$ tiles. Inside a tile, the $b$ lines of \texttt{src} rows and the $b$
+lines of \texttt{dst} rows are reused $b$ times each if the $2b$ lines fit in L1; with $b$ a multiple of 16
+every touched line is fully used, giving $\approx 2/16 = 0.125$ misses per element.}
+\begin{lstlisting}[style=c]
+static void transpose_blocked(int *dst, int *src, int dim, int bs)
+{
+    for (int ii = 0; ii < dim; ii += bs)
+        for (int jj = 0; jj < dim; jj += bs) {
+            int iend = ii + bs < dim ? ii + bs : dim;
+            int jend = jj + bs < dim ? jj + bs : dim;
+            for (int i = ii; i < iend; i++)
+                for (int j = jj; j < jend; j++)
+                    dst[j * dim + i] = src[i * dim + j];
+        }
+}
+\end{lstlisting}
+\passo{3 (model check)}{Simulating a 32 KiB, 8-way, 64-byte-line cache (the measured machine's L1d) on
+\texttt{dim} $=256$: naive $1.0625$ misses per element, $16\times16$ tiles $0.125$ (\texttt{L08-check.py}).}
+\passo{4 (measurement)}{\texttt{Listas/check/L08/transpose.c} (gcc 15.2, \texttt{-O2}, Intel Core
+i7-9750H, median of 7 runs, \texttt{clock()} with 1 ms resolution; every variant compared with the naive
+result: all ``ok''). Observed:
+\begin{center}\small
+\begin{tabular}{lccccc}\toprule
+\texttt{dim} & naive & $b=8$ & $b=16$ & $b=32$ & $b=64$\\\midrule
+2048 & 80 ms & 23 ms & 23 ms & 18 ms & 22 ms\\
+2000 & 31 ms & 11 ms & 11 ms & 11 ms & 12 ms\\\bottomrule
+\end{tabular}
+\end{center}}
+\par\textbf{Answer.} Tile the loops ($b=16$--$32$ here): about $3.5$--$4.4\times$ faster than the simple
+loop at \texttt{dim} $=2048$ and about $2.8\times$ at \texttt{dim} $=2000$ on this machine. Note that
+the naive loop takes $2.6\times$ longer at 2048 than at 2000 for only $5\%$ more elements: a power-of-two
+leading dimension maps the column of \texttt{dst} to few sets (conflict misses) and touches a new 4 KiB
+page per write (TLB misses). Further gains (unrolling, 4-wide copies, non-temporal stores) are possible but
+the blocking is what removes the misses. Timings are machine-dependent; rerun the program.
+\refbib{\texttt{rules/08\_caches.md}, Key concepts (blocking) and Code patterns (blocked transpose); deck
+class 08, ``Blocking''; CS:APP 3e \S6.5--6.6 and web aside MEM:BLOCKING.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q11
+\questao{Matrix-multiply loop orders with 64-byte lines: model and measurement.}
+\origem{original exercise on loop order and inner-loop miss analysis, built on \texttt{rules/08\_caches.md}
+(Key concepts ``Stride and order''; Self-check question 3), deck class 08 (``Matrix multiply: six loop
+orders'') and CS:APP 3e \S6.6.2, Figures 6.44--6.45, pp.~679--681. The book's analysis is worked text, not an
+exercise.}
+CS:APP \S6.6.2 analyses the inner loops of the six versions of $C=AB$ ($n\times n$ \texttt{double}) under
+these assumptions: a single cache with 32-byte blocks, $n$ so large that one matrix row does not fit in the
+cache, and loop-local variables kept in registers. Its result (Figure 6.45) is reproduced below.
+\begin{enumerate}[label=\alph*.]
+\item Redo the analysis for a modern 64-byte line (all other assumptions unchanged): give the misses per
+inner-loop iteration of each class (AB: \texttt{ijk}/\texttt{jik}; AC: \texttt{jki}/\texttt{kji}; BC:
+\texttt{kij}/\texttt{ikj}).
+\item Build \texttt{Listas/check/L08/matmul.c} (\texttt{gcc -std=c17 -O2}) and time one version of each class
+at $n=1000$. Report ns per inner-loop iteration and say whether the measured ranking matches part (a).
+\item The miss counts of (a) predict a ratio of about $8$ between AC and BC. Give two reasons why a measured
+ratio need not equal the ratio of miss counts.
+\end{enumerate}
+\begin{refmaterial}
+\textit{CS:APP 3e Figure 6.44, versions (a) \texttt{ijk}, (c) \texttt{jki} and (e) \texttt{kij}} (the other
+three differ only in the order of the two outer loops):
+\begin{lstlisting}[style=c]
+/* (a) Version ijk */
+for (i = 0; i < n; i++)
+    for (j = 0; j < n; j++) {
+        sum = 0.0;
+        for (k = 0; k < n; k++)
+            sum += A[i][k]*B[k][j];
+        C[i][j] += sum;
+    }
+/* (c) Version jki */
+for (j = 0; j < n; j++)
+    for (k = 0; k < n; k++) {
+        r = B[k][j];
+        for (i = 0; i < n; i++)
+            C[i][j] += A[i][k]*r;
+    }
+/* (e) Version kij */
+for (k = 0; k < n; k++)
+    for (i = 0; i < n; i++) {
+        r = A[i][k];
+        for (j = 0; j < n; j++)
+            C[i][j] += r*B[k][j];
+    }
+\end{lstlisting}
+\textit{Figure 6.45 Analysis of matrix multiply inner loops. The six versions partition into three
+equivalence classes, denoted by the pair of arrays that are accessed in the inner loop} (32-byte blocks):
+\begin{center}\small
+\begin{tabular}{lccccccc}\toprule
+Version (class) & Loads & Stores & A misses & B misses & C misses & Total misses\\\midrule
+\texttt{ijk} \& \texttt{jik} (AB) & 2 & 0 & 0.25 & 1.00 & 0.00 & 1.25\\
+\texttt{jki} \& \texttt{kji} (AC) & 2 & 1 & 1.00 & 0.00 & 1.00 & 2.00\\
+\texttt{kij} \& \texttt{ikj} (BC) & 2 & 1 & 0.00 & 0.25 & 0.25 & 0.50\\\bottomrule
+\end{tabular}
+\end{center}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item 64-byte line $=8$ \texttt{double}s: a stride-1 scan misses $1/8=0.125$ per access; a stride-$n$ scan
+misses once per access.
+\end{notacao}
+\passo{a}{AB: $A$ row-wise $0.125$, $B$ column-wise $1$: total $1.125$. AC: $A$ and $C$ column-wise: $1+1=2$.
+BC: $B$ and $C$ row-wise: $0.125+0.125=0.25$. Only the stride-1 terms shrink with the larger line, so the
+gap between the classes widens (AC/BC $=8$ instead of 4).}
+\passo{a, check}{\texttt{L08-check.py} simulates $n=64$ with a 4-line fully associative LRU cache of
+64-byte lines (a row, 512 bytes, does not fit) and counts $1.1406$, $2.0156$, $0.2656$ misses per inner
+iteration $=$ the model $+\,1/n$ (one extra miss per middle-loop iteration: $C$ in \texttt{ijk}, $B$ in
+\texttt{jki}, $A$ in \texttt{kij}).}
+\passo{b}{Observed (\texttt{RESULTS.txt}; i7-9750H, gcc 15.2 \texttt{-O2}, median of 3; all three results
+identical to the \texttt{ijk} result): \texttt{ijk} 6.1 ns, \texttt{jki} 26.0 ns, \texttt{kij} 3.6 ns per
+inner iteration (6.1 s, 26.0 s, 3.6 s in total). Ranking BC $<$ AB $<$ AC, as predicted.}
+\passo{c}{(i) Not every miss costs the same: stride-1 misses are hidden by the hardware prefetcher and
+overlap with each other, while stride-$n$ misses ($8000$ bytes apart) defeat it and also miss in the TLB
+(each access lands on a different 4 KiB page); (ii) the classes do different work per
+iteration besides misses (AC and BC do a load and a store of $C$, AB keeps \texttt{sum} in a register), and
+the $n=1000$ matrices (8 MB each) partly fit in L2/L3, so many ``misses'' of the model are L1 misses served
+by L2 or L3 rather than DRAM.}
+\par\textbf{Answer.} (a) AB $1.125$, AC $2.0$, BC $0.25$ misses per iteration. (b) Measured
+$3.6 : 6.1 : 26.0$ ns (BC : AB : AC) on this machine; the ranking matches. (c) Miss costs differ
+(prefetching, TLB, which level serves the miss) and the loops differ in loads/stores, so time ratios
+($26.0/3.6\approx7.1$) need not equal miss ratios (8).
+\refbib{\texttt{rules/08\_caches.md}, Key concepts (stride and order), Self-check 3; deck class 08, ``Matrix
+multiply''; CS:APP 3e \S6.6.2, Figs.~6.44--6.46.}
+\end{sol}
+
+\end{document}

@@ -1,0 +1,383 @@
+Class 10. Exceptions, the kernel and virtual memory. A narrated version for listening.
+
+How to listen.
+
+This is the listening version of class 10 of the course C and C plus plus through Computer Systems. It carries the content of the class rules file and the slide deck: every mechanism, every number, the worked translation, the pitfalls, and the self-check questions. Nothing is shown; everything is said.
+
+The body has seven parts. Part one: why a kernel exists, and the four classes of exceptions. Part two: exceptional control flow and the system call path on x86-64 Linux. Part three: virtual addressing, page tables, page hits and page faults. Part four: the x86-64 four-level page table, the bits in an entry, and a worked translation by hand. Part five: the TLB, the translation lookaside buffer. Part six: virtual memory as a tool, copy-on-write fork, and mmap. Part seven: WeensyOS, what you will build.
+
+Then the support parts: pitfalls, a spoken fact sheet, the routines described in words, the reading route and lab, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+Code and assembly are never read aloud; you hear the order of operations instead. Register names are spelled letter by letter, like R A X. Hexadecimal is spelled in words, in pairs. The sources give book sections, not printed page numbers, so the reading route names sections only.
+
+Where this sits. In class 09, the allocator asked for memory with sbrk and mmap. Who answers? This class: the kernel, meaning exceptions, system calls, and the page tables that give each process its own address space. Next, class 11: processes, signals and the shell, built on fork, exec and wait.
+
+The model courses. Harvard CS 61, Unit 3, Kernel, reading CS:APP section 1.7, sections 8.1 to 8.3, and chapter 9 sections 9.1 to 9.3 and 9.5 to 9.8, with Problem Set 3a, WeensyOS, and Problem Set 3b, Fork; plus CS 61 Section 5, kernel questions, and Section 6, WeensyOS fork. CMU 15-213: the Exceptional Control Flow and Virtual Memory lectures, CS:APP section 8.1 and sections 9.1 to 9.8. Brown CSCI 0300: Lab 4 and Project 4, the same WeensyOS codebase, with a public schedule.
+
+The learning goals, six of them. One, classify exceptions, as interrupt, trap, fault or abort, and say where control returns. Two, trace a system call on x86-64 Linux from the syscall instruction to the return value and errno. Three, explain virtual addressing: pages, page tables, page table entries, page hits and page faults. Four, translate a 48-bit virtual address through x86-64's four-level page table by hand. Five, reason about the TLB: what it caches, its reach, and what a miss costs, and what a context switch does to it. Six, explain how copy-on-write makes fork cheap, use mmap for file-backed and anonymous memory, and implement process isolation and fork in WeensyOS.
+
+Part one. Why a kernel, and the four classes of exceptions.
+
+Protection needs hardware help. Processes must not read each other's memory, touch devices directly, or stop the scheduler. Software alone cannot enforce this. The CPU has to.
+
+So the CPU runs in one of two modes: user mode or kernel mode. Privileged instructions fault in user mode. Examples: loading the page-table base register, C R 3; disabling interrupts, the instruction C L I; and talking to devices.
+
+The only ways into kernel mode are exceptions: the hardware jumps to a handler that the kernel registered at boot.
+
+And the kernel is not a process. It is code that runs on behalf of processes, entered through those gates.
+
+The key idea: isolation is built from two hardware pieces. A mode bit that guards privileged instructions. And an MMU, a memory management unit, that checks every memory access against page tables only the kernel can change.
+
+The four classes of exceptions, from CS:APP section 8.1.2. The deck compares them in four dimensions: cause, whether synchronous, where control returns, and an example.
+
+First, the interrupt. Cause: an I O device or the timer. Asynchronous: it is not caused by the instruction that was running. It returns to the next instruction. Examples: a timer tick, a packet arriving at the network card.
+
+Second, the trap. Cause: intentional, requested by the program. Synchronous. It returns to the next instruction. Example: the syscall instruction.
+
+Third, the fault. Cause: an error that may be recoverable. Synchronous. It returns to the same instruction, to re-execute it, or it aborts. Examples: a page fault, a protection fault.
+
+Fourth, the abort. Cause: a fatal hardware error. Synchronous. It never returns. Example: a machine check.
+
+Three consequences. A page fault that the kernel fixes, by loading the page, re-executes the faulting instruction: the program never notices. A fault the kernel cannot fix becomes a signal to the process: SIGSEGV for a segmentation violation, SIGFPE for an arithmetic error such as divide by zero; signals are class 11. And the timer interrupt is what lets the kernel take the CPU back and switch processes.
+
+Checklist for part one. You should be able to say why protection needs the CPU, and name the two hardware pieces: the mode bit and the MMU. You should be able to name the four classes of exceptions, their causes, whether each is synchronous, and where each returns. And you should be able to say why a fixed page fault is invisible to the program.
+
+Part two. Exceptional control flow and the system call path.
+
+The flow, in order. User code is running, at the current instruction, with the next instruction after it. Event number k happens. The hardware saves state, and switches the mode to kernel. It looks up entry k of the exception table, the vector, which names handler k. Handler k runs in the kernel. When it is done, a return instruction, I RET or SYSRET, restores the state and switches the mode back to user, and user code resumes.
+
+Three details. The table's base address lives in a register the kernel sets at boot; on x86-64 that table is the IDT, the interrupt descriptor table, and the syscall instruction uses a separate model-specific register instead. The hardware pushes enough state to resume: the instruction pointer, the flags, and the stack pointer; and it switches to the kernel stack. The cost of all this: the mode switch, the register save and restore, and the cache and TLB pollution that the handler causes. Measure it in the lab; do not guess it.
+
+The rules file adds where each class returns, in table terms: each exception number indexes a handler. After an interrupt the handler returns to the next instruction. After a fault it re-executes the faulting one, or aborts. A trap returns to the next instruction.
+
+The system call path on x86-64 Linux. The deck shows a write of a message to standard output without libc, in assembly. In words, the order of operations is this. Put the system call number for write, which is 1, into register R A X. Put the first argument, the file descriptor 1, into R D I. Put the second argument, the address of the message, computed relative to the instruction pointer, into R S I. Put the third argument, the byte count, into R D X. Execute the syscall instruction, which traps into the kernel. When it returns, R A X holds the number of bytes written, or minus errno on failure.
+
+The same call from C goes through the generic syscall wrapper function, passing the write system call number, the descriptor 1, a three-byte string holding h, i and a newline, and the count 3.
+
+The register convention, in full. The number goes in R A X. The arguments go in order in R D I, R S I, R D X, R 10, R 8, and R 9. Note the fourth: R 10 replaces R C X, which is what the ordinary function-call convention would use, because the syscall instruction itself overwrites R C X. It stores the return address there.
+
+The error convention. The kernel returns minus errno in R A X on failure. The libc wrapper stores the positive value in the variable errno and returns minus 1. Always check: if the returned count is negative, call perror with the name of the call. CS:APP section 8.3 wraps this checking in wrappers with capitalized names, such as Write and Fork.
+
+And a tool: running strace on a program shows every system call it makes.
+
+The rules file adds the mode-bit point for the system call goal: the syscall switches to the kernel stack, and that is why the mode bit and the kernel stack matter. A user program never runs on the stack the kernel uses.
+
+Checklist for part two. You should be able to trace event, table, handler, and return. You should be able to say what state the hardware saves. You should be able to dictate the system call register convention, and explain why the fourth argument goes in R 10 and not R C X. You should be able to state the two error conventions: minus errno from the raw call, minus 1 plus errno from the wrapper.
+
+Part three. Virtual addressing, page tables, hits and faults.
+
+The picture: the CPU core issues a virtual address, abbreviated VA. The MMU, with its TLB inside, turns it into a physical address, PA, which goes to physical memory, the DRAM. On a TLB miss, the MMU walks the page table, which lives in memory, one per process.
+
+Every load, every store and every instruction fetch uses a virtual address. The MMU turns it into a physical address.
+
+Memory is split into pages: 4 kibibytes on x86-64, with huge pages of 2 mebibytes and 1 gibibyte also available. A virtual address is a pair: a virtual page number and an offset. Only the page number is translated.
+
+In the rules file's notation: the page size P is equal to 2 to the power p; for 4 kibibytes, p is 12. The virtual address is the virtual page number, VPN, concatenated with the virtual page offset, VPO. The physical address is the physical page number, PPN, concatenated with the physical page offset, PPO. And the VPO equals the PPO: the offset never changes.
+
+Each process has its own page table. So the same virtual address in two processes can map to different frames, or to the same frame when sharing is wanted.
+
+The deck draws a small page table, with a valid bit and a target for each of six virtual pages. Virtual page 0: valid, physical page 3. Virtual page 1: not valid, null, meaning unallocated. Virtual page 2: valid, physical page 0. Virtual page 3: not valid, on disk. Virtual page 4: valid, physical page 5. Virtual page 5: not valid, on disk.
+
+A page table entry, PTE, holds a valid bit, a physical page number, and permission bits.
+
+A page hit: the entry is valid, and the MMU forms the physical address from the physical page number and the offset.
+
+A page fault: the entry is invalid. The kernel's handler runs these steps in order. Check that the address is legal. Find or free a frame, evicting a victim page if needed. Load the page. Fix the entry. Restart the instruction.
+
+An illegal address, or a permission violation, ends in SIGSEGV instead. The rules file says it the same way: a not-present page means the kernel finds it, from swap, from a file, or as a zero page, and retries; a protection violation means SIGSEGV.
+
+Demand paging: nothing is loaded until it is touched. That is why a fresh malloc of a large buffer is cheap, and the first touch of each page is not.
+
+Checklist for part three. You should be able to say what the MMU does and when it walks the page table. You should be able to split an address into page number and offset, and say that only the page number is translated. You should be able to state the three fields of a PTE. You should be able to list the page fault handler's steps in order. And you should be able to explain demand paging and why the first touch costs.
+
+Part four. The x86-64 four-level page table, the PTE bits, and a worked translation.
+
+The layout of a 48-bit virtual address, from high bits to low: the L4 index, 9 bits; the L3 index, 9 bits; the L2 index, 9 bits; the L1 index, 9 bits; and the offset, 12 bits. Bits 63 down to 48 are copies of bit 47.
+
+The walk: register C R 3 holds the physical address of the L4 table. The L4 index picks an entry, which points to an L3 table. The L3 index picks an entry, which points to an L2 table. The L2 index picks an entry, which points to an L1 table. The L1 index picks an entry, which points to the 4 kibibyte data page. Each table holds 512 PTEs.
+
+Why the numbers fit: each table is one 4 kibibyte page holding 512 eight-byte entries, so 9 index bits per level. Four times 9, plus 12, is 48.
+
+Unused regions cost nothing below the first level: a single null L4 entry covers 512 gibibytes of address space.
+
+A full walk is four dependent memory loads before the data load itself. CS:APP section 9.7.1 covers the Core i7 case.
+
+The PTE bits that matter. The deck names seven, each with its meaning and who uses it.
+
+P, present: the entry is valid; otherwise any access faults. Used by the kernel for demand paging and swap.
+
+R W, read write: zero means read-only. Used for copy-on-write and for constant sections.
+
+U S, user supervisor: zero means kernel only. Used to isolate the kernel's own mappings.
+
+A, accessed: set by hardware on any access. Used for page replacement, the clock algorithm.
+
+D, dirty: set by hardware on a write. Used to write back only dirty pages.
+
+XD, or NX, execute disable: no instruction fetch. Used so that the stack and heap are not executable.
+
+PS, page size: the entry maps a huge page directly, of 2 mebibytes or 1 gibibyte.
+
+The physical page number plus these bits fit in one 64-bit word. The low 12 bits of a page address are always zero, so the flags live there.
+
+WeensyOS names these PTE P, PTE W and PTE U, and you set exactly these three for user pages.
+
+The rules file gives the bit positions as constants. Present is hex 1, bit zero. Writable is hex 2, bit one. User is hex 4, bit two. NX is 1 shifted left by 63, the top bit. And the address mask, to extract the physical page address from an entry, is hex 0 0 0 F F F F F F F F F F 0 0 0: three hex zeros, ten hex Fs, three hex zeros. It keeps bits 12 through 51 and clears the flags at both ends.
+
+The rules file also states protection along the walk: the effective permission is the AND of the permissions along the walk. That is why the U bit must be set at every level for a user access to succeed.
+
+Now the worked example. Translate the virtual address hex 7 F, 1 2, 3 4, 5 6, 7 A, B C.
+
+Write the 48 bits in groups of 9, 9, 9, 9 and 12.
+
+The first group, the L4 index: zero, one, one, one, one, one, one, one, zero. That is 254.
+
+The second group, the L3 index: zero, zero, one, zero, zero, one, zero, zero, zero. That is 72.
+
+The third group, the L2 index: one, one, zero, one, zero, zero, zero, one, zero. That is 418.
+
+The fourth group, the L1 index: one, zero, one, one, zero, zero, one, one, one. That is 359.
+
+The last group, the 12-bit offset: one zero one zero, one zero one one, one one zero zero. That is hex A B C.
+
+The walk in three steps. Step one: read L4 entry 254 of the table at C R 3; it gives the frame of the L3 table. Step two: read L3 entry 72, then L2 entry 418, then L1 entry 359; that gives the physical page number of the data page. Step three: the physical address is equal to the physical page number times 4096, plus hex A B C. The offset never changes.
+
+The same extraction in C, said in words. With the address as a 64-bit unsigned integer, the index for level l, where l runs from 1 to 4, is the address shifted right by 12 plus 9 times l minus 1, then masked with hex 1 F F, which is nine ones. The offset is the address masked with hex F F F, which is twelve ones.
+
+The rules file writes the same macro with the levels counted the other way: level 0 is L4, the top, and level 3 is L1, the leaf, and the shift is 12 plus 9 times 3 minus the level. Same arithmetic, different numbering; know which one your code uses.
+
+The warning on this slide: the index bits come from the virtual address, but the frame numbers you follow are physical. So the kernel must keep a way to reach page-table pages through a virtual address of its own. Linux maps all of physical memory into the kernel's address space; WeensyOS uses an identity map.
+
+Checklist for part four. You should be able to draw the 9, 9, 9, 9, 12 split and the walk from C R 3. You should be able to explain 512 entries, and 4 times 9 plus 12 equals 48. You should be able to say what a null L4 entry covers: 512 gibibytes. You should be able to name the seven PTE bits and who uses each. And you should be able to translate hex 7 F 1 2 3 4 5 6 7 A B C into indices 254, 72, 418, 359 and offset A B C.
+
+Part five. The TLB: caching translations.
+
+The path: the CPU sends a virtual address to the TLB, which maps a virtual page number to a PTE. On a hit, the physical address goes to the L1 cache, which is physically tagged. On a miss, the hardware does a page walk of four loads, and those loads may themselves hit in the cache.
+
+The TLB is a small set-associative cache of PTEs, indexed by virtual page number. A hit adds almost nothing to a load. A miss adds a page walk: up to four memory references, which are themselves cached.
+
+TLB reach is equal to the number of entries times the page size. The deck's example arithmetic: 64 entries times 4 kibibytes is 256 kibibytes. The same 64 entries with 2 mebibyte pages cover 128 mebibytes. That is why huge pages cut TLB pressure.
+
+A random access pattern over a working set much larger than the reach misses in the TLB on most accesses, even when the data itself hits in the L2 or L3 cache.
+
+Context switches. Switching C R 3, which is what a process switch does, invalidates the non-global entries, unless the CPU tags entries with an address-space ID. On x86-64 that tag is called PCID, the process-context identifier; the general name is ASID.
+
+Checklist for part five. You should be able to say what the TLB caches and how it is indexed. You should be able to state the cost of a miss. You should be able to compute TLB reach as entries times page size, and reproduce 256 kibibytes and 128 mebibytes. And you should be able to say what switching C R 3 does to the TLB, and how PCID avoids it.
+
+Part six. Virtual memory as a tool, copy-on-write fork, and mmap.
+
+Four views of virtual memory, from CS:APP.
+
+Caching, section 9.3. DRAM caches pages from disk. Misses are page faults. Pages are large because a disk miss is very expensive.
+
+Memory management, section 9.4. Every process sees the same layout, with text at a fixed place and the stack at the top, so linking and loading are simple. Shared libraries map the same frames into many processes.
+
+Protection, section 9.5. Permission bits per page. The U S bit hides the kernel. NX stops code injection, as in class 06.
+
+The Linux view, section 9.7.2. An address space is a list of areas, each described by a structure called vm area struct: text, data, heap, mmap regions, and stack. A fault at an address outside every area is a segmentation fault. A fault inside an area, but violating its permissions, is a protection fault.
+
+The key idea: one mechanism, a per-process map from virtual pages to physical frames with permission bits, gives caching, sharing, isolation and lazy allocation.
+
+Copy-on-write fork. The picture, before and after. Before: the parent's page table and the child's page table both map virtual page 7 to the same frame, A, and both mark it read-only. Then the child writes. After: the parent's page table maps virtual page 7 to frame A, now read-write; the child's maps it to a new frame B, a copy, also read-write.
+
+The mechanism in three steps. First, fork copies the page tables, not the pages, and marks private writable pages read-only in both processes; this is CS:APP section 9.8.2. Second, the first write by either side is a protection fault; the kernel sees that the area is copy-on-write, copies the frame, and makes the writer's PTE writable again. Third, so fork followed immediately by exec copies almost nothing; that is class 11.
+
+WeensyOS Problem Set 3b makes you write the eager version first: copy every user page.
+
+mmap: mapping a file into the address space. The deck's routine counts newlines in a file, and here is its order of operations. Open the file read-only; on failure, report and exit. Call fstat to get the file size; on failure, report and exit. If the size is zero, close the file and return zero, because an mmap of length zero fails. Map the whole file with read protection and the private flag, at an address the kernel chooses, from offset zero. If the result is the special failure value, MAP FAILED, report and exit. Close the file descriptor: the mapping stays valid after the close. Loop over every byte of the mapping and count the newline characters. Unmap the region. Return the count.
+
+What happens underneath: there are no read calls, and no copy into a user buffer. Each first touch of a page faults it in from the page cache; class 12 compares this with read. The rules file says it directly: do not expect mmap to read the file at call time; page faults do the I O.
+
+The flags. MAP PRIVATE gives a private copy-on-write view. MAP SHARED writes go back to the file. MAP ANONYMOUS gives zero-filled memory with no file at all, and that is what malloc uses for big blocks.
+
+Checklist for part six. You should be able to name the four views of virtual memory and their sections. You should be able to explain segmentation fault versus protection fault in the Linux area model. You should be able to walk copy-on-write fork from the shared read-only frame to the copy. And you should be able to describe the newline-counting routine, why close after mmap is safe, and the difference between private, shared and anonymous mappings.
+
+Part seven. WeensyOS: what you will build, CS 61 Problem Set 3.
+
+Five phases.
+
+Kernel isolation: kernel memory is mapped without PTE U, so user processes fault on it.
+
+Isolated address spaces: each process gets its own page table. You allocate the L4 through L1 pages and copy the kernel mappings.
+
+Virtual page allocation: the system call sys page alloc picks any free physical page and maps it at the requested virtual address.
+
+Overlapping address spaces: every process uses the same virtual layout; only the page tables differ.
+
+Fork, Problem Set 3b: copy the parent's page table, allocating and copying each writable user page.
+
+Fork in pseudocode, which is not the WeensyOS API. For each user virtual page v in the parent: if v is not present, skip it. If it is writable: allocate a new physical page, copy 4096 bytes into it, and map it in the child at v with present, writable and user. Otherwise, the page is read-only: map the same physical page in the child at v with present and user, and increment that physical page's reference count, because read-only pages may be shared. On any allocation failure: free everything the child got, and return minus 1.
+
+The rules file adds that in WeensyOS the kernel page table maps physical memory by identity for the kernel, while user mappings are not identity.
+
+Checklist for part seven. You should be able to name the five phases and what each one enforces. And you should be able to recite the fork loop: skip absent pages, copy writable ones, share read-only ones with a reference count, and free everything on failure.
+
+Pitfalls.
+
+The error is mixing virtual and physical addresses. Page-table entries hold physical addresses, and the kernel needs a virtual alias to read them. In WeensyOS, the kernel page table is an identity map for the kernel, but user mappings are not identity. The correction is to keep track, at every pointer, of which kind of address it holds.
+
+The error is forgetting permission bits. A page mapped without PTE U faults in user mode. The rules file adds the subtle form: forgetting the U bit on the intermediate page-table levels, so a user access faults even with a correct leaf entry. The correction is to set U at every level of a user mapping, since protection is the AND along the walk.
+
+The error is a page mapped with PTE W where it should not be. That breaks isolation silently; the rules file names the classic case, mapping the console or kernel memory writable to user processes. The correction is to give user processes exactly the permissions they need, and no more.
+
+The error is leaking on failure. A half-built child, when fork runs out of memory, must give back every page and every page-table page. The rules file adds leaking physical pages when a process exits. The correction is to free everything on every exit path.
+
+The error is assuming malloc memory is resident. Pages appear on first touch, so timing the first pass of a loop measures page faults. The correction is to touch the memory once before timing, or to report the first pass separately.
+
+The error is ignoring errno. The raw system call returns minus errno; the libc wrapper returns minus 1 and sets errno. The correction is to check whichever form you called, correctly.
+
+The error is mapping length zero, or past end of file. An mmap of zero bytes fails, and touching a mapped page wholly past the end of the file raises SIGBUS. The correction is to check the size first and map only what exists.
+
+The error is expecting mmap to read the file at call time. The correction: page faults do the I O, later.
+
+The error is running WeensyOS outside its Docker and QEMU setup. It needs the CS 61 Linux toolchain; on Windows, that means WSL2 or a Linux virtual machine.
+
+And the deck's standing warning: the TLB is not coherent with your page-table writes by magic. After changing a PTE, the kernel must invalidate the stale entry, with the I N V L P G instruction, or by reloading C R 3.
+
+Spoken fact sheet. Pause after each prompt, say the fact, then hear it.
+
+Fact one. Where each exception returns. Answer: interrupt and trap, to the next instruction; fault, to the same instruction or abort; abort, never.
+
+Fact two. System call registers. Answer: number in R A X; arguments in R D I, R S I, R D X, R 10, R 8, R 9.
+
+Fact three. System call errors. Answer: the raw call returns minus errno in R A X; the wrapper returns minus 1 and sets errno.
+
+Fact four. Page size. Answer: P is equal to 2 to the p; 4 kibibytes means p equals 12.
+
+Fact five. Address split. Answer: four 9-bit indices and a 12-bit offset; 4 times 9 plus 12 is 48; bits 63 to 48 copy bit 47.
+
+Fact six. A table. Answer: one 4 kibibyte page, 512 entries of 8 bytes.
+
+Fact seven. A null L4 entry. Answer: covers 512 gibibytes.
+
+Fact eight. A full walk. Answer: four dependent loads before the data load.
+
+Fact nine. The worked translation. Answer: hex 7 F 1 2 3 4 5 6 7 A B C gives L4 254, L3 72, L2 418, L1 359, offset A B C; physical address is the PPN times 4096 plus A B C.
+
+Fact ten. The index formula. Answer: shift right by 12 plus 9 times level minus 1, mask with hex 1 F F; offset is the address masked with hex F F F.
+
+Fact eleven. TLB reach. Answer: entries times page size; 64 times 4 kibibytes is 256 kibibytes; 64 times 2 mebibytes is 128 mebibytes.
+
+Fact twelve. WeensyOS user page bits. Answer: present, writable, user; hex 1, hex 2, hex 4.
+
+Fact thirteen. glibc large blocks. Answer: anonymous mmap, zero-filled.
+
+Implementation routines, described.
+
+Routine one, a raw system call. Load the number into R A X and up to six arguments into R D I, R S I, R D X, R 10, R 8, R 9; execute syscall; read R A X; treat a negative value as minus errno. Trap: putting the fourth argument in R C X.
+
+Routine two, index extraction. For each level, shift the virtual address right by 12 plus 9 per level below it and mask nine bits; mask twelve bits for the offset. Trap: confusing level numbering, top-down versus bottom-up.
+
+Routine three, a page walk in software. Start from the physical address in C R 3; at each level, read the entry at the index; if not present, stop; else extract the physical address with the address mask and convert it to a kernel virtual address before reading the next table. Trap: dereferencing a physical address as if it were virtual.
+
+Routine four, counting newlines with mmap. Open, fstat, handle size zero, map private read-only, check MAP FAILED, close the descriptor, scan, unmap. Trap: mapping zero bytes, or forgetting to check the failure value.
+
+Routine five, WeensyOS fork. For every present user page: copy writable pages into fresh frames, share read-only pages with a reference count; on failure, free every page and page-table page the child got and return minus 1. Trap: a leak on the failure path.
+
+Routine six, changing a mapping. Write the new PTE, then invalidate the TLB entry with I N V L P G or a C R 3 reload. Trap: a stale TLB entry.
+
+Reading route and lab.
+
+Main book, CS:APP third edition: section 1.7; section 8.1, Exceptions; section 8.2, Processes; section 8.3, System Call Error Handling; and sections 9.1 to 9.8: addressing, virtual memory as a cache, as a tool for memory management and for protection, address translation in section 9.6, the case study of the Intel Core i7 and Linux memory system in section 9.7, and memory mapping in section 9.8, with fork in section 9.8.2.
+
+Other readings. Zhirkov, Low-Level Programming, chapter 4, Virtual Memory, and chapter 6, Interrupts and System Calls: the x86-64 detail. Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 3, Memory Management: the operating-system view. Kerrisk, The Linux Programming Interface, chapter 49, Memory Mappings, and chapter 50, Virtual Memory Operations: mmap and mprotect. Love, Linux Kernel Development, third edition, chapter 5, System Calls, chapter 12, Memory Management, and chapter 15, The Process Address Space: the Linux view. Stallings, Computer Organization and Architecture, eighth edition, chapter 8, Operating System Support: the hardware view. And Arpaci-Dusseau, Operating Systems: Three Easy Pieces, the virtualization chapters, which are free online from the authors' site at the University of Wisconsin.
+
+The sources give no printed page numbers for these readings.
+
+The lab is Lab 10, in the folder Labs, lab 10 kernel virtual memory. CS 61 Problem Set 3a, WeensyOS, with its phases of kernel isolation, isolated address spaces, virtual page allocation and overlapping address spaces; and Problem Set 3b, Fork; both on the CS 61 2026 site under WeensyOS. The alternative with a public schedule is Brown CSCI 0300 Lab 4 and Project 4, the same WeensyOS codebase. It runs in QEMU inside the course Docker image, on x86-64. The measurable output: each phase's memory-viewer display matching the handout's expected picture, and the problem set's checks passing; no process can read another's memory.
+
+Self-test. Each question is followed by a pause. Stop the audio, answer aloud, then continue.
+
+Question one. Why does a page fault return to the same instruction, while a syscall returns to the next one? Pause.
+
+Question two. Which register carries the fourth system-call argument on x86-64 Linux, and why not R C X? Pause.
+
+Question three. Split the address hex 0 0 0 0 7 F F D 0 0 0 0 1 0 0 8 into its four page-table indices and offset. Pause.
+
+Question four. How much memory does a four-level page table need to map a single 4 kibibyte page? A contiguous 1 gibibyte? Pause.
+
+Question five. What is the TLB reach of 1536 entries with 4 kibibyte pages? With 2 mebibyte pages? Pause.
+
+Question six. After fork, which PTEs change in the parent, and why? Pause.
+
+Question seven. Why can closing the file descriptor follow mmap without breaking the mapping? Pause.
+
+Question eight, from the rules file. Classify each of these: divide by zero; a timer interrupt; a read system call; a page fault on a valid, lazily mapped page; a machine check. Pause.
+
+Question nine. Split the address hex 0 0 0 0 7 F 1 2, 3 4 5 6, 7 8 9 A into its four page-table indices and offset. Pause.
+
+Question ten. Why does every level of the page-table walk need the U bit for a user access to succeed? Pause.
+
+Question eleven. How many memory references does a TLB miss cost in the worst case, and what caches help? Pause.
+
+Question twelve. Walk through copy-on-write after fork when the child writes to a global variable. Pause.
+
+Question thirteen. Why does WeensyOS give each process its own page table, and what does switching C R 3 cost? Pause.
+
+Question fourteen. What is the difference between MAP PRIVATE and MAP SHARED for a file mapping? Pause.
+
+Glossary.
+
+Exception: a transfer of control to a kernel handler in response to an event.
+
+Interrupt: an asynchronous exception from a device or timer; returns to the next instruction.
+
+Trap: an intentional exception, such as a system call; returns to the next instruction.
+
+Fault: a possibly recoverable error; re-executes the faulting instruction or aborts.
+
+Abort: a fatal hardware error; never returns.
+
+Exception table: the array, indexed by exception number, of handler addresses; on x86-64 the IDT.
+
+Mode bit: the hardware state that separates user mode from kernel mode.
+
+System call: a trap that asks the kernel for a service; number and arguments in registers.
+
+errno: the variable where the libc wrapper stores the error code from a failed call.
+
+Virtual address: the address a program uses; translated by the MMU.
+
+Physical address: the address in DRAM.
+
+MMU: the memory management unit, which translates addresses and checks permissions.
+
+Page: a fixed-size unit of memory, 4 kibibytes by default on x86-64.
+
+Page table entry: a word holding a present bit, a physical page number and permission bits.
+
+C R 3: the register holding the physical address of the top-level page table.
+
+Page fault: an exception on access to a not-present or forbidden page.
+
+Demand paging: loading pages only when first touched.
+
+TLB: a small cache of translations indexed by virtual page number.
+
+TLB reach: entries times page size; the memory the TLB covers without a miss.
+
+PCID: the x86-64 tag that lets TLB entries survive a C R 3 switch.
+
+Huge page: a 2 mebibyte or 1 gibibyte page mapped by one entry.
+
+Copy-on-write: sharing pages read-only after fork and copying on the first write.
+
+vm area struct: the Linux structure describing one area of an address space.
+
+mmap: the call that maps a file or anonymous memory into the address space.
+
+SIGBUS: the signal raised when touching a mapped page wholly past the end of the file.
+
+WeensyOS: the small teaching kernel of CS 61 and Brown CSCI 0300.
+
+The whole topic in five lines.
+
+One. Exceptions, meaning interrupts, traps, faults and aborts, are the only doors into kernel mode.
+
+Two. A system call is a trap: number and arguments in registers, minus errno back in R A X.
+
+Three. The MMU translates every address through a per-process page table; x86-64 uses four 9-bit levels and a 12-bit offset.
+
+Four. The TLB caches translations, and its reach, not just cache size, bounds random-access performance.
+
+Five. Page faults implement demand paging, copy-on-write fork and mapped files, and WeensyOS makes you build all of this in a few hundred lines of kernel code.

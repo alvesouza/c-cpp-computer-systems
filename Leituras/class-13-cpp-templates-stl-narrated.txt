@@ -1,0 +1,359 @@
+Class 13. C plus plus for C programmers, part two: templates, the STL and the cost model. A narrated listening version.
+
+How to listen.
+
+This is the listening version of class 13 of the course C and C++ through Computer Systems. It follows the class slides and the unit rules file, with the same examples, re-voiced for the ear.
+
+The body has eleven parts: one, where this class sits and the goals; two, templates are recipes, not code; three, concepts and compile-time branches; four, lambdas are closure objects; five, std vector, three pointers and a contiguous buffer; six, growth, and why push back is amortised constant time; seven, iterator invalidation; eight, the node-based containers, list and map; nine, unordered map and deque, and the cost model that ties all the containers together; ten, smart pointers, where the counts live, and a minimal SharedPtr built by hand; eleven, where the bytes live, checked with sizeof, plus forwarding, variadic templates and policy-based design. Then pitfalls, a spoken fact sheet, the routines described, the reading route and the lab, a self-test, a glossary, and the whole topic in five lines.
+
+Code is never read aloud. Templates are spoken as "vector of T" or "sum of int". Operators are spoken by name. Big-O bounds are spoken as "order n", "order log n", or "order one", meaning constant time.
+
+Part one. Where this sits, and the goals.
+
+Class 04 built the object model: constructors, RAII, move semantics, and a hand-made Vec of T. The previous class, class 12, covered buffering and caching in input and output, where data layout decided cost again. This class is about generic code: how templates become machine code, and where the STL containers put their bytes. The next class, 14, is threads and synchronisation, in C and C plus plus.
+
+The model course is Columbia COMS W4995, C plus plus Deep Dive for C Programmers, Spring 2026, lectures 10 to 17: STL sequence containers, iterators, associative containers, template metaprogramming, which covers tag dispatch, SFINAE, if constexpr and concepts, then functors, lambdas and ranges, value categories and perfect forwarding, and smart pointers. Harvard CS 61 has no unit on this; its C plus plus Patterns and Containers notes are optional companions.
+
+The deck lists seven goals. One, explain template instantiation: what code is generated, when, and why it causes code bloat. Two, constrain templates with concepts and branch at compile time with if constexpr. Three, treat a lambda as the closure object it is: its members, its size and its call cost. Four, draw the memory layout of vector, deque, list, map and unordered map. Five, derive amortised constant-time push back and state the iterator-invalidation rules. Six, explain shared pointer control blocks and why make shared allocates once. Seven, predict traversal cost from layout, using the cache model of class 08.
+
+The rules file adds three goals: explain explicit instantiation and extern template as well as implicit instantiation; read SFINAE and if constexpr code written before concepts; and explain the weak pointer internals, perfect forwarding and variadic templates.
+
+Checklist for part one. You should be able to name the seven goals and say which earlier classes this one leans on: 04 for the object model, 07 for linking, and 08 for caches.
+
+Part two. Templates are recipes, not code.
+
+The slide draws a function template, sum, which takes a const reference to a vector of T and returns a T. When it is used with int, the compiler produces sum of int; when it is used with double, it produces sum of double. If two object files, a dot o and b dot o, both use sum of int, each carries a weak copy of sum of int, and the linker keeps one copy. That merging is the COMDAT mechanism from class 07.
+
+Three points. First, a template generates nothing until it is used with concrete arguments; then the compiler instantiates a full copy for those arguments. Second, the definition must be visible at the point of use, so templates live in headers. Every translation unit that uses sum of int compiles it again, and the linker discards the duplicates. Third, each distinct argument set is separate machine code. That is fast, because the types are known and the code can be inlined, but it means larger binaries and longer builds. That cost is called code bloat.
+
+The rules file adds the three kinds of instantiation. Implicit instantiation happens on use, as just described. Explicit instantiation asks the compiler to emit the code for a given argument set in one place. And extern template suppresses implicit instantiation in a translation unit: that unit promises that some other unit provides the code, so it does not compile its own copy. Code bloat is real for large function templates over many types.
+
+A consequence that shows up as a pitfall: if you put template definitions in a dot cpp file instead of a header, the other units see only a declaration, nothing instantiates the code, and you get undefined references at link time.
+
+Checklist for part two. You should be able to explain why templates live in headers, how many copies of sum of int are compiled when two files use it and how many reach the executable, and what extern template changes.
+
+Part three. Concepts and compile-time branches.
+
+The slide defines a concept called Addable. A type T is Addable if, for two values a and b of type T, the expression a plus b is valid and its result is convertible to T. Then the function template sum is constrained to Addable types. Its body starts an accumulator as a value-initialised T, loops over the vector, adds each element to the accumulator, and returns it.
+
+A second template, put, takes an output stream and a value x. It uses if constexpr on the question: is T trivially copyable? If yes, it writes the raw bytes of x to the stream, the size of x in bytes, through a reinterpret cast to a const char pointer. If not, it calls x dot serialize on the stream. The key comment: the serialize branch is instantiated only when that branch is taken. For a trivially copyable type, the compiler discards the serialize call entirely, so the type does not need a serialize member at all.
+
+Two points. Calling sum on a vector of std mutex fails at the call, with the message "constraints not satisfied", not deep inside the body. Before C plus plus 20, the same effect needed SFINAE, through std enable if. And running nm with the demangling flag on a dot o, then filtering for sum, shows each instantiation as its own weak symbol, marked with a capital W.
+
+The rules file phrases it this way. Concepts, written either as a constrained template parameter such as std integral T, or as a requires clause, state requirements and give readable errors. Before C plus plus 20 there were SFINAE, through std enable if t, and tag dispatch. Inside one body, if constexpr discards the branch not taken.
+
+The rules file gives a short example: a constexpr gcd function template constrained to std integral types. While b is not zero, a becomes a modulo b, then a and b are swapped. When b reaches zero, it returns a. Because the parameter is constrained to integral types, a call with a double fails at the call site with a clear message.
+
+Checklist for part three. You should be able to state what Addable requires, explain why put compiles for a type with no serialize member, and describe what SFINAE did before concepts.
+
+Part four. Lambdas are closure objects.
+
+The slide sets an int called base to 10, and a vector of int v holding 1, 2 and 3. Then it defines a lambda f that captures base by value and v by reference, takes an int x, and returns x plus base plus the size of v, cast to int.
+
+Roughly what the compiler generates is an unnamed struct, the closure type. It has an int member base, captured by value: a copy, made at the moment the lambda is created. It has a reference member v, captured by reference: stored as an address. And it has a const call operator that takes an int x and computes the same expression. The size of f is typically 16 on x86-64: the 4-byte int, 4 bytes of padding, and an 8-byte pointer.
+
+Three points. Every lambda has its own unique type. Calling std sort with a lambda comparator that returns a less than b instantiates sort for that type, so the comparison can be inlined. By contrast, qsort calls its comparator through a function pointer on every comparison, and the compiler usually cannot inline across it. Measure the difference; do not quote one. And std function erases the type: it may heap-allocate large closures, and it calls indirectly.
+
+The rules file adds that a captureless lambda converts to a plain function pointer.
+
+A self-check question asks you to write the closure class for a lambda that captures n by value, takes an int x, and returns x plus n. In words: a struct with one int member n, initialised from the captured n, and a const call operator taking an int x that returns x plus n. Another asks what a lambda capturing v by reference and n by value stores, and its likely size: a reference stored as an address, plus a copy of n, so by the same reasoning as the slide's example, likely 16 bytes.
+
+Checklist for part four. You should be able to write the closure struct for any capture list, give the likely size, and explain why std sort with a lambda can beat qsort and why std function costs more.
+
+Part five. std vector: three pointers and a contiguous buffer.
+
+Picture the vector object, 24 bytes, on the stack: three pointers, begin, end and cap end. They point into a heap buffer of eight slots. The first six slots hold elements e0 to e5. Begin points at e0. End points just past e5, at the first empty slot. Cap end points just past the eighth slot. The last two slots are spare capacity.
+
+Three points. size is end minus begin, and capacity is cap end minus begin. The elements are contiguous: v dot data is a C array. Traversal is a linear scan: at most one cache miss per 64-byte line, and the hardware prefetcher sees the pattern, as in class 08. Insert or erase in the middle moves every later element: order n moves, but they are sequential moves.
+
+Checklist for part five. You should be able to draw the three pointers and the buffer, compute size and capacity from them, and explain why traversal is prefetch-friendly.
+
+Part six. Growth: why push back is amortised constant time.
+
+The slide shows a buffer before growth with capacity 4 and size 4, all slots full. A push back arrives. The vector allocates twice the capacity, moves the 4 elements, frees the old buffer, and places the new element. After: capacity 8, size 5.
+
+The general rule. On a full buffer, allocate capacity g times the old capacity, move the elements over, and free the old buffer. The growth factor g, greater than 1, is implementation-defined; libstdc plus plus uses 2.
+
+Now the derivation, in three steps. Step one: count the moves over n pushes. The last growth moved about n over g elements, the one before about n over g squared, the one before that n over g cubed, and so on. Step two: sum the geometric series. n over g, plus n over g squared, plus and so on, is at most n over the quantity g minus 1. Step three: for g equal to 2, that bound is n over 1, so at most n moves in total for n pushes, which is order one per push, amortised.
+
+The contrast: growing by a constant, adding k slots each time instead of multiplying, costs theta of n squared over k moves in total, because every k pushes you copy the whole array again.
+
+A self-check question asks you to show that g equal to 1.5 still gives amortised constant time and to state the bound. Apply the same formula: n over the quantity g minus 1, with g minus 1 equal to 0.5. Work it through yourself.
+
+Two more points. reserve of n removes every reallocation when you know n in advance. And reallocation moves the elements only if the move constructor is no-except; otherwise it copies them, to keep the strong exception guarantee. The library helper is std move if no-except, from class 04.
+
+The rules file adds: growth reallocates and moves, if no-except, all the elements, and invalidates every iterator and reference.
+
+Checklist for part six. You should be able to derive the n over g minus 1 bound, explain why constant-increment growth is quadratic, and say when growth copies instead of moving.
+
+Part seven. Iterator invalidation.
+
+The slide's example: a vector v holds 1, 2 and 3. A reference called first binds to v at index 0. A loop runs an iterator from begin to end; when the element is 2, it calls push back of 4. That is undefined behaviour if the push back reallocates: both the iterator and the reference first now dangle, because they point into the freed old buffer. The second line shows the C plus plus 20 way to remove elements: std erase if on v, with a lambda that tests whether x modulo 2 is zero. It removes the even elements with no hand-written loop.
+
+The rules, container by container. Walk them as insert, then erase.
+
+Vector. Insert invalidates everything if it reallocates; otherwise, iterators at and after the insertion point. Erase invalidates at and after the erase point.
+
+Deque. Insert invalidates all iterators, but references survive when you insert at the ends. Erase varies; at the ends, only the erased element is invalidated.
+
+List, map and set. Insert invalidates nothing. Erase invalidates only the erased element.
+
+Unordered map. Insert invalidates all iterators on a rehash, but references survive. Erase invalidates only the erased element.
+
+The rule follows from the layout: anything that moves elements in memory invalidates what pointed at them.
+
+Checklist for part seven. You should be able to say what goes wrong in the push back loop, state the insert and erase rules for the four container families, and derive each rule from the layout.
+
+Part eight. Node-based containers: list and map.
+
+The slide draws a small tree: the root holds key 40; its left child holds 20, with children 10 and 30; its right child holds 60, with a left child 50 and no right child. Beside it, one map node, which is one allocation: a colour, a parent pointer, a left pointer, a right pointer, and then the key and the value.
+
+Four points. std map and std set are red-black trees in the major implementations. Each element is a separately allocated node: three pointers and a colour before the key and value. That is 32 bytes of header in libstdc plus plus on x86-64, plus the allocator's own header and rounding.
+
+Lookup is order log n dependent loads: the next address is unknown until the current node arrives. Each level can be a cache miss.
+
+std list holds two pointers per node; traversal is a pointer chase the prefetcher cannot predict.
+
+In exchange, node containers give stable addresses, order one splice, and no invalidation on insert.
+
+A self-check question asks why std list traversal is slow even though each step is order one. The answer is in this part: each step is a dependent load to an address the prefetcher cannot predict, and each node may sit on a different cache line.
+
+Checklist for part eight. You should be able to draw a map node and give its 32-byte header in libstdc plus plus, explain why tree lookup is a chain of dependent loads, and list what node containers buy you.
+
+Part nine. unordered map, deque, and the cost model.
+
+The unordered map picture: an array of buckets, b0 to b4. Bucket 0 points to a node, which holds a next pointer and a key-value pair, and that node points to a second node. Bucket 2 points to one node, and bucket 4 points to one node. The others are empty.
+
+Two points. This is separate chaining: a bucket array plus one allocated node per element. Average lookup is order one: hash the key, do one bucket load, then walk a short chain. And when the size divided by the bucket count exceeds the max load factor, which defaults to 1.0, it rehashes: a new bucket array is built and every node is relinked.
+
+The rules file explains why it is node-based: the standard's requirements on iterator and reference stability effectively force node-based storage. Open-addressing hash tables outside the standard trade that stability for locality.
+
+The deque picture: a map of blocks, an array of four block pointers, two of which point to fixed-size blocks of four elements each. Two points. A deque is fixed-size blocks plus an array of block pointers. Push at both ends is order one, and elements never move once placed. Indexing is two loads, first the block pointer, then the element, and traversal is contiguous within a block.
+
+Nine point one. The cost model: layout decides.
+
+The slide compares five containers in five dimensions. Walk them container by container.
+
+Vector. Find is order n, or order log n if sorted. Insert in the middle costs order n moves. Traversal is sequential. Extra memory per element: spare capacity only.
+
+Deque. Find is order n. Insert in the middle costs order n moves. Traversal is sequential per block. Extra memory: a share of the block map.
+
+List. Find is order n. Insert in the middle is order one, given an iterator. Traversal is a pointer chase. Extra memory: two pointers and the allocator header.
+
+Map. Find is order log n, and so is insert. Traversal is a pointer chase. Extra memory: the node plus the allocator header.
+
+Unordered map. Find is order one on average, and so is insert. Traversal is a pointer chase. Extra memory: a next pointer, a share of the bucket array, and the header.
+
+Two points. Big-O counts operations; the machine charges for cache misses. A linear search over a small sorted vector can beat a map lookup, because it touches few lines and the prefetcher helps. And where the crossover lies depends on element size, on n and on the machine: that is the benchmark the syllabus suggests, vector against list traversal, not a fact to memorise.
+
+The traversal benchmark skeleton in the rules file is a function template, time sum, over any container. It reads the steady clock, sums the container with std accumulate starting from a long zero, stores the sum in a volatile variable so the compiler cannot delete the work, reads the clock again, and returns the elapsed seconds as a double. The instruction attached: report the ratio, not absolute times.
+
+Checklist for part nine. You should be able to draw a chained hash table and a deque, state when rehashing happens, and walk the five-container comparison from memory.
+
+Part ten. Smart pointers: where the counts live.
+
+The slide draws two cases. On the left, a shared pointer built from new T. The shared pointer is two words: ptr, pointing to the T object, and ctrl, pointing to a separate control block holding the strong count, the weak count and the deleter. That is two allocations. On the right, make shared of T. Again two words, ptr and ctrl, but the T object and the control block holding the strong and weak counts sit adjacent, in one allocation.
+
+Three points. unique pointer of T with the default deleter is one pointer: no counts, no overhead over a raw pointer in practice. shared pointer of T is two pointers. Copying a shared pointer increments the strong count atomically: a locked read-modify-write on x86, which is class 15. Pass by const reference when you do not need a new owner. And with make shared, the object's memory is freed only when the weak count also drops to zero.
+
+The rules file fills in the rest. The control block holds strong and weak counts, updated atomically. make shared puts the object and the control block in one allocation, but that memory lives until the last weak pointer dies. A weak pointer keeps the control block alive and observes the object without owning it.
+
+Ten point one. Build one: a minimal SharedPtr of T.
+
+The slide's SharedPtr has a nested control struct holding one long, the strong count; the comment notes the real one holds strong, weak and a deleter. It has two members, a T pointer p and a control pointer c, both null by default.
+
+The constructor from a raw pointer is explicit; it stores the pointer and allocates a new control block with a strong count of 1.
+
+The copy constructor copies both pointers, and if the control pointer is not null, increments strong.
+
+The move constructor is no-except: it copies both pointers, then sets the source's two pointers to null.
+
+The assignment operator takes its parameter by value, is no-except, swaps with it, and returns a reference to this: copy-and-swap from class 04.
+
+The destructor checks that the control pointer is not null, decrements strong, and if strong reaches zero, deletes the object and then the control block.
+
+swap exchanges both pointers with std swap. The dereference operator returns a reference to the object, and the member-access operator returns the raw pointer.
+
+Three cautions from the slide. It is not thread-safe: two threads copying the same pointer race on strong, and a data race is undefined behaviour, which is class 14. std shared pointer uses atomic counts. And if new of the control block throws, the pointer p leaks; the standard version deletes it.
+
+The rules file also gives a minimal UniquePtr, in the Columbia SmartPtr shape, move-only. It holds one T pointer, null by default. The constructor from a raw pointer is explicit and no-except. The destructor deletes the pointer. Copy construction and copy assignment are deleted. The move constructor is no-except and takes the source pointer by exchanging it with null. The move assignment is no-except: if this is not the same object, it deletes its own pointer and takes the source's by exchanging it with null, then returns a reference to this. The dereference and member-access operators are const and no-except. A factory, make unique ptr, takes a variadic pack of forwarding references, forwards them into new T, and wraps the result.
+
+Checklist for part ten. You should be able to draw both shared pointer layouts, describe each member of SharedPtr in order, and name the two flaws of the hand-made one.
+
+Part eleven. Where the bytes live, and generic design.
+
+The slide lists sizes in libstdc plus plus on x86-64, with the heap use of each.
+
+std vector of T: size 24; heap use, one buffer of capacity elements.
+
+std string: size 32; no heap use up to 15 characters, thanks to the small-string optimisation, then a buffer.
+
+std unique pointer of T: size 8; heap use, the object.
+
+std shared pointer of T: size 16; heap use, the object and the control block, in one or two allocations.
+
+std function of R taking A: size 32; no heap use for small closures, otherwise one allocation.
+
+A lambda capturing one int: size 4; no heap use.
+
+Two points. These are implementation choices, not standard guarantees; libc plus plus and MSVC differ. Verify on your toolchain with a static assert on the size, or in Compiler Explorer. And a vector of std string holding short strings is one allocation, while a vector of std string holding long strings is n plus 1 allocations.
+
+Eleven point one. Forwarding, variadic templates, and policies.
+
+The rules file adds two ideas the deck touches only in the model-course list. Perfect forwarding: an emplace function template takes a variadic parameter pack of forwarding references, Args with two ampersands, and passes each one on with std forward of Args. That preserves value categories: an lvalue stays an lvalue and an rvalue stays an rvalue. The references are Effective Modern C plus plus items 24, 25 and 28.
+
+Policy-based design, from Modern C plus plus Design chapter 1: behaviour is selected by template parameters at compile time, for example a checking policy or a locking policy, with no virtual call.
+
+Checklist for part eleven. You should be able to recite the six sizes, explain why short strings need no allocation, and describe what std forward preserves.
+
+Pitfalls.
+
+The error is holding iterators, pointers or references across a growth of a vector or a rehash of an unordered map. The correction is to re-obtain them after the operation, or reserve first, or use std erase if instead of a hand-written loop.
+
+The error is leaving move constructors without no-except. The correction is to mark them, because vector growth otherwise silently copies.
+
+The error is defaulting to list or map for fast insertion without measuring. The correction is to measure; the pointer chase usually dominates, especially when the list is traversed to find the insertion point.
+
+The error is passing shared pointer by value everywhere. The correction is to pass by const reference when no new owner is needed, since every copy is an atomic increment and decrement, and ownership becomes unclear.
+
+The error is creating two shared pointers from the same raw pointer. The correction is make shared, or one shared pointer copied; two control blocks mean a double delete.
+
+The error is capturing by reference in a lambda that outlives the scope, for example stored in a std function or passed to a thread. The correction is to capture by value; otherwise the reference dangles.
+
+The error is template bloat: a large template instantiated for many types multiplies code size and instruction-cache pressure. The correction is to hoist type-independent code into a non-template base.
+
+The error is using the subscript operator on a map to look up. The correction is find or contains, because the subscript inserts a default value when the key is missing.
+
+The error is putting template definitions in a dot cpp file. The correction is to put them in the header, or you get undefined references at link time.
+
+The error is treating std vector of bool as a container of bool. The correction is to know it is a bit-packed proxy container.
+
+The deck's summary warning: the STL's complexity guarantees are about operation counts. They say nothing about cache misses or allocations, which often decide real speed.
+
+Spoken fact sheet. Pause after each prompt, answer, then listen.
+
+Prompt: when a template generates code. Answer: when it is used with concrete arguments, once per distinct argument set, in every translation unit that uses it.
+
+Prompt: what the linker does with duplicate instantiations. Answer: keeps one copy of the weak, COMDAT symbols.
+
+Prompt: size of the base and v lambda. Answer: typically 16: an int, padding, and a pointer.
+
+Prompt: size of a vector. Answer: 24 bytes, three pointers.
+
+Prompt: total moves for n pushes with growth factor g. Answer: at most n over g minus 1, so at most n for g equal to 2.
+
+Prompt: map node header in libstdc plus plus. Answer: 32 bytes: three pointers and a colour.
+
+Prompt: default max load factor. Answer: 1.0.
+
+Prompt: size of unique pointer, shared pointer, string, std function. Answer: 8, 16, 32 and 32, in libstdc plus plus on x86-64.
+
+Prompt: allocations for shared pointer from new T against make shared. Answer: two against one.
+
+Prompt: when make shared memory is freed. Answer: when the weak count also reaches zero.
+
+Implementation routines, described.
+
+Routine one, a constrained template. Name the requirement as a concept, attach it to the template parameter, keep the body unchanged, and confirm a failing type errors at the call. The trap: the definition left in a dot cpp file.
+
+Routine two, the closure by hand. For each by-value capture, add a member copied at creation; for each by-reference capture, add a reference member; write a const call operator with the lambda's body. The trap: a reference member that outlives its target.
+
+Routine three, vector growth. When full, allocate g times the capacity, move the elements if the move is no-except, otherwise copy, free the old buffer, update the pointers. The trap: outstanding iterators dangle.
+
+Routine four, SharedPtr. Construct with a fresh control block at count 1; copy increments; move nulls the source; assignment is copy-and-swap; the destructor decrements and deletes object then block at zero. The traps: non-atomic counts race across threads, and a throwing control-block allocation leaks the object.
+
+Routine five, the traversal benchmark. Build the same values in a vector and in a list, time an accumulate over each with the steady clock, keep the result in a volatile, and report the ratio. The trap: letting the optimiser delete the work, or quoting absolute times.
+
+Reading route and lab.
+
+Columbia W4995, Spring 2026, lectures 10 to 17, slides and lecture code.
+
+Main book: Stroustrup, A Tour of C plus plus, second edition, chapter 6, Templates, chapter 7, Concepts and Generic Programming, and chapters 8 to 13, on the library, containers, algorithms and utilities.
+
+Meyers, Effective Modern C plus plus, chapter 1, Deducing Types, chapter 2, auto, chapter 3, Moving to Modern C plus plus, chapter 4, Smart Pointers, and chapter 6, Lambda Expressions.
+
+Meyers, More Effective C plus plus, items 28 and 29, smart pointers and reference counting.
+
+Alexandrescu, Modern C plus plus Design, chapter 1, Policy-Based Class Design, chapter 2, Techniques, chapter 3, Typelists, and chapter 7, Smart Pointers.
+
+Andrist and Sehr, C plus plus High Performance, second edition, chapter 4, Data Structures, chapter 5, Algorithms, chapter 6, Ranges and Views, chapter 8, Compile-Time Programming, and chapter 10, Proxy Objects and Lazy Evaluation.
+
+Sutter, More Exceptional C plus plus, the part Generic Programming and the C plus plus Standard Library, items 1 to 11.
+
+Stroustrup, The C plus plus Programming Language, third edition, chapters 13 and 16 to 19; this is C plus plus 98, so read it for the mechanics only.
+
+Sedgewick, Algorithms in C plus plus, parts 1 to 4, to implement and benchmark the structures. And the cppreference container pages.
+
+Lab 13 is in the Labs folder under lab 13 cpp templates stl. It is an original lab, small vector of T and N; no public graded lab exists. Build: add a small-buffer optimisation to the heap-only starter, so that up to N elements live inline and more go to the heap, keeping RAII, move semantics, the strong guarantee, and an aliasing-safe push back of v at index 0. Constrain it with concepts: N greater than zero, T move constructible, and copy only if T is copy constructible; write down its iterator-invalidation rules and where they differ from std vector. Test: a randomised differential test against std vector, and the strong guarantee at every throw position. Measure: sizeof; operator new calls, with a counting allocator; push back nanoseconds per element against vector, deque and list for elements of 8 to 256 bytes; and template bloat with nm and a count, with size, and with extern template. Target: all lab 13 test checks pass, and zero allocations for n up to N. It runs on Windows with MinGW g plus plus 15, or on Linux.
+
+Self-test. Pause after each question and answer it before moving on.
+
+Question one. Two dot cpp files both call sum of int. How many copies are compiled, and how many end up in the executable? Pause.
+
+Question two. What does a lambda capturing v by reference and n by value store, and what is its likely size? Pause.
+
+Question three. Show that growth by g equal to 1.5 still gives amortised constant-time push back. What is the bound on total moves? Pause.
+
+Question four. Why does vector copy instead of move on growth when the move constructor may throw? Pause.
+
+Question five. Which of vector, list, map and unordered map keep a reference to an element valid across an insert? Pause.
+
+Question six. Count the allocations for a shared pointer built from new T and for make shared. When is the latter's memory released? Pause.
+
+Question seven. Predict which is faster to traverse for ten to the sixth ints, vector or list, and explain with cache lines. Then measure. Pause.
+
+Question eight. Why must template definitions usually live in headers, and what does extern template change? Pause.
+
+Question nine. What are the sizes of a vector of int, a unique pointer to int and a shared pointer to int on x86-64 with libstdc plus plus, and why? Pause.
+
+Question ten. Which operations invalidate iterators of vector, deque, list and unordered map? Pause.
+
+Question eleven. Write, in words, the closure class for a lambda capturing n by value that returns x plus n. Pause.
+
+Question twelve. Rewrite an enable if constrained function template with a C plus plus 20 concept. Pause.
+
+Glossary.
+
+Template instantiation: generating real code from a template for one concrete set of arguments.
+
+extern template: a declaration that stops a translation unit from instantiating a template itself.
+
+Concept: a named compile-time requirement on template arguments.
+
+SFINAE: substitution failure is not an error; the pre-C plus plus 20 way to remove overloads, through enable if.
+
+Tag dispatch: choosing an overload by passing an empty type that encodes a property.
+
+if constexpr: a compile-time branch whose untaken side is discarded.
+
+Closure: the unnamed object a lambda creates, holding its captures and a call operator.
+
+Amortised constant time: average constant cost per operation over a sequence, thanks to geometric growth.
+
+Iterator invalidation: an iterator, pointer or reference becoming unusable because the element it refers to moved or died.
+
+Separate chaining: a hash table of buckets, each holding a linked list of nodes.
+
+Load factor: the size divided by the bucket count; exceeding the maximum triggers a rehash.
+
+Control block: the heap record of a shared pointer, holding strong count, weak count and deleter.
+
+Weak pointer: a non-owning observer that keeps the control block alive.
+
+Small-string optimisation: storing short strings inside the string object, with no heap buffer.
+
+Perfect forwarding: passing arguments on with their value categories preserved, through std forward.
+
+Policy-based design: choosing behaviour through template parameters at compile time instead of virtual calls.
+
+The whole topic in five lines.
+
+One: a template is a recipe; each argument set becomes its own inlinable machine code, paid for in size and build time, and the linker keeps one copy.
+
+Two: concepts check requirements at the interface, if constexpr drops branches, and a lambda is a struct with a call operator whose unique type lets std sort inline.
+
+Three: vector is three pointers and a contiguous buffer that grows geometrically, so push back costs at most n over g minus 1 moves in total.
+
+Four: node containers, list, map and unordered map, trade cache behaviour for stable addresses, and invalidation follows from what moves in memory.
+
+Five: unique pointer is free, shared pointer costs two words and atomic counts, make shared allocates once, and Big-O counts operations while the cache decides speed.

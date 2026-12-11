@@ -1,0 +1,379 @@
+Class 11. Processes, signals and the shell. A narrated version for listening.
+
+How to listen.
+
+This is the listening version of class 11 of the course C and C plus plus through Computer Systems. It carries the content of the class rules file and the slide deck: every mechanism, every rule, the worked examples, the races and their fixes, the pitfalls, and the self-check questions. Nothing is shown; everything is said.
+
+The body has eight parts. Part one: the process abstraction. Part two: fork, execvp and waitpid. Part three: how a shell runs one command, and the three file-descriptor tables. Part four: redirection and pipes. Part five: process groups and job control. Part six: signals, the signals a shell must know, and safe handlers. Part seven: the two classic races, and how to close them. Part eight: the structure of a shell, and cost reasoning.
+
+Then the support parts: pitfalls, a spoken fact sheet, the routines described in words, the reading route and lab, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+Code is never read aloud. Shell syntax is spoken by its symbol names: the vertical bar is the pipe; double ampersand means run if the left succeeded; double bar means run if the left failed; a single ampersand means background; a semicolon means sequence; the greater-than sign means redirect output; the less-than sign means redirect input. Signal names are said as written, SIGINT, SIGCHLD and so on, and their numbers are given once. The sources give book sections, not printed page numbers, so the reading route names sections only.
+
+A scope rule from the rules file: signals and job control are POSIX only. These labs need Linux: WSL2 or a virtual machine on Windows.
+
+Where this sits. Class 10 was exceptions, the kernel, page tables and copy-on-write fork. This class is the process API, meaning fork, exec, waitpid, file descriptors, pipes and signals, and the program that uses all of it: the shell. Next, class 12: system I O and buffering, the other half of what a shell's children do.
+
+The model courses. Harvard CS 61, Unit 4, Process control, reading CS:APP sections 8.4 and 8.5, 10.8 and 10.9, and 12.1 and 12.2, with Problem Set 4, Shell, called sh61, and Section 7, process control exercises. CMU 15-213: the lectures Exceptional Control Flow, Exceptions and Processes, and Signals and Nonlocal Jumps, CS:APP sections 8.1 to 8.8, and the Shell Lab, called tsh.
+
+The learning goals. One, predict the possible outputs of a program that calls fork, using a process graph. Two, run a program with fork, then execvp, then waitpid, and decode the exit status, reaping every child so there are no zombies. Three, draw the descriptor table, the open-file table and the v-node table, and implement input redirection, output redirection and pipes with dup2 and pipe. Four, explain process groups and how the terminal sends SIGINT to the foreground job. Five, describe signal delivery with pending and blocked bit vectors, and write async-signal-safe handlers. Six, remove the classic SIGCHLD race with sigprocmask, and wait correctly with sigsuspend. The rules file adds: implement conditionals, sequencing, background jobs and the cd command in a shell.
+
+Part one. The process abstraction.
+
+Picture a time line. Process A runs user code. Then a short slice of kernel, a timer interrupt or a system call followed by a context switch. Then process B runs. Then kernel again. Then A. Then kernel. Then B.
+
+A process gives each program two illusions. First, its own logical control flow: the CPU seems dedicated to it. Second, its own private address space, from class 10.
+
+A context switch saves the registers, switches the page tables, by loading C R 3, and the kernel stack, and restores the other process. Its indirect cost is cold caches and a cold TLB.
+
+Two flows are concurrent if their executions overlap in time, even on one core.
+
+Each process has a process ID, called the PID; a parent; a descriptor table; a signal mask and handlers; a working directory; and a process group.
+
+Checklist for part one. You should be able to name the two illusions. You should be able to say what a context switch saves and switches, and its indirect cost. You should be able to define concurrent flows. And you should be able to list the per-process state: PID, parent, descriptor table, signal mask and handlers, working directory, process group.
+
+Part two. fork, execvp and waitpid.
+
+fork is called once and returns twice. The deck's example, in order. Set an integer x to 1. Call fork and keep the result. If the result is negative, report and exit. If the result is zero, this is the child: increment x, print child, x equals, and the new value, then exit with status zero. Otherwise this is the parent: decrement x, print parent, x equals, and the new value, then wait for the child with waitpid.
+
+The process graph: one line runs from the start to the fork. There it branches. The parent's line goes on to the print with x equal to 0, then the wait. The child's line goes to the print with x equal to 2, then the exit.
+
+Four facts. First, the child gets a copy of the parent's address space, by copy-on-write, and of its registers, descriptors and signal handlers. The child's fork returns 0; the parent's returns the child's PID. Second, x is copied: the child prints 2, the parent prints 0, and neither sees the other's change. Third, either line may print first. Any topological order of the process graph is a legal output. Fourth, buffered standard I O output that was not yet flushed at the fork is duplicated, and printed twice. Flush before forking.
+
+The rules file adds what the descriptor copy means: the child shares the open-file entries, and therefore their offsets, with the parent.
+
+Now the spawn routine, which runs a program in a child. Fork. In the child: call execvp with the program name, which is the first argument, and the argument vector. execvp returns only on failure. So if it returns, print the error with perror, and leave with underscore exit, spoken as underscore exit, with status 127. Why underscore exit and not exit? Because plain exit would flush the child's copy of the parent's standard I O buffers, and run the atexit handlers, so output appears twice. In the parent, return the PID, which is minus 1 if fork failed.
+
+Then the caller: spawn the program; if the PID is negative, or waitpid on that PID fails, report and exit. Then decode the status. If the macro W IF EXITED says the child exited normally, print exit and the code given by W EXIT STATUS. Else, if W IF SIGNALED says it was killed by a signal, print killed by signal and the number given by W TERM SIG.
+
+What exec does. execve replaces the code, data, heap and stack with the new program. These survive: the PID; the open descriptors, unless they were opened with the close-on-exec flag, O CLOEXEC, or marked FD CLOEXEC; and the blocked and ignored signals. Caught signals reset to their default, because the handler code no longer exists in the new image. exec returns only on error.
+
+Reaping. A terminated child stays a zombie until its parent reaps it with wait or waitpid. Orphans, children whose parent died, are adopted and reaped by init, PID 1, or by a subreaper. The option W NO HANG makes waitpid poll instead of block.
+
+Checklist for part two. You should be able to say what fork returns in each process. You should be able to predict the x example: child 2, parent 0, either order. You should be able to explain why unflushed output prints twice. You should be able to write the spawn sequence in words, and say why the child uses underscore exit with 127. You should be able to decode a status with the exit and signal macros. And you should be able to state what survives exec, and what a zombie and an orphan are.
+
+Part three. How a shell runs one command, and the three descriptor tables.
+
+The time line. The shell forks. The shell's own line then waits, until waitpid returns, and then it prints the prompt. The child's line: set up file descriptors, then execvp, after which the child runs the new program image, until it exits. The exit sends SIGCHLD to the shell.
+
+Three points. Between fork and exec, the child runs shell code in its own process. That is the place to set up redirections, pipes, the process group and the signal mask, without touching the shell's own state.
+
+Why not a single spawn call? Separation lets the same two primitives express every redirection and pipeline. A function posix spawn does exist, and avoids copying page tables, but the shell lab uses fork.
+
+Foreground: the shell waits. Background, marked with a trailing ampersand: it does not wait, and must reap the child later.
+
+The three descriptor tables. First, the descriptor table, one per process. Second, the open-file table, shared by all processes. Third, the v-node table.
+
+The deck's picture. Descriptors 0, 2 and 3 all point to one open-file entry for the terminal, which holds a position, flags, and a reference count of 3; that entry points to the terminal's inode in the v-node table. Descriptor 1 points to an open-file entry for out dot t x t, with position 0 and reference count 1, which points to that file's inode. Descriptor 4 points to an open-file entry for a pipe write end, reference count 1, which points to the pipe buffer.
+
+The file position lives in the open-file entry. So descriptors that share an entry, after dup or after fork, share the offset. That is CS:APP section 10.8.
+
+dup2 with an old descriptor and a new descriptor makes the new one point where the old one points, closing the new one first if it was open. In the picture, dup2 from the descriptor of out dot t x t onto descriptor 1 was done, and then the original was closed.
+
+The rules file's chain: per-process descriptor table, to system-wide open-file table, holding offset and flags, to v-node table. And the pipe rule: a pipe's read end sees end of file only when every write-end descriptor is closed.
+
+Checklist for part three. You should be able to describe the fork, setup, exec, exit, SIGCHLD, wait sequence. You should be able to say why setup happens in the child. You should be able to name the three tables and what each holds, and say where the file position lives. And you should be able to state what dup2 does, and the pipe end-of-file rule.
+
+Part four. Redirection and pipes.
+
+Redirection: a command with output redirected to out dot t x t. The order of operations. Fork. In the child: open out dot t x t for writing only, creating it if absent and truncating it, with mode octal 0 6 6 6; if the open fails, report and underscore exit with 1. Call dup2 from that descriptor onto standard output, descriptor 1; if that fails, report and underscore exit with 1. Close the original descriptor; descriptor 1 keeps the file open. Then execvp the program; if it returns, report and underscore exit with 127.
+
+Three points. The redirection happens in the child, after fork and before exec, so the shell's own descriptor 1 is untouched. The program never knows: it writes to descriptor 1 as always, and that is the point of the uniform descriptor interface. Input redirection is the same, opened read-only, onto descriptor 0; redirection of errors, written as 2 followed by the greater-than sign, uses descriptor 2. The mode octal 0 6 6 6 is filtered by the umask.
+
+Pipes: ls piped into wc with the dash l option, which counts lines. The order of operations. Create a pipe, which fills a two-element array: element zero is the read end, element one is the write end. If that fails, report and exit.
+
+Fork the first child, for ls. In it: dup2 the write end onto standard output; close both pipe ends; exec ls; if that returns, underscore exit with 127.
+
+Fork the second child, for wc. In it: dup2 the read end onto standard input; close both pipe ends; exec wc with the dash l option; if that returns, underscore exit with 127.
+
+In the parent: close both pipe ends too. The deck marks this with an exclamation: parent too. Then wait for both children.
+
+The data path: ls writes to its descriptor 1, which is the pipe's write end, into the kernel pipe buffer; wc reads from its descriptor 0, which is the pipe's read end.
+
+Three rules. A read on a pipe returns 0, end of file, only when every write end is closed. Leave one open, in the parent or in wc itself, and wc waits forever. A full buffer blocks the writer, and a write with no readers raises SIGPIPE.
+
+The rules file's general pipeline recipe for a piped into b: make the pipe; fork a with its write end duplicated onto descriptor 1; fork b with the read end duplicated onto descriptor 0; close both ends in all three processes; wait for both. Its version of the routine returns the second command's exit status, decoded with the exit macros, or minus 1 if the second command did not exit normally; and it returns minus 1 at once if the pipe cannot be created.
+
+Checklist for part four. You should be able to give the redirection sequence: open, dup2, close, exec, all in the child. You should be able to explain why the program never knows. You should be able to give the pipeline sequence, and say which ends each of the three processes closes: all of them close both. And you should be able to state the three pipe rules: end of file only when all writers close, a full buffer blocks, no readers means SIGPIPE.
+
+Part five. Process groups and job control.
+
+The picture. The shell has process group ID 20. It has started two jobs. The pipeline ls piped into wc has process group 32, in the foreground. The command sleep 100, run in the background, has process group 40. The terminal's foreground process group is 32. When you press Control C, the terminal sends SIGINT to group 32.
+
+Four rules. Every pipeline is a job: one process group. The shell calls setpgid, with the PID and the group ID, in both the parent and the child; whichever runs first wins the race harmlessly. The rules file gives the exact calls: setpgid of 0, 0 in the child, and setpgid of the PID, the PID, in the parent.
+
+The terminal driver sends SIGINT, from Control C, and SIGTSTP, from Control Z, to the foreground group only. The call tcsetpgrp chooses which group that is.
+
+A background job that reads from the terminal gets SIGTTIN. And calling kill with the negative of a group ID signals the whole group.
+
+A shell with full job control, like CMU's tsh, needs all of this. Check the sh61 handout for which parts it requires.
+
+Checklist for part five. You should be able to say what a job is. You should be able to explain why setpgid is called in both parent and child: to avoid the race over who runs first. You should be able to say who receives Control C and Control Z, and how the foreground group is chosen. And you should be able to name SIGTTIN and the negative-group form of kill.
+
+Part six. Signals.
+
+A signal is a software exception. The picture: a sender, the kernel or a call to kill, sets a bit in the destination's pending vector. The destination also has a blocked vector. In the deck, pending reads 0, 1, 0, 0, 1, and blocked reads 0, 0, 0, 0, 1. On return to user mode, the kernel delivers the lowest-numbered signal that is pending and not blocked. In that example, that is the second signal; the fifth is pending but blocked, so it waits.
+
+Four rules. A signal is sent by setting a bit in the destination's pending vector. It is received when the kernel, about to return to that process in user mode, finds a pending, unblocked signal.
+
+There is one bit per signal type, so standard signals do not queue. Five children exiting may produce one SIGCHLD.
+
+The actions are: terminate; terminate and dump core; stop; continue; ignore; or run a user handler. SIGKILL and SIGSTOP cannot be caught or blocked.
+
+The handler runs on the process's stack, interrupting whatever the main flow was doing, possibly in the middle of malloc or printf. The rules file says it the same way: handlers run asynchronously, between any two instructions of the main flow.
+
+The signals a shell must know, with their numbers on x86-64 Linux, default actions, and typical causes. Nine of them.
+
+Signal 2, SIGINT: terminate; Control C to the foreground group.
+
+Signal 9, SIGKILL: terminate, and cannot be caught; kill minus 9.
+
+Signal 11, SIGSEGV: terminate and dump core; an invalid memory reference, class 10.
+
+Signal 13, SIGPIPE: terminate; a write to a pipe with no reader.
+
+Signal 15, SIGTERM: terminate; the polite kill.
+
+Signal 17, SIGCHLD: ignore; a child stopped or terminated.
+
+Signal 18, SIGCONT: continue; the fg and bg commands.
+
+Signal 19, SIGSTOP: stop, and cannot be caught; a debugger, or kill with dash STOP.
+
+Signal 20, SIGTSTP: stop; Control Z.
+
+Numbers vary across architectures and systems. Always use the names. The manual page is section 7, signal.
+
+Writing a safe handler. The deck's SIGCHLD handler, in order. A counter of finished children is declared as volatile sig atomic t. The handler takes the signal number and ignores it. Step one: save errno in a local, because waitpid may change it. Step two: loop, calling waitpid on any child, minus 1, with no status, with W NO HANG, as long as it returns a positive PID; each time, increment the counter. The loop reaps all ready children, because signals do not queue. Step three: restore errno.
+
+Installing it. Fill a sigaction structure with zeros. Set its handler to the SIGCHLD handler. Empty its mask, the set of extra signals to block while the handler runs. Set its flags to SA RESTART, which restarts interrupted slow system calls. Call sigaction for SIGCHLD with that structure, and return its result.
+
+The rules. Call only async-signal-safe functions; the list is in the manual page signal safety, section 7. write, waitpid and underscore exit are safe. printf, malloc and exit are not. The rules file's safe list also names sigprocmask. Shared flags must be volatile sig atomic t. Save and restore errno. Block signals around shared data. And prefer sigaction to the older signal function, because its semantics are portable.
+
+Why printf is not safe: if the main flow was inside printf or malloc, holding a lock or with a half-updated structure, and the handler calls the same function, it can deadlock or corrupt state.
+
+Checklist for part six. You should be able to describe sending and receiving with pending and blocked vectors, and which signal is delivered. You should be able to explain why signals do not queue, and its consequence for SIGCHLD. You should be able to list the six actions and the two uncatchable signals. You should be able to give the nine signals with numbers and defaults. And you should be able to describe the safe handler: save errno, reap in a W NO HANG loop, restore errno, install with sigaction and SA RESTART.
+
+Part seven. The two classic races.
+
+Race one: the child exits before you record it. This is CS:APP section 8.5.6.
+
+The bug, without the fix. The shell forks. The child runs and exits first. The SIGCHLD handler runs and calls delete job for that PID, for a job not yet added. Then the main flow calls add job for that PID, for a child that is already dead. The job list now holds a ghost forever.
+
+The fix, in three numbered steps. Build a signal set holding only SIGCHLD: empty it, then add SIGCHLD. Step one: block SIGCHLD with sigprocmask, saving the previous mask, before fork. Then fork. In the child: restore the previous mask with sigprocmask, then execvp, and underscore exit with 127 if it returns. In the parent, step two: add the job. Step three: restore the previous mask, which unblocks SIGCHLD.
+
+Why it works. A SIGCHLD that arrived in between is pending, and it is delivered at step three, after the job exists. And why the child restores the mask before exec: because signal masks are inherited across fork and survive exec, so without it the new program would run with SIGCHLD blocked.
+
+Race two: waiting for a signal without a race. The deck shows three ways to wait until a foreground-done flag is set.
+
+Wrong way one: a loop that, while the flag is not set, calls pause. The trap is a lost wake-up. If the handler runs after the test but before pause, the flag is set, and nothing will wake the process. It sleeps forever.
+
+Wrong way two: an empty loop that spins while the flag is not set. Correct, but it burns a core.
+
+The right way: with SIGCHLD blocked on entry, loop while the flag is not set, calling sigsuspend with the previous mask. sigsuspend replaces the mask with the previous mask and sleeps as one atomic step: unblock, sleep, re-block. So the signal cannot slip into the gap. This is CS:APP section 8.5.7. After the loop, restore the previous mask with sigprocmask.
+
+The flag is a volatile sig atomic t set by the handler.
+
+The same problem, check-then-sleep must be atomic, returns with threads in class 14, where condition variables solve it.
+
+Checklist for part seven. You should be able to tell the ghost-job story step by step. You should be able to give the three-step fix and say where a SIGCHLD that arrives in between goes. You should be able to explain why the child restores its mask before exec. And you should be able to explain the lost wake-up with pause, why spinning is wasteful, and why sigsuspend is atomic.
+
+Part eight. The structure of a shell, and cost reasoning.
+
+The grammar of an sh61-style shell has four levels, from outer to inner. First, a list: conditionals separated by semicolons, or by a single ampersand, which means background. Second, a conditional: pipelines joined by double ampersand or double bar. Third, a pipeline: commands joined by the vertical bar. Fourth, a command: words and redirections.
+
+The worked example. The line: a, double ampersand, b, pipe, c, semicolon, d, ampersand. It runs a; then, if a succeeded, the pipeline b into c; then it starts d in the background.
+
+The execution rules. A pipeline's status is its last command's status. Double ampersand runs the right side if and only if the left side exited with 0; double bar runs it if and only if the left exited non-zero. A background conditional runs in its own child, a subshell, so the shell does not block on its chain of double ampersands. cd must run in the shell itself: a child's chdir dies with the child. And reap background zombies, for example with waitpid on any child with W NO HANG before each prompt, or in a SIGCHLD handler.
+
+Cost reasoning. Five points.
+
+fork copies page tables and kernel structures, not data pages, thanks to copy-on-write. So its cost grows with the parent's mapped memory. A shell is small; a big server forking per request is not.
+
+exec discards the address space and maps the new binary. The real cost appears later, as page faults while the program touches its code and data.
+
+Context switches and signal delivery each cross into the kernel, and disturb the caches and the TLB.
+
+Pipes copy every byte twice: from the writer into the kernel buffer, and from the kernel buffer to the reader. And they block on a full buffer.
+
+posix spawn and vfork skip the page-table copy for the fork-then-exec case.
+
+The key idea: no timings are given here. Measure fork, exec and wait round trips yourself, with perf stat or with clock gettime, on your machine, for a small parent and for a large parent.
+
+Checklist for part eight. You should be able to name the four grammar levels and parse the a, b, c, d example. You should be able to state the status rules for pipelines, double ampersand and double bar. You should be able to explain why background conditionals need a subshell and why cd must run in the shell. And you should be able to state what fork, exec, context switches and pipes cost, and why you measure instead of quoting numbers.
+
+Pitfalls.
+
+The error is ignoring return values. fork returns minus 1 when the system is out of processes; execvp returns only on failure. The correction is to check fork, and always follow execvp with underscore exit.
+
+The error is calling exit, instead of underscore exit, in the child after a failed exec. It flushes a copy of the parent's standard I O buffers and runs atexit handlers, so output appears twice. The correction is underscore exit, with 127.
+
+The error is printf before fork with buffered standard output: the buffer is duplicated and printed twice. The correction is to flush before forking.
+
+The error is unclosed pipe ends. The reader never sees end of file, and the pipeline hangs. The correction is to close both ends in every process that does not use them, the parent included.
+
+The error is assuming signals queue, or assuming one SIGCHLD per child. The correction is to reap in a loop: while waitpid on any child with W NO HANG returns a positive PID, keep reaping.
+
+The error is an unsafe handler. printf or malloc in a handler can deadlock or corrupt state if the main flow was inside them. The correction is to call only async-signal-safe functions and to communicate through volatile sig atomic t flags.
+
+The error is forgetting errno. A handler that calls waitpid clobbers the main flow's errno unless it saves and restores it. The correction is to save errno on entry and restore it on exit.
+
+The error is ignoring interrupted system calls. Without SA RESTART, a slow read may fail with EINTR. The correction is SA RESTART, or a retry on EINTR.
+
+The error is running cd in a child. The correction: cd must change the shell's own working directory, so it runs in the shell.
+
+The error is relying on who runs first. Ordering is never guaranteed between parent and child. If your program's output depends on who runs first, it has a race, even if it always works on your machine. The correction is explicit synchronization: waiting, blocking signals, or sigsuspend.
+
+Spoken fact sheet. Pause after each prompt, say the fact, then hear it.
+
+Fact one. What fork returns. Answer: 0 in the child, the child's PID in the parent, minus 1 on failure.
+
+Fact two. What exec preserves. Answer: the PID, descriptors without close-on-exec, and blocked and ignored signals; caught signals reset to default.
+
+Fact three. Zombie and orphan. Answer: a zombie is a dead child not yet reaped; an orphan is adopted by init, PID 1, or a subreaper.
+
+Fact four. The three tables. Answer: per-process descriptor table; shared open-file table holding the offset and flags; v-node table.
+
+Fact five. dup2 of old onto new. Answer: new refers to the same open-file entry as old, after closing new.
+
+Fact six. Pipe end of file. Answer: only when every write end is closed.
+
+Fact seven. No readers. Answer: a write raises SIGPIPE.
+
+Fact eight. Signal numbers on x86-64 Linux. Answer: SIGINT 2, SIGKILL 9, SIGSEGV 11, SIGPIPE 13, SIGTERM 15, SIGCHLD 17, SIGCONT 18, SIGSTOP 19, SIGTSTP 20.
+
+Fact nine. Uncatchable signals. Answer: SIGKILL and SIGSTOP.
+
+Fact ten. Delivery. Answer: on return to user mode, the lowest pending and unblocked signal.
+
+Fact eleven. Safe functions. Answer: write, waitpid, underscore exit, sigprocmask; not printf, malloc or exit.
+
+Fact twelve. The race fix. Answer: block SIGCHLD before fork, add the job, unblock; the child restores the mask before exec.
+
+Fact thirteen. Waiting. Answer: sigsuspend with the previous mask, in a loop on the flag.
+
+Fact fourteen. Conditional statuses. Answer: double ampersand runs on exit 0; double bar on non-zero; a pipeline's status is its last command's.
+
+Implementation routines, described.
+
+Routine one, spawn and wait. Fork; in the child, exec, and on return print the error and underscore exit with 127; in the parent, waitpid and decode with W IF EXITED and W EXIT STATUS, or W IF SIGNALED and W TERM SIG. Trap: plain exit in the child.
+
+Routine two, output redirection. In the child, after fork and before exec: open the file for write, create and truncate, mode octal 0 6 6 6; dup2 it onto descriptor 1; close the original; exec. Trap: doing it in the shell, which redirects the shell itself.
+
+Routine three, a two-stage pipeline. Make the pipe; fork the writer with the write end on descriptor 1; fork the reader with the read end on descriptor 0; every process closes both pipe ends; the parent waits for both and returns the last command's status. Trap: one stray write end, and the reader hangs.
+
+Routine four, job setup. In both parent and child, put the child in its own process group; give the terminal to that group for a foreground job; wait or record the job. Trap: calling setpgid only in one process.
+
+Routine five, the SIGCHLD handler. Save errno; reap in a W NO HANG loop; set a volatile sig atomic t flag; restore errno; install it with sigaction and SA RESTART. Trap: reaping once per signal, as if signals queued.
+
+Routine six, race-free launch and wait. Block SIGCHLD; fork; the child restores the mask and execs; the parent records the job; then either restore the mask, or, for a foreground job, loop on sigsuspend with the previous mask until the flag is set, then restore. Trap: pause, or an unblock before the job is recorded.
+
+Routine seven, the shell's main loop. Before each prompt, reap finished background jobs with a W NO HANG loop; parse the line into lists, conditionals, pipelines and commands; run cd in the shell; run each background conditional in a subshell. Trap: running cd in a child.
+
+Reading route and lab.
+
+Main book, CS:APP third edition: section 8.4, Process Control; section 8.5, Signals; sections 8.6 to 8.8, including 8.6, Nonlocal Jumps; section 10.8, Sharing Files, and section 10.9, I O Redirection, for descriptors; section 12.1, Concurrent Programming with Processes, and section 12.2, on I O multiplexing, for context. Within section 8.5, subsection 8.5.6 is the ghost-job race and 8.5.7 is waiting with sigsuspend.
+
+Other readings. Kerrisk, The Linux Programming Interface: chapters 20 to 22 on signals; chapters 24 to 28 on process creation, termination, monitoring child processes, and program execution; chapter 34, Process Groups, Sessions, and Job Control; and chapter 44, Pipes and FIFOs. Stevens and Rago, Advanced Programming in the UNIX Environment, third edition: chapter 7, Process Environment; chapter 8, Process Control; chapter 9, Process Relationships; and chapter 10, Signals. Tanenbaum and Bos, Modern Operating Systems, fourth edition, section 2.1, Processes: the operating-system view.
+
+The sources give no printed page numbers for these readings.
+
+The lab is Lab 11, in the folder Labs, lab 11 processes signals shell. First, CS 61 Problem Set 4, Shell: sh61, with commands, semicolons, conditionals with double ampersand and double bar, pipes, background jobs, redirections and cd; it is on the CS 61 2026 site under Shell. Then the CMU Shell Lab, tsh: job control with fg, bg and jobs, and correct handling of SIGCHLD, SIGINT and SIGTSTP, from the CS:APP third edition labs page. A short alternative: Cornell CS 3410, assignment 9, Subprocess. The measurable output: the problem set's test suite passing; and for tsh, output identical to the reference shell on every trace file.
+
+Self-test. Each question is followed by a pause. Stop the audio, answer aloud, then continue.
+
+Question one. Draw the process graph of a program that calls fork, then fork again, then prints the letter x. How many x's are printed? Which orders are possible? Pause.
+
+Question two. Why does a program that prints the letter a, then forks, then prints a newline, print a twice when standard output is a file? Pause.
+
+Question three. After dup2 of a descriptor onto descriptor 1, do the two descriptors share a file position? Why? Pause.
+
+Question four. In ls piped into wc dash l, which process holds an open write end if the parent forgets to close it, and what happens? Pause.
+
+Question five. Three children exit while SIGCHLD is blocked. How many times does the handler run after unblocking? Pause.
+
+Question six. Why must the child restore the signal mask before execvp? Pause.
+
+Question seven. Why can cd not be run in a child process? Pause.
+
+Question eight, from the rules file. How many times does fork, fork, print x with a newline print, and how many times when standard output is redirected to a file and the print comes before the forks? Pause.
+
+Question nine. Why must the parent close both pipe ends in a piped into b? Pause.
+
+Question ten. What does dup2 of a descriptor onto 1 change in the three kernel tables? Pause.
+
+Question eleven. Why does the shell call setpgid in both the parent and the child? Pause.
+
+Question twelve. Which functions are async-signal-safe, and why is printf not? Pause.
+
+Question thirteen. Show the race between fork and SIGCHLD, and how sigprocmask closes it. Pause.
+
+Question fourteen. Why can't a signal handler count how many children exited? Pause.
+
+Glossary.
+
+Process: a running program with a private address space and its own logical control flow.
+
+Context switch: saving one process's registers and switching page tables and kernel stack to run another.
+
+PID: the process identifier.
+
+fork: the call that duplicates the calling process; returns twice.
+
+exec: the family of calls that replace the program image; returns only on error.
+
+waitpid: the call that waits for a child and reaps it.
+
+Zombie: a terminated child whose status has not been collected.
+
+Orphan: a child whose parent died; adopted by init or a subreaper.
+
+Process graph: a diagram of a program's fork structure; any topological order is a legal output.
+
+Descriptor table: the per-process array of open descriptors.
+
+Open-file table: the system-wide table of open files, holding offset, flags and reference count.
+
+v-node table: the table describing the underlying file, its inode.
+
+dup2: the call that makes one descriptor refer to the same open file as another.
+
+Pipe: a kernel buffer with a read end and a write end.
+
+Close-on-exec: a descriptor flag that closes it automatically at exec.
+
+Process group: the set of processes forming one job.
+
+Foreground group: the group the terminal sends Control C and Control Z to; chosen by tcsetpgrp.
+
+Signal: a software exception, recorded as a pending bit.
+
+Pending vector: the bits of signals sent but not yet received.
+
+Blocked vector: the signal mask; blocked signals stay pending.
+
+Handler: a user function run when a signal is received.
+
+Async-signal-safe: a function that may be called safely from a handler.
+
+volatile sig atomic t: the type for flags shared between a handler and the main flow.
+
+sigprocmask: the call that blocks and unblocks signals.
+
+sigsuspend: the call that replaces the mask and sleeps as one atomic step.
+
+SA RESTART: the sigaction flag that restarts interrupted slow system calls.
+
+Subshell: a child process running shell code, used for background conditionals.
+
+The whole topic in five lines.
+
+One. A process is a private address space plus a logical control flow, and the kernel multiplexes them with context switches.
+
+Two. fork duplicates, exec replaces, waitpid reaps, and the gap between fork and exec is where a shell configures the child.
+
+Three. Descriptors point into a shared open-file table, and dup2 and pipe build redirections and pipelines; a reader sees end of file only when every write end is closed.
+
+Four. Signals are bits in a pending vector, delivered on return to user mode, and they do not queue.
+
+Five. Handlers must be async-signal-safe, and races are closed with sigprocmask and sigsuspend.

@@ -1,0 +1,347 @@
+Class 12. System I O and caching I O. A narrated version for listening.
+
+How to listen.
+
+This is the listening version of class 12 of the course C and C plus plus through Computer Systems. It carries the content of the class rules file and the slide deck: every mechanism, the cost model and its formula, the single-slot cache with its invariant, the access-pattern comparison, the pitfalls, and the self-check questions. Nothing is shown; everything is said. I O means input and output.
+
+The body has eight parts. Part one: the Unix I O model. Part two: the buffering layers. Part three: short counts and a robust read loop. Part four: a cost model for I O. Part five: standard I O, the C library's buffer. Part six: designing a single-slot cache, and reading, writing and seeking through it. Part seven: the kernel page cache, and read versus mmap. Part eight: C plus plus streams on the same layers.
+
+Then the support parts: pitfalls, a spoken formula and fact sheet, the routines described in words, the reading route and lab, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+Code is never read aloud; you hear the order of operations. Variable names with underscores are said as separate words: pos tag, end tag. A half-open range is said as from one offset up to, but not including, another. Powers of two are said as 2 to the 16, 2 to the 20. The sources give book sections, not printed page numbers, so the reading route names sections only.
+
+Where this sits. Class 11 was descriptors, dup2 and pipes: how a shell wires a program's I O. This class is what happens on each read and write, why every layer buffers, and how to design a user-level cache that beats naive I O. Next, class 13: back to C plus plus, with templates, the STL and the memory behaviour of containers.
+
+The model courses. Harvard CS 61, Unit 5, Storage, reading CS:APP sections 1.5 and 1.6, chapter 6, section 5.12, sections 10.1 to 10.5, section 10.10, and section 9.3; with Problem Set 5, Stdio, called io61, which has a performance leaderboard; and Section 8, Single-slot cache. CMU 15-213: the System-Level I O lecture, CS:APP chapter 10. Brown CSCI 0300: Project 3, Caching I O.
+
+The learning goals. One, use Unix I O, meaning open, read, write, lseek and close, and handle short counts, EINTR and partial writes. Two, name the buffering layers between your program and the disk, and say which one each call touches. Three, model the cost of I O as per-call overhead plus per-byte cost, and predict what buffering saves. Four, design and implement a single-slot cache for reads, writes and seeks, forward and reverse. Five, choose between read and mmap, and use readahead hints, posix fadvise and madvise. Six, explain standard I O and iostream buffering modes and when they flush. The rules file adds: explain the kernel page cache, write-back, and what fsync guarantees.
+
+Part one. The Unix I O model.
+
+Everything is a file: regular files, directories, terminals, pipes, sockets and devices, all accessed through a small integer descriptor, an index into the per-process descriptor table from class 11.
+
+Five calls cover almost everything: open, read, write, lseek and close.
+
+The kernel keeps the file position in the open-file entry, and read and write advance it.
+
+Every call is a system call. That means a trap into the kernel, argument checks, a copy between user and kernel memory, and a return; class 10.
+
+The key idea: a system call has a fixed cost no matter how many bytes it moves. Moving one byte per call pays that cost for every byte. Moving 4 kibibytes per call pays it once per 4 kibibytes.
+
+Checklist for part one. You should be able to say what everything is a file means. You should be able to name the five calls. You should be able to say where the file position lives. And you should be able to list what each system call pays, and why that cost is fixed per call.
+
+Part two. The buffering layers.
+
+From top to bottom, five layers. The program, calling functions like fgetc, io61 readc, or getline. Below it, the user buffer: the FILE structure in C, the io61 file structure in the problem set, or filebuf in C plus plus. Then the user and kernel boundary. Below that, the kernel page cache, in 4 kibibyte pages. Below that, the device cache, inside the disk or SSD controller. And at the bottom, the storage media.
+
+What each crossing costs. Between the program and the user buffer: a function call and a load, which is cheap. Between the user buffer and the page cache: read or write, which is a system call plus a copy. Between the page cache and the device: block I O by DMA, direct memory access, and the process sleeps while it happens.
+
+Each layer caches the one below; that is CS:APP section 1.6 and chapter 6. A hit high up skips every layer beneath.
+
+And mmap removes the user buffer: it maps page-cache pages directly into the address space.
+
+Checklist for part two. You should be able to name the five layers in order, and where the user and kernel boundary sits. You should be able to state what each crossing costs. And you should be able to say what mmap removes.
+
+Part three. Short counts and a robust read loop.
+
+A short count is when read returns fewer bytes than you asked for. A short count is not an error. It happens at end of file on a regular file; when reading a line from a terminal; and when a pipe or socket holds only part of what you asked for right now. That is CS:APP section 10.4. The rules file adds a fourth case: after a signal interrupts the call. And write to a pipe or socket can also be partial.
+
+The robust loop, read n, reads exactly n bytes unless it hits end of file or an error. It returns the number of bytes read, or minus 1. Its order of operations. Keep a count of bytes left, starting at n, and a pointer into the buffer. While bytes are left: call read for the bytes left, at the pointer. If the result is negative: if errno is EINTR, the call was interrupted by a signal handler, so try again; otherwise return minus 1. If the result is zero, that is end of file, so stop the loop. Otherwise subtract the result from the bytes left and advance the pointer by the result. After the loop, return n minus the bytes left.
+
+This is the same idea as rio readn, in CS:APP section 10.5. A write n loop is symmetric: keep writing the remainder until all of it is written, retrying on EINTR.
+
+Checklist for part three. You should be able to list the situations that produce short counts. You should be able to state the three outcomes of read: positive is bytes, zero is end of file, minus 1 is an error. And you should be able to describe read n step by step, including what it does on EINTR and on zero.
+
+Part four. A cost model for I O.
+
+The model. Move n bytes in calls of b bytes each. Let s be the per-call overhead, and c the per-byte cost. Then the time T of n and b is approximately n over b, times s, plus n times c. In words: the number of calls times the cost of a call, plus the number of bytes times the cost of a byte.
+
+Four consequences.
+
+First, when b equals 1, reading one byte at a time, T is approximately n times s plus c. It is dominated by s, because a system call costs far more than copying a byte.
+
+Second, as b grows, the first term shrinks as 1 over b. Past a few pages, the copy term dominates, and bigger buffers stop helping.
+
+Third, a user-level buffer of size B makes one system call serve B single-byte requests. The cache hit then costs only a function call and a load.
+
+Fourth, s and c depend on your CPU, your kernel, and its security mitigations. Measure them in the lab. Time read with b equal to 1, 2, 4, and so on by doubling, up to 2 to the 20, first on a file already in the page cache, then on a cold cache. The rules file says the same: measure the fixed cost as a ratio against standard I O, rather than assuming a number.
+
+The warning: timing a second run measures the page cache, not the disk. Say which one you measured.
+
+Checklist for part four. You should be able to dictate the model: T approximately equals n over b times s, plus n times c. You should be able to explain the b equals 1 case, the 1 over b shrinkage, and why big buffers stop helping. You should be able to say what a user buffer of size B buys. And you should be able to describe the measurement sweep and the warm versus cold distinction.
+
+Part five. Standard I O: the C library's buffer.
+
+The rules file's definition: a FILE is a descriptor plus a user-space buffer.
+
+Three buffering modes, set with setvbuf. Fully buffered: flush when the buffer fills; the default for files. Line buffered: also flush at each newline; the default for standard output on a terminal. Unbuffered: every call writes. Standard error is never fully buffered.
+
+What flushes: fflush, fclose, and a normal exit. What does not: underscore exit, and a crash.
+
+Four consequences.
+
+Running a program with its output redirected to a file behaves differently from running it on a terminal: the order of output relative to standard error changes, and lines are lost on a crash.
+
+fork with a non-empty buffer prints it twice; class 11.
+
+Mixing fwrite to standard output with write on descriptor 1 interleaves out of order, because the fwrite bytes wait in the user buffer while the write bytes go straight to the kernel. The rules file adds the read side: mixing read on a descriptor with fread on the same file desynchronizes them.
+
+Each getc is a function call plus a buffer check, and often a lock too, for thread safety. getc unlocked skips the lock.
+
+Checklist for part five. You should be able to name the three modes, their defaults, and what flushes and what does not. And you should be able to explain the four consequences: redirection changes behaviour, fork duplicates the buffer, mixing levels reorders output, and getc costs a call and maybe a lock.
+
+Part six. Designing a single-slot cache.
+
+The picture: a line of file offsets, starting at zero. Somewhere along it sits the slot, a buffer called cbuf, that caches one contiguous range of the file. Three offsets mark it. tag is the file offset of the first byte of cbuf. pos tag is the next byte the program will read or write. end tag is one past the last valid byte. The part of the slot before pos tag has been consumed.
+
+The invariant: tag is less than or equal to pos tag, which is less than or equal to end tag, which is less than or equal to tag plus the buffer size. The rules file states it with the slot size called SLOT: tag at most pos at most end tag, and end tag minus tag at most SLOT.
+
+A read hits if pos tag is less than end tag. Otherwise, refill the slot with one read.
+
+For writes, the bytes of cbuf from index zero up to, but not including, pos tag minus tag hold data not yet written to the kernel.
+
+Reading through the slot. The structure holds a descriptor; a buffer size constant of 4096; the buffer of that size; and three file offsets, tag, pos tag and end tag, all starting at zero.
+
+The read-one-character routine, io61 readc, in order. If pos tag equals end tag, it is a miss, so refill: set tag to pos tag; call read for a whole buffer into cbuf, repeating while the call fails with EINTR; if the result is zero or negative, return end of file, because zero means end of file and negative means an error; otherwise set end tag to tag plus the bytes read. Then, hit or refilled: take the byte at index pos tag minus tag, increment pos tag, and return the byte. A hit makes no system call.
+
+The field names are this class's; the problem set's stencil defines its own io61 file structure, so check it. And a block read, io61 read, should copy whole runs out of the slot with memcpy, not loop on the one-character routine.
+
+The rules file's version of the same routine refills from end tag, setting tag to end tag, and uses the read n loop; same idea, in the io61 shape.
+
+Writing through the slot. Two routines.
+
+The flush routine, in order. It writes the bytes from index zero up to, but not including, pos tag minus tag. Set done to zero and the length to pos tag minus tag. While done is less than the length: write the remaining bytes, from cbuf plus done. If the result is negative: on EINTR, retry; otherwise return minus 1. Otherwise add the result to done; short writes are legal. After the loop, set tag and end tag to pos tag: the slot is empty again. Return zero.
+
+The write-one-character routine, in order. If the slot is full, meaning pos tag minus tag equals the buffer size, flush, and if the flush fails return minus 1. Store the character at index pos tag minus tag. Increment pos tag, and set end tag to the new pos tag. Return zero.
+
+The trap: io61 close must flush before calling close. Forgetting it loses the tail of every output file.
+
+Seeks. The read-mode seek routine, given a target position, in order. If the position lies inside the slot, from tag to end tag inclusive, just set pos tag to it and return zero: no system call. Otherwise call lseek to the position from the start of the file; if it does not return that position, return minus 1. Then set tag, pos tag and end tag all to the position: an empty slot at the new place. Return zero.
+
+Now the access patterns, compared on two dimensions: this version, and what is better. Four patterns.
+
+Sequential: this version makes one read per buffer-size bytes. That is already good.
+
+Reverse, byte by byte: this version makes one read per byte, because after each seek the slot starts at the position, and the next byte wanted is just before it. Better: refill the aligned block containing the position, so one refill serves many earlier bytes.
+
+Strided, with a stride smaller than the buffer size: this version gets several hits per fill. Aligned fills help.
+
+Random over a large file: mostly misses. Better: use mmap, or accept it.
+
+The rules file says it the same way: sequential forward is easy; reverse and strided patterns need the tag aligned so each refill serves many future accesses; random access defeats a single slot, so the page cache or mmap must carry it.
+
+Checklist for part six. You should be able to define tag, pos tag and end tag, and recite the invariant. You should be able to state the hit test and the miss action. You should be able to describe readc, flush, writec and seek step by step, and say why flush loops and why close must flush. And you should be able to walk the four access patterns and say why reverse reading needs aligned refills.
+
+Part seven. The kernel page cache, and read versus mmap.
+
+The page cache, five points.
+
+read copies from the page cache. If the page is not there, the kernel reads it from the device first, and the process sleeps. Later reads of the same page, by any process, hit in memory. This is virtual memory as a cache, CS:APP section 9.3.
+
+Readahead: when the kernel detects sequential access, it reads pages ahead, so the next read hits. Reverse and random patterns defeat it.
+
+posix fadvise, given a descriptor, an offset, a length, and one of the advice values sequential, random, will need, or don't need, tells the kernel what to expect.
+
+write copies into the page cache and marks the pages dirty; writeback to the device happens later. A returned write is not durable. Use fsync, or fdatasync, when the data must survive a crash; fsync forces it to stable storage. The rules file puts it as durability versus speed: a successful write means the data is in the page cache, not on disk.
+
+The page cache is why a second run of an I O benchmark is much faster than the first, and why free memory on a busy Linux machine looks low.
+
+The key idea: your single-slot cache and the page cache solve the same problem at different layers. Yours saves system calls; the kernel's saves device accesses.
+
+Read versus mmap, compared in six dimensions.
+
+Copies. With read into a buffer, one copy, from the page cache to the user buffer. With mmap, none: page-cache pages are mapped in.
+
+Per-access cost. With read, a system call per refill. With mmap, a page fault per page first touched.
+
+Setup and teardown. With read, none. With mmap, the mmap and munmap calls, plus page-table and TLB work.
+
+What it works on. read works on files, pipes, sockets and terminals. mmap works on regular, seekable files only.
+
+Random access. With read, an lseek plus a read per jump. With mmap, pointer arithmetic.
+
+Errors. read returns minus 1. mmap raises SIGBUS if the file shrinks underneath it.
+
+Two points. The CS 61 problem set lists mmap and prefetching as optional optimizations: use mmap when the file is seekable, and fall back to the slot otherwise. And which wins depends on file size, access pattern, and whether the pages are cached. That is an experiment, not a rule: measure both on your inputs. The rules file lists the costs of mmap: page-table setup, faults, and TLB pressure.
+
+Checklist for part seven. You should be able to describe what read and write do to the page cache, what readahead is and what defeats it, and what posix fadvise does. You should be able to state what a returned write guarantees, and what fsync adds. And you should be able to compare read and mmap in six dimensions, and say when mmap is not even possible.
+
+Part eight. C plus plus streams sit on the same layers.
+
+The deck's line-counting program, in order. First, turn off synchronization of the standard streams with C standard I O, so iostreams buffer independently. Second, untie standard input from standard output, so output is not flushed before every input read. Then read lines from standard input with getline in a loop, incrementing a counter for each line. Finally write the count followed by a newline character. The comment on that last line matters: a newline character does not flush; standard endl does.
+
+Three points. By default the standard streams are synchronized with C standard I O, so that mixed output stays in order; that can force them to give up their own buffering. Standard endl is a newline plus a flush: inside a loop it turns buffered output back into one write per line. And standard filebuf is the C plus plus user-level buffer.
+
+CS:APP section 10.11 gives the same advice for C: use standard I O for files, and Unix I O where you need control, meaning signal handlers, sockets, and performance.
+
+Checklist for part eight. You should be able to say what turning off synchronization and untying do. You should be able to explain the difference between a newline character and endl, and its cost in a loop. And you should be able to state the section 10.11 advice.
+
+Pitfalls.
+
+The error is treating a short count as end of file or as an error, or treating read's return value as the requested size. The correction: only zero is end of file; only minus 1 is an error; anything else is a byte count, and you loop.
+
+The error is ignoring EINTR when signal handlers are installed without SA RESTART. The correction is to retry the call on EINTR.
+
+The error is losing the tail: not flushing the write buffer on close, or calling underscore exit with standard I O data pending. The correction is to flush in close, and to exit normally or flush before underscore exit.
+
+The error is a stale cache after a seek. A seek outside the slot must either refill it or empty it, and in write mode you must flush before moving. The rules file adds: flush the write slot before seek, before close, or before a read of the same region.
+
+The error is assuming write means on disk. It means in the page cache. The correction is fsync when durability matters.
+
+The error is reading one byte per system call on pipes or sockets, where lseek is impossible. The correction: buffering still helps there.
+
+The error is benchmarking with a warm page cache and reporting it as disk speed, or comparing io61 against standard I O with a warm cache for one and a cold cache for the other. The correction is to control and state the cache state.
+
+The error is using feof as a loop condition. It becomes true only after a read has failed. The correction is to loop on the return value of the read itself.
+
+The error is mmap of a zero-length file, which fails with EINVAL, or of a file that shrinks underneath, which raises SIGBUS. The correction is to check the size first and fall back to read.
+
+The deck's standing advice: an invariant you never check is an invariant you will break. Assert that tag is at most pos tag, which is at most end tag, which is at most tag plus the buffer size, at the top of every io61 function while debugging.
+
+Spoken formula and fact sheet. Pause after each prompt, say the answer, then hear it.
+
+Fact one. The cost model. Answer: T of n and b is approximately n over b times s, plus n times c.
+
+Fact two. One byte per call. Answer: T approximately n times s plus c, dominated by s.
+
+Fact three. Growing b. Answer: the call term shrinks as 1 over b; past a few pages, the copy term dominates.
+
+Fact four. Return values of read. Answer: positive is bytes, zero is end of file, minus 1 is an error.
+
+Fact five. Buffering defaults. Answer: files fully buffered; standard output on a terminal line buffered; standard error never fully buffered.
+
+Fact six. What flushes. Answer: fflush, fclose, normal exit; not underscore exit or a crash.
+
+Fact seven. The slot invariant. Answer: tag at most pos tag, at most end tag, at most tag plus buffer size.
+
+Fact eight. A hit. Answer: pos tag less than end tag.
+
+Fact nine. Pending write bytes. Answer: cbuf from zero up to, but not including, pos tag minus tag.
+
+Fact ten. The slot size in the class's structure. Answer: 4096 bytes.
+
+Fact eleven. Durability. Answer: write puts data in the page cache; fsync forces it to stable storage.
+
+Fact twelve. mmap limits. Answer: regular seekable files only; SIGBUS if the file shrinks; zero length fails.
+
+Fact thirteen. endl. Answer: a newline plus a flush.
+
+Implementation routines, described.
+
+Routine one, read n. Loop until all bytes are read: retry on EINTR, return minus 1 on other errors, stop on zero, otherwise advance. Return the bytes read. Trap: treating a short count as the end.
+
+Routine two, write n, or flush. Loop until all pending bytes are written: retry on EINTR, return minus 1 on other errors, add short writes to the done count. Then mark the slot empty at pos tag. Trap: assuming one write writes everything.
+
+Routine three, readc. On a miss, set tag to pos tag, refill with one read, retrying on EINTR, return end of file on zero or error, set end tag. Then return the byte at pos tag minus tag and advance. Trap: forgetting to move tag, so the index is wrong.
+
+Routine four, writec. If the slot is full, flush; store the byte at pos tag minus tag; advance pos tag and set end tag to it. Trap: never flushing on close.
+
+Routine five, seek in read mode. Inside the slot, move pos tag only. Outside, lseek, check the result, and empty the slot at the new position. Better: refill the aligned block containing the target. Trap: in write mode, moving before flushing.
+
+Routine six, the measurement. Time read with b doubling from 1 to 2 to the 20, warm and then cold. The rules file's tools: strace with the dash c option counts the system calls of the io61 cat program on a big file, with output discarded; and the time program with the dash v option reports resource use. Report the io61 to standard I O time ratio, with the cache state. Trap: comparing a warm run with a cold one.
+
+Routine seven, the C plus plus line counter. Turn off stdio synchronization, untie the input stream, loop on getline, print with a newline character. Trap: endl in a loop.
+
+Reading route and lab.
+
+Main book, CS:APP third edition, chapter 10, System-Level I O, sections 10.1 to 10.12; read sections 10.1 to 10.5 and 10.10 to 10.11 first. Within it: section 10.4 on short counts; section 10.5, Robust Reading and Writing with the Rio Package; section 10.10, Standard I O; and section 10.11 for the advice on which to use. For the caching view: section 9.3, VM as a Tool for Caching; sections 1.5 and 1.6; and chapter 6, with section 6.1 for storage background.
+
+Other readings. Kerrisk, The Linux Programming Interface: chapter 4, File I O: The Universal I O Model; chapter 5, File I O: Further Details; chapter 13, File I O Buffering; and chapter 14, File Systems. Stevens and Rago, Advanced Programming in the UNIX Environment, third edition: chapter 3, File I O; chapter 5, Standard I O Library; chapter 14, Advanced I O. Tanenbaum and Bos, Modern Operating Systems, fourth edition: chapter 4, File Systems; chapter 5, Input Output. Guntheroth, Optimized C plus plus, chapter 11, Optimize I O: C plus plus streams. Love, Linux Kernel Development, third edition, chapter 16, The Page Cache and Page Writeback: the kernel view. Optional: CS:APP chapter 11, Network Programming.
+
+The sources give no printed page numbers for these readings.
+
+The lab is Lab 12, in the folder Labs, lab 12 system io. CS 61 Problem Set 5, Stdio: io61, a buffered I O library with a single-slot cache, part 5a; then optional mmap and prefetching, competing on a performance leaderboard, part 5b; on the CS 61 2026 site under Stdio. Equivalent: Brown CSCI 0300 Project 3, Caching I O. Optional networking detour: CS:APP chapter 11 and the CMU Proxy Lab, which prepares class 14. The measurable output: the problem set's correctness tests passing, plus, for each test program, the ratio of your io61 time to the standard I O baseline on your machine, with the page cache state, warm or cold, stated.
+
+Self-test. Each question is followed by a pause. Stop the audio, answer aloud, then continue.
+
+Question one. Give three situations in which read returns fewer bytes than requested without reaching end of file or failing. Pause.
+
+Question two. Using T of n and b approximately equal to n over b times s, plus n times c: what happens to T when b doubles from 1 to 2? From 2 to the 16 to 2 to the 17? Pause.
+
+Question three. Why does a program piped into cat sometimes print lines in a different order than the same program run alone on a terminal? Pause.
+
+Question four. With the seek shown in class, how many read calls does reading a 1 mebibyte file backwards cost? With aligned refills of 4 kibibytes? Pause.
+
+Question five. Which invariant does a write-mode seek break if it does not flush first? Pause.
+
+Question six. When would you expect mmap to lose to read? Pause.
+
+Question seven. What does fsync guarantee that write does not? Pause.
+
+Question eight, from the rules file. Why is reading a file one byte per read call slow, and what does standard I O change? Pause.
+
+Question nine. State the invariants of a single-slot cache, and what each operation must do to keep them. Pause.
+
+Question ten. How should the slot tag be aligned for a program that reads a file backwards? Pause.
+
+Question eleven. When is mmap faster than buffered read, and when slower? Pause.
+
+Question twelve. Why does mixing printf and write on descriptor 1 reorder output? Pause.
+
+Glossary.
+
+Unix I O: the five descriptor calls open, read, write, lseek and close.
+
+Descriptor: a small integer indexing the per-process descriptor table.
+
+File position: the offset in the open-file entry that read and write advance.
+
+Short count: a read or write that moves fewer bytes than requested without error.
+
+EINTR: the error meaning a system call was interrupted by a signal handler.
+
+read n: a loop that reads exactly n bytes unless end of file or an error.
+
+Rio: the CS:APP robust I O package.
+
+Per-call overhead: the fixed cost s of one system call.
+
+Per-byte cost: the cost c of moving one byte.
+
+User buffer: memory in the process that batches small requests into large system calls.
+
+FILE: the C standard I O structure, a descriptor plus a buffer.
+
+Fully buffered, line buffered, unbuffered: the three standard I O flush policies.
+
+Single-slot cache: one buffer caching one contiguous range of a file, named by tag and end tag.
+
+tag: the file offset of the first byte in the slot.
+
+pos tag: the file offset of the next byte to read or write.
+
+end tag: one past the last valid byte in the slot.
+
+Aligned refill: refilling the block whose start is a multiple of the slot size, so it serves nearby accesses in either direction.
+
+Page cache: the kernel's cache of file pages in DRAM.
+
+Readahead: the kernel reading pages ahead of a detected sequential pattern.
+
+Dirty page: a page-cache page modified but not yet written back.
+
+Writeback: the later transfer of dirty pages to the device.
+
+fsync: the call that forces a file's data to stable storage.
+
+posix fadvise: the call that tells the kernel the expected access pattern.
+
+mmap: mapping a file's page-cache pages into the address space.
+
+SIGBUS: the signal raised when a mapped file has shrunk under the mapping.
+
+filebuf: the C plus plus user-level stream buffer.
+
+endl: a newline followed by a flush.
+
+The whole topic in five lines.
+
+One. Unix I O is five calls on descriptors; each call pays a fixed system-call cost and may return a short count.
+
+Two. Buffering layers, the user buffer, the page cache and the device cache, each turn many small requests into few large ones, and T is about n over b times s plus n times c.
+
+Three. A single-slot cache is a tag, a position and an end, kept consistent by one invariant, and the access pattern decides its hit rate: sequential is easy, reverse and strided need aligned refills, random may want mmap.
+
+Four. A returned write is not durability; the page cache decides when bytes reach the device, and fsync is how you insist.
+
+Five. C plus plus streams ride on the same machinery, and flushes and standard I O synchronization are their hidden costs.

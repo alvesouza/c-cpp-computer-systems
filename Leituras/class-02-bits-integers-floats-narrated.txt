@@ -1,0 +1,411 @@
+Class 02. Bits, integers and floating point. A narrated listening version.
+
+How to listen.
+
+This is the listening version of class 02 of the course C and C++ through Computer Systems. It follows the class slides and the unit rules file, with the same examples and the same numbers, re-voiced for the ear.
+
+The body has nine parts: one, where the class sits and three wrong answers; two, words, sizes and hexadecimal; three, byte ordering; four, bit-level operations, masks and shifts; five, unsigned and two's-complement encodings, with the wheel; six, conversions, extension and truncation; seven, addition, overflow checks, and multiplying and dividing by constants, with a worked bit-level exercise; eight, the IEEE 754 floating-point format, with a worked encode and decode; nine, rounding, non-associativity, and floating point in C. Then the pitfalls, a spoken fact sheet, the routines described, the reading route, a self-test, a glossary, and the whole topic in five lines.
+
+Bit patterns are spoken one group at a time, usually in groups of four bits, the way they appear on the slides. Hex values are spoken digit by digit, for example "hex four zero B eight, zero zero zero zero". Code is never read; you will hear what it does in order. Formulas are dictated in words.
+
+Part one. Where this sits, and three wrong answers.
+
+The previous class covered the toolchain, the hardware, and the C abstract machine. This class covers what a pattern of bits means as an integer or a real number, and where the rules of C differ from those of the hardware. The next class, 03, covers objects in memory: sizes, alignment, pointers, and undefined behaviour.
+
+The model course is Harvard CS 61, Unit 1, Data representation, which maps to CS:APP third edition sections 2.1 to 2.3 for integers and 2.4 for floating point, with its Datarep exercises. The class also mirrors the CMU 15-213 lectures Bits, Bytes and Integers, and Floating Point, and the Data Lab.
+
+The goals. Convert between binary, hex and decimal fast, and know the LP64 data sizes. Explain byte ordering and read a little-endian memory dump. Encode and decode unsigned and two's-complement values, and predict signed to unsigned conversions, extension and truncation. Say exactly when integer arithmetic wraps, which is for unsigned, and when it is undefined behaviour, which is for signed, and check for overflow correctly. Read the shift and load-effective-address tricks compilers use for multiply and divide. Encode and decode IEEE 754 values by hand, including denormals, infinities and NaN, and explain rounding and non-associativity. The rules file adds one more: write branch-free bit manipulations with masks and shifts, in the Data Lab style.
+
+The motivation slide shows a program that prints three results, and each looks wrong.
+
+First, it prints whether minus 1 is less than zero unsigned. The answer printed is 0, meaning false. The reason: minus 1 is converted to unsigned, and becomes 2 to the power 32, minus 1, the largest unsigned value.
+
+Second, it prints whether 0.1 plus 0.2 equals 0.3. Again 0, false. The reason: 0.1, 0.2 and 0.3 have no exact binary representation, and the rounded sum differs from the rounded 0.3 in the last bit.
+
+Third, it sets an int called big to 50000 and prints big times big. That is undefined behaviour. The product, 2.5 billion, does not fit in a 32-bit int, and signed overflow is undefined. In practice you often see a negative number, but do not rely on it.
+
+The key idea: every one of these answers follows from two facts, the encoding of the bits, and the rules of the language for operating on them.
+
+Checklist for part one. You should be able to explain each of the three wrong answers in one sentence.
+
+Part two. Words, sizes and hexadecimal.
+
+The size table, read row by row, for Linux and macOS on x86-64, called LP64, and then for 64-bit Windows, called LLP64. A char is 1 byte on both. A short is 2 on both. An int is 4 on both. A long is 8 on LP64, but only 4 on Windows. A long long is 8 on both. A pointer and a size t are 8 on both. A float is 4 and a double is 8 on both. When the width matters, use the fixed-width types from stdint dot h, such as int32 t and uint64 t.
+
+Hex. One hex digit stands for exactly 4 bits. Hex A is one zero one zero. Hex F is one one one one. So hex three A nine F is, in four groups: zero zero one one, one zero one zero, one zero zero one, one one one one.
+
+Powers of two to remember. 2 to the 10 is 1024, roughly a thousand. 2 to the 32 is about 4.29 billion. 2 to the 63 is about 9.22 times 10 to the 18.
+
+A trick for writing 2 to the n in hex. Write n as i plus 4 times j, with i between 0 and 3. Then the number is hex, followed by the digit 2 to the i, followed by j zeros. Example: 2 to the 11 is 2 to the 3 times 16 squared, so it is hex eight zero zero.
+
+A word on x86-64 means 64 bits for addresses and general registers, but the Intel manuals call 16 bits a word. That vocabulary returns in class 05.
+
+Checklist for part two. You should know the size of every basic type under LP64 and which one differs on Windows, convert any hex digit to four bits instantly, and write 2 to the n in hex.
+
+Part three. Byte ordering.
+
+The slide stores the int with value hex zero one, two three, four five, six seven at address hex one zero zero.
+
+On a little-endian machine, which means x86-64 and most ARM systems, address hex one zero zero holds byte six seven, address one zero one holds four five, address one zero two holds two three, and address one zero three holds zero one. On a big-endian machine, which is also network byte order, the bytes run the other way: zero one, two three, four five, six seven.
+
+Four points. The address of a multi-byte object is the address of its lowest byte. Little endian stores the least significant byte first, so a gdb dump of four hex bytes at the address of x prints six seven, four five, two three, zero one. Ordering matters only when bytes cross a boundary: files, network packets, or reading an int through a char pointer. Inside a register there is no order at all.
+
+The rules file shows a routine called show bytes, which takes a pointer to any object and a byte count. It views the object as an array of unsigned chars, walks from the lowest address to the highest, prints each byte as two hex digits, and then prints a newline. The trap it avoids: using plain char, whose signedness varies, for raw bytes.
+
+Checklist for part three. Given an int and its address, you should be able to write out the bytes at each address on a little-endian machine, and say when byte order matters.
+
+Part four. Bit-level operations, masks and shifts.
+
+The slide starts from the 32-bit unsigned value hex eight nine, A B, C D, E F, and applies six operations.
+
+And with hex F F keeps only the low byte: hex zero zero zero zero zero zero E F.
+
+Or with hex F F sets the low byte to all ones: hex eight nine A B C D F F.
+
+Exclusive-or with the complement of hex F F flips every bit except the low byte: hex seven six five four three two E F.
+
+Shift right by 8, then and with hex F F, extracts byte number 1: hex C D.
+
+And with the complement of 1 shifted left by 3 clears bit 3.
+
+Shift right by 31, then and with 1, extracts the top bit.
+
+The rules. The bitwise operators are and, or, exclusive-or, and complement; they act on each bit. The logical operators, logical and, logical or, and not, act on truth values and short-circuit. A left shift fills with zeros. A right shift of an unsigned value is logical, filling with zeros. A right shift of a negative signed value is implementation-defined in C; gcc makes it arithmetic, copying the sign bit; C plus plus 20 requires arithmetic. A shift count equal to or greater than the width, or a negative count, is undefined behaviour. The x86 hardware masks the count to 5 or 6 bits, so 1 unsigned shifted left by 32 gives 1 on the hardware, or anything else after optimisation.
+
+The rules file adds: left-shifting a negative signed value is undefined in C17; and 1 shifted left by 31, with a 32-bit int, overflows, so write 1 unsigned shifted left by 31.
+
+Two Data Lab style routines from the rules file. Is equal: take the exclusive-or of x and y, which is zero exactly when they are equal, and apply logical not. Sign mask: shift a 32-bit signed x right by 31; with an arithmetic shift, that gives all ones when x is negative and all zeros otherwise. The trap: it assumes an arithmetic right shift.
+
+Checklist for part four. You should be able to compute each of the six example results, extract any byte or bit with a shift and a mask, and state which shifts are undefined.
+
+Part five. Unsigned and two's-complement encodings.
+
+Take a bit vector of width w, with bits numbered from w minus 1 at the top down to 0.
+
+The unsigned value, called B 2 U of w, is the sum, over i from 0 to w minus 1, of bit i times 2 to the i. Its range is from 0 to 2 to the w, minus 1.
+
+The two's-complement value, called B 2 T of w, is minus the top bit times 2 to the w minus 1, plus the sum over i from 0 to w minus 2 of bit i times 2 to the i. In words: the top bit has negative weight. The range is from minus 2 to the w minus 1, up to 2 to the w minus 1, minus 1.
+
+The table for w equal to 8, read row by row.
+
+All eight bits zero: unsigned 0, signed 0.
+
+Zero followed by seven ones: unsigned 127, signed 127. This is TMax, the largest signed value.
+
+One followed by seven zeros: unsigned 128, signed minus 128. This is TMin, the smallest signed value.
+
+One one one one, one zero one one: unsigned 251, signed minus 5.
+
+All eight bits one: unsigned 255, signed minus 1.
+
+Four facts. The top bit weighs minus 2 to the w minus 1. TMin is minus 2 to the w minus 1 and TMax is 2 to the w minus 1, minus 1, so the range is asymmetric and negating TMin overflows; in the machine, minus TMin equals TMin. UMax is 2 to the w minus 1, and minus 1 is all ones. C23 and C plus plus 20 require two's complement, but signed overflow is still undefined behaviour. Negation in two's complement is complement and add one: minus x equals not x, plus 1.
+
+Five point one. The two's-complement wheel, with w equal to 4.
+
+Picture a clock with sixteen positions. At the top is zero zero zero zero, and going clockwise the bit patterns count up: zero zero zero one, zero zero one zero, and so on to one one one one. Each position carries two numbers. The unsigned value runs from 0 at the top round to 15. The signed value runs from 0 up to 7 at zero one one one, then jumps to minus 8 at one zero zero zero, and climbs back to minus 1 at one one one one.
+
+Adding 1 moves one step clockwise in both interpretations, so the same adder circuit serves signed and unsigned. Crossing the boundary between zero one one one and one zero zero zero is signed overflow: 7 plus 1 becomes minus 8. Crossing the boundary between one one one one and zero zero zero zero is unsigned wrap: 15 plus 1 becomes 0. Arithmetic on w bits is arithmetic modulo 2 to the w on this circle.
+
+Checklist for part five. You should be able to state both encoding formulas, decode any 8-bit pattern both ways, and point to the signed and unsigned overflow boundaries on the wheel.
+
+Part six. Signed and unsigned: same bits, new meaning.
+
+The conversion formulas. T 2 U of w, from two's complement to unsigned: if x is negative, add 2 to the w; otherwise x is unchanged. U 2 T of w, from unsigned to two's complement: if u is at most TMax, it is unchanged; otherwise subtract 2 to the w.
+
+A cast between integers of the same width keeps the bits; only the meaning changes.
+
+The usual arithmetic conversions: if one operand is unsigned and has rank greater than or equal to the other, the signed operand is converted to unsigned, silently. And before that, operands narrower than int are promoted to int; this is integer promotion, so arithmetic on uint8 t values actually happens in int.
+
+Two traps on the slide. First, a loop that sets an unsigned n to the string length, then counts an unsigned i down from n minus 1 while i is greater than or equal to zero, printing each character. It never ends, because an unsigned i is always greater than or equal to zero. And when n is zero, n minus 1 is UMax. Second, a test whether the size of int is greater than minus 1. It is false: the size is a size t, which is unsigned, so minus 1 converts to the largest size t.
+
+The rules file adds the comparison of int against unsigned: in minus 1 less than zero unsigned, the int converts to unsigned, so the result is false. The extra warnings flag, through the sign-compare warning, warns on signed against unsigned comparison: turn it on.
+
+Six point one. Extension and truncation.
+
+Widening is always value-preserving. An unsigned value widens by zero extension, which on x86 is the move-with-zero-extend instructions, movzbl and movzwl. A signed value widens by sign extension, copying the top bit, with movsbl and movslq.
+
+The example table. The short minus 12345 is hex C F C 7 in 16 bits, and widens to hex F F F F, C F C 7 in 32 bits: the sign bit is one, so sixteen ones are copied in. The unsigned short 53191 has the same 16 bits, hex C F C 7, and widens to hex zero zero zero zero, C F C 7: zeros are copied in.
+
+Narrowing keeps the low k bits: the new value is x modulo 2 to the k, then reinterpreted. So the short cast of 53191 is minus 12345: the bits are unchanged, and the top bit now counts as a sign. The unsigned char cast of 300 is 44, which is 300 minus 256, and this is well defined. Converting an out-of-range value to a signed type is implementation-defined before C23, and gcc does it modulo.
+
+The pitfall: storing the result of getchar in a char. That either loses EOF or confuses it with the byte hex F F.
+
+Checklist for part six. You should be able to apply T 2 U and U 2 T, explain why the countdown loop never ends, and sign-extend or zero-extend a 16-bit pattern to 32 bits.
+
+Part seven. Addition: wrap against undefined behaviour.
+
+Unsigned addition on w bits gives x plus y, modulo 2 to the w. It overflowed exactly when the result is less than x.
+
+Signed addition on the hardware produces the same bits. It overflowed exactly when both operands have the same sign and the result has the other sign.
+
+Signed addition in C and C plus plus: overflow is undefined, so the compiler may assume it never happens.
+
+The slide compiles two functions with gcc 15.2 at optimisation level two. The function gt takes an int x and returns whether x plus 1 is greater than x. It compiles to: move 1 into eax, and return; always true. The function ugt takes an unsigned x and asks the same question. It compiles to three steps: clear eax; compare the argument with minus 1, which as an unsigned value is all ones; and set the low byte of eax to 1 if they are not equal. Then return. The unsigned version must handle wrap-around, so the compiler keeps a comparison: the result is true unless x is hex F F F F, F F F F.
+
+Seven point one. Checking for overflow correctly.
+
+The slide shows four checks for adding a and b.
+
+The bad one computes a plus b minus b and compares it with a. That is wrong, because the undefined overflow has already happened, and a test that performs the overflowing operation is itself UB and may be optimised away.
+
+The correct portable one tests before adding. If b is positive, check that a is at most INT MAX minus b. Otherwise, check that a is at least INT MIN minus b. Neither subtraction can overflow.
+
+The C23 one calls checked add from the header stdckdint dot h, which writes the result through a pointer and returns true on overflow; so no overflow is the negation of its return.
+
+The GNU one calls the builtin add overflow, which also returns true on overflow and stores the wrapped result.
+
+Both the checked add and the builtin compile to an add followed by a jump or a set on the overflow flag: cheap and correct.
+
+Multiplication in size computations is the same trap: malloc of n times the size of T can wrap. Use calloc of n and the size of T, or checked multiply. This is CS:APP section 2.3, the aside on XDR, and Secure Coding in C and C plus plus, chapter 5.
+
+Seven point two. Multiply and divide by constants.
+
+The slide compiles two functions. The first, m12, multiplies a long x by 12. It compiles to two instructions: a load effective address that computes x plus 2 x, which is 3 x, and then an arithmetic left shift by 2, which multiplies by 4, giving 12 x. One lea and one shift is cheaper than an integer multiply on many cores.
+
+The second, div8, divides an int x by 8. It compiles to four steps. Test x against itself to set the sign flag. Compute x plus 7 into eax with a load effective address. If x is not negative, conditionally move x itself into eax instead. Then shift eax arithmetically right by 3.
+
+Why the bias. C division truncates toward zero, but an arithmetic right shift rounds toward minus infinity. So for negative x, the compiler first adds the bias 2 to the k minus 1. The identity is: the floor of x plus 2 to the k minus 1, all over 2 to the k, equals the ceiling of x over 2 to the k. Example with x equal to minus 13 and k equal to 3: minus 13 shifted right by 3 is minus 2, which is wrong; but minus 13 plus 7 is minus 6, and minus 6 shifted right by 3 is minus 1, which is exactly minus 13 divided by 8 in C. Unsigned division by 2 to the k is a single logical right shift.
+
+Seven point three. Worked bit-level exercise, with w equal to 8.
+
+Let x be an int8 t equal to minus 5, and let u be x cast to uint8 t. Work out each line before you hear it.
+
+x itself: bits one one one one, one zero one one; value minus 5, which is minus 128 plus 123.
+
+u: the same bits, one one one one, one zero one one; value 251, which is minus 5 plus 256.
+
+x shifted right by 1, arithmetic: one one one one, one one zero one; value minus 3, the floor of minus 2.5.
+
+x divided by 2: one one one one, one one one zero; value minus 2, because division rounds toward zero.
+
+u shifted right by 1, logical: zero one one one, one one zero one; value 125.
+
+Minus x: zero zero zero zero, zero one zero one; value 5, computed as the complement of x, plus 1.
+
+x and hex zero F: zero zero zero zero, one zero one one; value 11.
+
+x times 64, cast back to int8 t: one one zero zero, zero zero zero zero; value minus 64. Note this last row: x times 64 is computed in int, as minus 320, with no overflow. Only the conversion back to 8 bits wraps: minus 320 modulo 256 is 192, which as a signed byte is minus 64. That conversion is implementation-defined before C23 and done modulo by gcc.
+
+Checklist for part seven. You should be able to state the overflow condition for unsigned and for signed addition, write the check-before-adding test, explain the m12 and div8 sequences, and reproduce every row of the worked exercise.
+
+Part eight. From fractional binary to IEEE 754.
+
+Fractional binary works like decimal: bit i, whether i is positive or negative, weighs 2 to the i. So one zero one point one one in binary is 4 plus 1 plus one half plus one quarter, which is 5.75. And decimal 0.1 is, in binary, zero point zero, followed by the group zero zero one one repeating forever: it never ends, which is why 0.1 cannot be stored exactly.
+
+The layout. A float has 32 bits: bit 31 is the sign s; the next 8 bits are the exponent field; the last 23 bits, down to bit 0, are the fraction field. A double has 64 bits: bit 63 is the sign, then 11 exponent bits, then 52 fraction bits.
+
+The value is minus 1 to the power s, times M, times 2 to the E. The bias is 2 to the k minus 1, minus 1, where k is the number of exponent bits: 127 for float and 1023 for double.
+
+Eight point one. The three cases of the exponent field.
+
+First case, normalised: the exponent field e is neither all zeros nor all ones. Then E equals e minus the bias, and M equals one point f, with an implied leading 1.
+
+Second case, denormalised: the exponent field is all zeros. Then E equals 1 minus the bias, and M equals zero point f, with no implied 1.
+
+Third case, special: the exponent field is all ones. If the fraction is zero, the value is plus or minus infinity. If the fraction is not zero, the value is NaN, not a number.
+
+The landmark values, float first, then double. The smallest denormal is 2 to the minus 149, about 1.4 times 10 to the minus 45, for float; 2 to the minus 1074 for double. The smallest normal is 2 to the minus 126, about 1.2 times 10 to the minus 38, for float; 2 to the minus 1022 for double. The largest finite value is about 3.4 times 10 to the 38 for float, about 1.8 times 10 to the 308 for double. Machine epsilon is 2 to the minus 23, about 1.19 times 10 to the minus 7, for float; 2 to the minus 52, about 2.2 times 10 to the minus 16, for double.
+
+Three facts. Denormals fill the gap around zero evenly, which is called gradual underflow, and they provide plus zero and minus zero. Using E equal to 1 minus the bias, rather than minus the bias, makes the step from the largest denormal to the smallest normal smooth. And NaN is not equal to NaN, so x not equal to x is the classic NaN test.
+
+Eight point two. Worked exercise: encode and decode by hand.
+
+Encode 5.75 as a float, in four steps.
+
+Step one, binary: 5.75 is one zero one point one one, which normalised is one point zero one one one times 2 squared.
+
+Step two: E is 2, so the exponent field is 2 plus 127, which is 129, bits one zero zero zero, zero zero zero one.
+
+Step three: the fraction is the bits after the leading 1, padded to 23 bits: zero one one one, then nineteen zeros.
+
+Step four: the sign is 0. Packing gives: sign zero; exponent one zero zero zero zero zero zero one; fraction zero one one one followed by nineteen zeros. In hex that is four zero B eight, zero zero zero zero.
+
+Decode hex C one four eight, zero zero zero zero, in three steps.
+
+Step one, bits: one one zero zero, zero zero zero one, zero one zero zero, one zero zero zero, then zeros. So the sign is 1; the exponent field is one zero zero zero, zero zero one zero, which is 130; and the fraction begins one zero zero one, then zeros.
+
+Step two: E is 130 minus 127, which is 3. M is one point one zero zero one in binary, which is 1.5625.
+
+Step three: the value is minus 1.5625 times 2 cubed, which is minus 12.5.
+
+Check yourself: encode minus 0.375, and 2 to the minus 130. The second one is denormal.
+
+Checklist for part eight. You should be able to state the value formula and the bias, name the three cases of the exponent field, quote the float landmarks, and encode and decode a float by hand.
+
+Part nine. Rounding, and why floating-point addition is not associative.
+
+The default rounding mode is round to nearest, ties to even. The slide rounds four binary values to 2 fraction bits.
+
+One point zero zero zero one one rounds to one point zero zero, because it is below the halfway point.
+
+One point zero zero one one one rounds to one point zero one, because it is above half.
+
+One point zero one one zero zero is exactly a tie, so it rounds to one point one zero, which makes the last kept bit even.
+
+One point one zero one zero zero is also a tie, and rounds to one point one zero, which is already even.
+
+Ties to even avoids the statistical upward bias of rounding half up.
+
+The consequences. Each operation is computed exactly and then rounded: the floating sum of x and y is the rounding of the exact x plus y. In float, 3.14 plus 10 to the 10, minus 10 to the 10, is 0; but 3.14 plus the quantity 10 to the 10 minus 10 to the 10 is 3.14. The rules file gives the same example with 10 to the 20. So compilers may not reassociate floating-point sums, which means no vectorised reduction, unless you allow it with the fast-math or associative-math options. And summing many small terms into a big one loses them: sort first, or use Kahan summation.
+
+Nine point one. Floating point in C.
+
+The slide walks through five lines. An int set to 16777217, which is 2 to the 24 plus 1, converted to float becomes 16777216, because a float has only a 24-bit significand. A double 3.99 cast to int gives 3, because conversion truncates. A double 10 to the 10 cast to int is undefined, because the value is too big. A double holding 0.1 plus 0.2 is 0.30000000000000004. And the comparison is done with a tolerance: the absolute difference between d and 0.3 is checked against 10 to the minus 12.
+
+The rules. Converting int to float may round, because of the 24-bit significand; int to double is exact. Converting floating point to integer truncates toward zero; out of range is undefined; the x86 conversion instruction returns hex eight zero zero zero, zero zero zero zero, but do not rely on it. x86-64 does floating point in the SSE registers xmm0 to xmm15, CS:APP section 3.11. The fast-math option breaks NaN and infinity handling and the IEEE rounding guarantees, so opt in per file, never by default. Choose the tolerance from the scale of the problem, as a relative error, not a magic number like 10 to the minus 9.
+
+Equality, from the rules file: floating equality is exact bit-level equality, except that plus zero equals minus zero, and NaN is not equal to NaN.
+
+Reading the bits of a float, from the rules file: copy the float's four bytes into a 32-bit unsigned integer with memcpy, then return the integer. That avoids violating strict aliasing.
+
+Checklist for part nine. You should be able to round a binary value to a given number of bits with ties to even, explain why floating sums depend on order, and say what each conversion between int and float does.
+
+Pitfalls.
+
+The error is mixing signed and unsigned in comparisons and loop counters, such as an unsigned counter tested against zero, or a size t compared to an int. The correction is to keep types consistent and turn on the sign-compare warning.
+
+The error is testing for signed overflow after the operation, as in checking whether x plus y is less than x for signed ints. The correction is that the test is itself UB and may be removed; test before, or use the checked builtins.
+
+The error is shifting by the type's width or more, or left-shifting negative values in C. The correction is to keep the count below the width and shift unsigned values.
+
+The error is assuming plain char is signed. The correction is that it is unsigned on ARM Linux; use unsigned char for raw bytes.
+
+The error is taking the absolute value of INT MIN, or negating INT MIN. The correction is that both overflow, which is undefined.
+
+The error is writing 1 shifted left by 31 with a 32-bit int. The correction is 1 unsigned shifted left by 31.
+
+The error is comparing floats with equality after arithmetic, or accumulating money in float. The correction is a scale-aware tolerance, and integer cents or a decimal type for money.
+
+The error is reinterpreting a float's bits through a pointer cast to a 32-bit unsigned pointer. The correction is that this violates strict aliasing; use memcpy, which is class 03, or the C plus plus 20 bit cast.
+
+Spoken fact sheet. Pause after each prompt, say the answer, then listen.
+
+Prompt: the unsigned value of a bit vector. Answer: the sum of bit i times 2 to the i.
+
+Prompt: the two's-complement value. Answer: minus the top bit times 2 to the w minus 1, plus the sum of the other bits times their powers of two.
+
+Prompt: TMin and TMax for 8 bits. Answer: minus 128, one followed by seven zeros; and 127, zero followed by seven ones.
+
+Prompt: negation. Answer: complement and add one.
+
+Prompt: T 2 U for negative x. Answer: x plus 2 to the w.
+
+Prompt: unsigned add overflow test. Answer: the result is less than x.
+
+Prompt: signed add overflow on the hardware. Answer: both operands share a sign and the result has the other sign.
+
+Prompt: signed division by 2 to the k with a shift. Answer: add the bias 2 to the k minus 1 when x is negative, then shift right arithmetically.
+
+Prompt: the float value formula. Answer: minus 1 to the s, times M, times 2 to the E.
+
+Prompt: the biases. Answer: 127 for float, 1023 for double.
+
+Prompt: normalised, denormalised, special. Answer: E equals e minus bias with M one point f; E equals 1 minus bias with M zero point f; exponent all ones gives infinity or NaN.
+
+Prompt: 5.75 as a float. Answer: hex four zero B eight, zero zero zero zero.
+
+Prompt: hex C one four eight, zero zero zero zero. Answer: minus 12.5.
+
+Prompt: float epsilon. Answer: 2 to the minus 23, about 1.19 times 10 to the minus 7.
+
+Prompt: the first integer a float cannot hold. Answer: 2 to the 24 plus 1, which is 16777217.
+
+Implementation routines, described.
+
+Routine one, show bytes. Take a pointer to any object and its size. View it as unsigned chars, loop from the lowest address up, print each byte as two hex digits, then a newline. Use it on an int to see little-endian order. The trap: using signed char, which prints negative values for bytes above hex seven F.
+
+Routine two, add with a check. Take a, b and an output pointer. If b is positive and a exceeds INT MAX minus b, or b is negative and a is below INT MIN minus b, report failure; otherwise store a plus b and report success. Alternatively call the compiler builtin or the C23 checked add, which return true on overflow. The trap: performing the addition first and testing afterwards.
+
+Routine three, float bits. Take a float, copy its four bytes with memcpy into a 32-bit unsigned integer, and return the integer; then pull out the sign with a shift by 31, the exponent with a shift by 23 and a mask of eight ones, and the fraction with a mask of twenty-three ones. The trap: a pointer cast, which breaks strict aliasing.
+
+Routine four, Data Lab puzzles. Use only not, complement, and, exclusive-or, or, addition, and the two shifts. Equality is the logical not of the exclusive-or. The sign mask is an arithmetic shift right by 31. The trap: relying on arithmetic right shift without saying so.
+
+Reading route and lab.
+
+Main book: CS:APP third edition, chapter 2, Representing and Manipulating Information, sections 2.1 to 2.4, Information Storage, Integer Representations, Integer Arithmetic, and Floating Point, with their practice problems.
+
+The CS:APP instructor's solution manual, second edition, chapter 2; note that its numbering differs from the third edition.
+
+Seacord, Effective C, chapter 3, Arithmetic Types, and chapter 4, Expressions and Operators.
+
+Stallings, Computer Organization and Architecture, eighth edition, chapter 9, Computer Arithmetic.
+
+Gustedt, Modern C, chapter 5, Basic values and data.
+
+Seacord, Secure Coding in C and C plus plus, second edition, chapter 5, Integer Security.
+
+Warren, Hacker's Delight, second edition, chapter 2; not on disk, and the chapter is marked as to be confirmed.
+
+Lab 02 is in the Labs folder under lab 02 bits integers floats. It uses the CMU Data Lab self-study handout: bit puzzles with a restricted operator set, plus floating-point puzzles, scored by the handout's btest and dlc checkers. It also uses the CS 61 Data representation exercises, with public solutions. Optional extras: Cornell A2, Minifloat, and Penn HW01, UTF-8 and saturated addition. The lab readme gives the measurable target and the deliverable.
+
+Self-test. Pause after each question and answer it before moving on.
+
+Question one. Write minus 1, TMin and TMax for w equal to 16, in hex. Pause.
+
+Question two. What does minus 7, cast to a 32-bit unsigned, shifted right by 1, evaluate to? And minus 7 shifted right by 1 as an int, with gcc? Pause.
+
+Question three. Why can gcc fold x plus 1 greater than x to 1 for int, but not for unsigned? Pause.
+
+Question four. Describe the instruction sequence for x divided by 4 on an int x, and explain the bias. Pause.
+
+Question five. Encode minus 0.375 as a float, in hex. Pause.
+
+Question six. Which float values are exactly representable integers? Where is the first gap larger than 1? Pause.
+
+Question seven. Why is a plus b, plus c, not equal to a plus, b plus c, possible in floating point but impossible in unsigned arithmetic? Pause.
+
+Question eight. What is the 8-bit two's-complement encoding of minus 37, and which unsigned value has the same bits? Pause.
+
+Question nine. Decode the float pattern hex three F eight zero, zero zero zero one. What is the gap between it and 1.0? Pause.
+
+Question ten. Why do denormals exist? What would happen to x minus y, for close x and y, without them? Pause.
+
+Question eleven. Why does the order of a floating sum over an array matter for vectorisation, which is unit 16? Pause.
+
+Glossary.
+
+LP64: the data model of Linux and macOS on x86-64, where long and pointers are 8 bytes.
+
+LLP64: the 64-bit Windows model, where long stays at 4 bytes.
+
+Little endian: least significant byte at the lowest address.
+
+Two's complement: the encoding where the top bit has negative weight.
+
+TMin and TMax: the smallest and largest signed values; TMin has no positive counterpart.
+
+UMax: the largest unsigned value, all ones.
+
+Integer promotion: conversion of operands narrower than int to int before arithmetic.
+
+Usual arithmetic conversions: the rules that pick a common type, converting signed to unsigned when the unsigned operand has equal or higher rank.
+
+Sign extension: widening a signed value by copying its top bit.
+
+Zero extension: widening an unsigned value by adding zeros.
+
+Truncation: keeping the low k bits, which is the value modulo 2 to the k.
+
+Bias, in division: 2 to the k minus 1, added to negative values so a shift rounds toward zero.
+
+Bias, in floating point: 2 to the k minus 1, minus 1, subtracted from the exponent field.
+
+Denormal: a value with exponent field zero and no implied leading 1, giving gradual underflow.
+
+NaN: the special value with exponent all ones and a nonzero fraction; it is not equal to itself.
+
+Ties to even: the default rounding rule that breaks exact ties toward an even last bit.
+
+Strict aliasing: the rule that forbids reading an object through a pointer to an unrelated type.
+
+The whole topic in five lines.
+
+One: bits have no meaning until a type gives them one, and the same adder serves signed and unsigned.
+
+Two: in two's complement the top bit weighs minus 2 to the w minus 1, casts keep bits, and implicit conversions to unsigned are the classic trap.
+
+Three: unsigned arithmetic wraps modulo 2 to the w, signed overflow is undefined and the optimiser uses that, so check before you compute.
+
+Four: compilers turn multiply and divide by constants into lea, shifts and a bias.
+
+Five: IEEE 754 is sign, biased exponent and fraction, with normal, denormal and special cases; every operation rounds, addition is not associative, and equality is never compared blindly.

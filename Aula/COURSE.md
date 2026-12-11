@@ -50,7 +50,7 @@ Self-study course: C (C17) and modern C++ (C++20) learned from the machine up �
 | 10 | Exceptions, the kernel and virtual memory | CS 61 Unit 3, Pset 3a/3b | [lab 10](../Labs/lab-10-kernel-virtual-memory/) |
 | 11 | Processes, signals and the shell | CS 61 Unit 4, Pset 4; CMU Shell Lab | [lab 11](../Labs/lab-11-processes-signals-shell/) |
 | 12 | System I/O and caching I/O | CS 61 Unit 5, Pset 5 | [lab 12](../Labs/lab-12-system-io/) |
-| 13 | C++ II: templates, the STL and the cost model | Columbia lectures 10–17 | [lab 13](../Labs/lab-13-cpp-templates-stl/) (no public lab) |
+| 13 | C++ II: templates, the STL and the cost model | Columbia lectures 10–17 | [lab 13](../Labs/lab-13-cpp-templates-stl/) (original lab: `small_vector`) |
 | 14 | Concurrency I: threads and synchronization | CS 61 Unit 6, Pset 6 | [lab 14](../Labs/lab-14-concurrency/) |
 | 15 | Concurrency II: the memory model, atomics and parallel hardware | MIT 6.172 L6–L8, L16–L17; Columbia bonus | [lab 15](../Labs/lab-15-memory-model-atomics/) |
 | 16 | Capstone: performance engineering and SIMD | MIT 6.172 L1–L4, L9–L10 | [lab 16](../Labs/lab-16-performance-simd-capstone/) |

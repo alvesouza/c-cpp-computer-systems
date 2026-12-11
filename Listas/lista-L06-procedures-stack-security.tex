@@ -1,0 +1,793 @@
+% =============================================================================
+% L06 --- procedures, the stack and security: exercise list with answer key (one source, two PDFs).
+%
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L06-procedures-stack-security.tex            (list)
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L06-procedures-stack-security-gabarito \
+%            "\def\buildkey{}\input{lista-L06-procedures-stack-security.tex}"                            (answer key)
+% Run each twice; check: pdffonts <pdf> (all Type 1, uni = yes).
+% Programs in the solutions: Listas/check/L06/ (compiled and run with MSYS2 gcc 15);
+% every answer is reproduced by Listas/check/L06-check.py.
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{url}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{C and C++ through Computer Systems}
+\newcommand{\listatema}{L06 --- Machine-level programming II: procedures, the stack and security}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L06\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+
+% ====================== CODE ======================
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,
+  breaklines=true,frame=single,framerule=0.3pt,rulecolor=\color{black!40},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  showstringspaces=false,upquote=true,tabsize=4,
+  literate={-}{-}1}  % keep the hyphen a plain ASCII '-' when copied
+\lstdefinestyle{c}{language=C}
+\lstdefinestyle{cpp}{language=C++}
+\lstdefinestyle{asm}{language={}}   % AT&T listings: plain, no keyword colouring
+
+\newcommand{\reg}[1]{\texttt{\%#1}}
+\newcommand{\csapp}{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (Global Edition, 2015)}
+
+% =============================================================================
+\begin{document}
+\sloppy
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\sloppy\noindent\textbf{Instructions.} Ten questions on Unit 06
+(\path{rules/06_procedures-stack-security.md}, deck \path{Aula/class-06/class-06-procedures-stack-security.tex}):
+\texttt{call}/\texttt{ret}, argument passing, callee-saved registers, recursion, array and floating-point
+code, buffer overflow and its defences, variable-size frames, and virtual dispatch. Questions 1--9 are CS:APP
+3e Practice Problems, reproduced verbatim from the book PDF (code re-typeset; margin annotations of the
+listings kept as text after the instruction); Question 10 is original. The copy on disk is the \emph{Global
+Edition}: where its printed solution disagrees with what the assembler or the processor does, the answer key
+says so. Assume x86-64 Linux and the System V ABI (LP64) unless a question says otherwise. Listings in the
+solutions were assembled, compiled or run with MSYS2 MinGW-w64 gcc/g++ 15.2 (\texttt{-mabi=sysv} gives System
+V registers; Windows is LLP64, so the check programs write \texttt{long long} where the book writes
+\texttt{long}). Programs: \texttt{Listas/check/L06/}; every answer is reproduced by
+\texttt{Listas/check/L06-check.py}. Show your steps.\par}
+
+% ---------------------------------------------------------------- Q1
+\questao{Trace a call and two returns (medium).}
+\fonte{\csapp, ch.~3, \S3.7.2, Practice Problem 3.32, printed pp.~280--281 [PDF pp.~280--281]; solution in
+the book (chapter-end ``Solutions to Practice Problems'', p.~375). It refers to Figure 3.27, p.~279.}
+The disassembled code for two functions \texttt{first} and \texttt{last} is shown below, along with the code
+for a call of \texttt{first} by function \texttt{main}:
+\begin{lstlisting}[style=asm]
+         Disassembly of last(long u, long v)
+         u in %rdi, v in %rsi
+  1     0000000000400540 <last>:
+  2       400540: 48 89 f8                mov      %rdi,%rax       L1: u
+  3       400543: 48 0f af c6             imul     %rsi,%rax       L2: u*v
+  4       400547: c3                      retq                     L3: Return
+
+         Disassembly of last(long x)
+         x in %rdi
+  5     0000000000400548 <first>:
+  6       400548: 48 8d 77 01             lea    0x1(%rdi),%rsi    F1: x+1
+  7       40054c: 48 83 ef 01             sub    $0x1,%rdi         F2: x-1
+  8       400550: e8 eb ff ff ff          callq 400540 <last>      F3: Call last(x-1,x+1)
+  9       400555: f3 c3                   repz retq                F4: Return
+          .
+          .
+          .
+ 10       400560: e8 e3 ff ff ff          callq    400548 <first>  M1: Call first(10)
+ 11       400565: 48 89 c2                mov      %rax,%rdx       M2: Resume
+\end{lstlisting}
+Each of these instructions is given a label, similar to those in Figure 3.27(a). Starting with the calling
+of \texttt{first(10)} by \texttt{main}, fill in the following table to trace instruction execution through to
+the point where the program returns back to \texttt{main}.
+\begin{center}\small
+\begin{tabular}{llllllll}
+\toprule
+\multicolumn{3}{c}{Instruction} & \multicolumn{5}{c}{State values (at beginning)}\\
+\cmidrule(lr){1-3}\cmidrule(lr){4-8}
+Label & PC & Instruction & \reg{rdi} & \reg{rsi} & \reg{rax} & \reg{rsp} & \texttt{*\%rsp} \quad Description\\
+\midrule
+M1 & \texttt{0x400560} & \texttt{callq} & 10 & --- & --- & \texttt{0x7fffffffe820} & --- \quad Call \texttt{first(10)}\\
+F1 &&&&&&&\\ F2 &&&&&&&\\ F3 &&&&&&&\\ L1 &&&&&&&\\ L2 &&&&&&&\\ L3 &&&&&&&\\ F4 &&&&&&&\\ M2 &&&&&&&\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{refmaterial}
+Figure 3.27(b) (p.~279) is the model: for each instruction it lists the state \emph{before} the
+instruction executes. Its first rows are: M1 \texttt{0x40055b callq}, \reg{rdi} 100, \reg{rsp}
+\texttt{0x7fffffffe820}, ``Call top(100)''; T1 \texttt{0x400545 sub}, \reg{rdi} 100, \reg{rsp}
+\texttt{0x7fffffffe818}, \texttt{*\%rsp} \texttt{0x400560}, ``Entry of top''.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Each row is the state \emph{before} the instruction; \texttt{call} pushes the address of the next instruction ($\text{\reg{rsp}}\mathrel{-}=8$), \texttt{ret} pops it ($\text{\reg{rsp}}\mathrel{+}=8$).
+\end{notacao}
+\passo{1}{M1 pushes \texttt{0x400565} (address of M2): inside \texttt{first}, \reg{rsp} $=$ \texttt{0x7fffffffe818}.}
+\passo{2}{F1 sets \reg{rsi} $=11$; F2 sets \reg{rdi} $=9$; F3 pushes \texttt{0x400555}: inside \texttt{last},
+\reg{rsp} $=$ \texttt{0x7fffffffe810}.}
+\passo{3}{L1 copies $u=9$ to \reg{rax}; L2 computes $9\cdot11=99$; L3 pops back to F4; F4 pops back to M2.}
+\par\textbf{Answer.}
+\begin{center}\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lllllllll}
+\toprule
+Label & PC & Instr. & \reg{rdi} & \reg{rsi} & \reg{rax} & \reg{rsp} & \texttt{*\%rsp} & Description\\
+\midrule
+M1 & \texttt{0x400560} & \texttt{callq} & 10 & --- & --- & \texttt{0x7fffffffe820} & --- & Call \texttt{first(10)}\\
+F1 & \texttt{0x400548} & \texttt{lea} & 10 & --- & --- & \texttt{0x7fffffffe818} & \texttt{0x400565} & Entry of \texttt{first}\\
+F2 & \texttt{0x40054c} & \texttt{sub} & 10 & 11 & --- & \texttt{0x7fffffffe818} & \texttt{0x400565} & \\
+F3 & \texttt{0x400550} & \texttt{callq} & 9 & 11 & --- & \texttt{0x7fffffffe818} & \texttt{0x400565} & Call \texttt{last(9, 11)}\\
+L1 & \texttt{0x400540} & \texttt{mov} & 9 & 11 & --- & \texttt{0x7fffffffe810} & \texttt{0x400555} & Entry of \texttt{last}\\
+L2 & \texttt{0x400543} & \texttt{imul} & 9 & 11 & 9 & \texttt{0x7fffffffe810} & \texttt{0x400555} & \\
+L3 & \texttt{0x400547} & \texttt{retq} & 9 & 11 & 99 & \texttt{0x7fffffffe810} & \texttt{0x400555} & Return 99 from \texttt{last}\\
+F4 & \texttt{0x400555} & \texttt{repz retq} & 9 & 11 & 99 & \texttt{0x7fffffffe818} & \texttt{0x400565} & Return 99 from \texttt{first}\\
+M2 & \texttt{0x400565} & \texttt{mov} & 9 & 11 & 99 & \texttt{0x7fffffffe820} & --- & Resume \texttt{main}\\
+\bottomrule
+\end{tabular}
+\end{center}
+Agrees with the book (p.~375; its F4 row misprints the instruction as ``repz repq''; the statement's second
+heading ``Disassembly of last(long x)'' should read \texttt{first(long x)}). The arithmetic is replayed in
+\texttt{L06-check.py}, Q1.
+\refbib{\texttt{rules/06\_procedures-stack-security.md}, ``Call/return''; deck, frame ``\texttt{call} and \texttt{ret}''; CS:APP 3e \S3.7.2.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Recover argument order and types (medium).}
+\fonte{\csapp, ch.~3, \S3.7.3, Practice Problem 3.33, printed pp.~282--284 [PDF pp.~282--284]; solution in
+the book (pp.~375--376). It relies on Figure 3.28, p.~281, reproduced below.}
+A C function \texttt{procprob} has four arguments \texttt{u}, \texttt{a}, \texttt{v}, and \texttt{b}. Each is
+either a signed number or a pointer to a signed number, where the numbers have different sizes. The function
+has the following body:
+\begin{lstlisting}[style=c]
+    *u += a;
+    *v += b;
+    return sizeof(a) + sizeof(b);
+\end{lstlisting}
+It compiles to the following x86-64 code:
+\begin{lstlisting}[style=asm]
+ 1    procprob:
+ 2      movslq %edi, %rdi
+ 3      addq    %rdi, (%rdx)
+ 4      addb    %sil, (%rcx)
+ 5      movl    $6, %eax
+ 6      ret
+\end{lstlisting}
+Determine a valid ordering and types of the four parameters. There are two correct answers.
+\begin{refmaterial}
+Figure 3.28, ``Registers for passing function arguments'':
+\begin{center}\small
+\begin{tabular}{lllllll}
+\toprule
+Operand size (bits) & 1 & 2 & 3 & 4 & 5 & 6\\
+\midrule
+64 & \reg{rdi} & \reg{rsi} & \reg{rdx} & \reg{rcx} & \reg{r8} & \reg{r9}\\
+32 & \reg{edi} & \reg{esi} & \reg{edx} & \reg{ecx} & \reg{r8d} & \reg{r9d}\\
+16 & \reg{di} & \reg{si} & \reg{dx} & \reg{cx} & \reg{r8w} & \reg{r9w}\\
+8 & \reg{dil} & \reg{sil} & \reg{dl} & \reg{cl} & \reg{r8b} & \reg{r9b}\\
+\bottomrule
+\end{tabular}
+\end{center}
+(The column headings are the argument number.)
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{Arguments 1--4 arrive in \reg{rdi}, \reg{rsi}, \reg{rdx}, \reg{rcx}. Arguments 3 and 4 are
+dereferenced, so they are the pointers; 1 and 2 are the numbers.}
+\passo{2}{Line 2 sign-extends a 4-byte argument 1 to 8 bytes and line 3 adds it to an 8-byte target: argument
+1 is an \texttt{int}, argument 3 a \texttt{long *}. Line 4 adds the low byte of argument 2 to a byte: argument
+4 is a \texttt{char *}; argument 2 could be any size.}
+\passo{3}{The return value $6=\texttt{sizeof(a)}+\texttt{sizeof(b)}=4+2$, so argument 2 is a \texttt{short}.}
+\passo{4}{Which pair is $(u,a)$ is not fixed by the code: lines 3 and 4 may implement the two statements
+in either order.}
+\par\textbf{Answer.} \texttt{int procprob(int a, short b, long *u, char *v)} or
+\texttt{int procprob(int b, short a, long *v, char *u)}. Agrees with the book. \emph{Check:} gcc 15.2
+\texttt{-O1 -mabi=sysv} compiles the first prototype to exactly the listing; the second gives the same five
+instructions with the \texttt{addb} moved first (\texttt{L06-check.py}, Q2).
+\refbib{\texttt{rules/06\_procedures-stack-security.md}, ``System V AMD64''; deck, frame ``The System V AMD64 calling convention''; CS:APP 3e \S3.7.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Callee-saved registers run out (medium).}
+\fonte{\csapp, ch.~3, \S3.7.5, Practice Problem 3.34, printed pp.~288--289 [PDF pp.~288--289]; solution in
+the book (p.~376).}
+Consider a function \texttt{P}, which generates local values, named \texttt{a0}--\texttt{a8}. It then calls
+function \texttt{Q} using these generated values as arguments. Gcc produces the following code for the first
+part of \texttt{P}:
+\begin{lstlisting}[style=asm]
+        long P(long x)
+        x in %rdi
+ 1      P:
+ 2        pushq       %r15
+ 3        pushq       %r14
+ 4        pushq       %r13
+ 5        pushq       %r12
+ 6        pushq       %rbp
+ 7        pushq       %rbx
+ 8        subq        $24, %rsp
+ 9        movq        %rdi, %rbx
+10        leaq        1(%rdi), %r15
+11        leaq        2(%rdi), %r14
+12        leaq        3(%rdi), %r13
+13        leaq        4(%rdi), %r12
+14        leaq        5(%rdi), %rbp
+15        leaq        6(%rdi), %rax
+16        movq        %rax, (%rsp)
+17        leaq        7(%rdi), %rdx
+18        movq        %rdx, 8(%rsp)
+19        movl        $0, %eax
+20        call        Q
+              . . .
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item Identify which local values get stored in callee-saved registers.
+\item Identify which local values get stored on the stack.
+\item Explain why the program could not store all of the local values in callee-saved registers.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $a_k = x + k$: the value computed with offset $k$ on lines 9--18. The listing computes eight values, $a_0$--$a_7$ (the statement's ``a0--a8'' is a misprint; the book's own solution uses a0--a7).
+\end{notacao}
+\passo{1}{Lines 2--7 save the six callee-saved registers \reg{r15}, \reg{r14}, \reg{r13}, \reg{r12},
+\reg{rbp}, \reg{rbx}: P will use all of them for values that must survive the call to \texttt{Q}.}
+\passo{2}{Lines 9--14 put $a_0=x$ in \reg{rbx} and $a_1,\dots,a_5$ in \reg{r15}, \reg{r14}, \reg{r13},
+\reg{r12}, \reg{rbp}.}
+\passo{3}{Lines 15--18 compute $a_6$, $a_7$ in caller-saved scratch registers and store them at
+\texttt{(\%rsp)} and \texttt{8(\%rsp)} in the 24 bytes allocated on line 8.}
+\par\textbf{Answer.} (A) $a_0$--$a_5$, in \reg{rbx}, \reg{r15}, \reg{r14}, \reg{r13}, \reg{r12}, \reg{rbp}.
+(B) $a_6$ at offset 0 and $a_7$ at offset 8 from \reg{rsp}. (C) Values that must live across a call can
+only be kept in callee-saved registers or in memory; System V has only six callee-saved general registers
+(plus \reg{rsp}), all six are already taken, so the remaining two go to the stack frame. (The 24 bytes,
+not 16, keep \reg{rsp} 16-byte aligned at the \texttt{call}: 6 pushes $+$ return address $=56$ bytes, $+24 = 80$.)
+Agrees with the book. Reasoned from the listing; not compiled (the C of \texttt{P} is not given).
+\refbib{\texttt{rules/06\_procedures-stack-security.md}, ``System V AMD64'' (callee-saved set); deck, frame ``Callee-saved registers in action''; CS:APP 3e \S3.7.5.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{A recursive function in assembly (basic).}
+\fonte{\csapp, ch.~3, \S3.7.6, Practice Problem 3.35, printed pp.~290--291 [PDF pp.~290--291]; solution in
+the book (p.~376).}
+For a C function having the general structure
+\begin{lstlisting}[style=c]
+long rfun(unsigned long x) {
+    if (           )
+         return         ;
+    unsigned long nx =                 ;
+    long rv = rfun(nx);
+    return           ;
+}
+\end{lstlisting}
+gcc generates the following assembly code:
+\begin{lstlisting}[style=asm]
+        long rfun(unsigned long x)
+        x in %rdi
+ 1      rfun:
+ 2        pushq     %rbx
+ 3        movq      %rdi, %rbx
+ 4        movl      $0, %eax
+ 5        testq     %rdi, %rdi
+ 6        je        .L2
+ 7        shrq      $2, %rdi
+ 8        call      rfun
+ 9        addq      %rbx, %rax
+10      .L2:
+11        popq      %rbx
+12        ret
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item What value does \texttt{rfun} store in the callee-saved register \reg{rbx}?
+\item Fill in the missing expressions in the C code shown above.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{A}{Line 3 copies the argument: \reg{rbx} holds \texttt{x}, saved (line 2) so that it survives the
+recursive call and can be used on line 9.}
+\passo{B}{Lines 4--6: if \texttt{x == 0} return 0. Line 7: \texttt{nx = x >> 2} (logical shift: unsigned).
+Line 9: return \texttt{x + rv}.}
+\begin{lstlisting}[style=c]
+long rfun(unsigned long x) {
+    if (x == 0)
+        return 0;
+    unsigned long nx = x >> 2;
+    long rv = rfun(nx);
+    return x + rv;
+}
+\end{lstlisting}
+\par\textbf{Answer.} (A) The argument \texttt{x}. (B) As above; the function returns
+$x + \lfloor x/4\rfloor + \lfloor x/16\rfloor + \cdots$, e.g.\ \texttt{rfun(100)} $=100+25+6+1=132$. Agrees with
+the book. \emph{Check:} the book's listing (\texttt{check/L06/book\_asm.s}) and this C agree on 100\,000
+random \texttt{x} (\texttt{asm\_vs\_c.c}).
+\refbib{\texttt{rules/06\_procedures-stack-security.md}, ``Recursion''; deck, frame ``Recursion is just calls''; CS:APP 3e \S3.7.6.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Pointer arithmetic on a \texttt{short} array (basic).}
+\fonte{\csapp, ch.~3, \S3.8.2, Practice Problem 3.37, printed p.~294 [PDF p.~294]; solution in the book
+(p.~377).}
+Suppose $x_{\mathtt P}$, the address of short integer array \texttt{P}, and long integer index \texttt{i} are
+stored in registers \reg{rdx} and \reg{rcx}, respectively. For each of the following expressions, give its
+type, a formula for its value, and an assembly-code implementation. The result should be stored in register
+\reg{rax} if it is a pointer and register element \reg{ax} if it has data type \texttt{short}.
+\begin{center}\small
+\begin{tabular}{llll}
+\toprule
+Expression & Type & Value & Assembly code\\
+\midrule
+\texttt{P[1]} & & & \\
+\texttt{P+3+i} & & & \\
+\texttt{P[i * 6 - 5]} & & & \\
+\texttt{P[2]} & & & \\
+\texttt{\&P[i + 2]} & & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $M[a]$: the 2-byte value at address $a$; pointer arithmetic on \texttt{short *} scales by 2.
+\end{notacao}
+\passo{1}{Element $k$ is at $x_{\mathtt P}+2k$. Values use \texttt{movw}; addresses use \texttt{leaq}.}
+\passo{2}{\texttt{P[i*6-5]} is at $x_{\mathtt P}+12i-10$. The scale factor in $D(R_b,R_i,S)$ must be 1, 2, 4
+or 8, so $12i$ needs one extra instruction: compute $3i$, then scale by 4.}
+\par\textbf{Answer.}
+\begin{center}\small
+\begin{tabular}{llll}
+\toprule
+Expression & Type & Value & Assembly code\\
+\midrule
+\texttt{P[1]} & \texttt{short} & $M[x_{\mathtt P}+2]$ & \texttt{movw 2(\%rdx),\%ax}\\
+\texttt{P+3+i} & \texttt{short *} & $x_{\mathtt P}+6+2i$ & \texttt{leaq 6(\%rdx,\%rcx,2),\%rax}\\
+\texttt{P[i * 6 - 5]} & \texttt{short} & $M[x_{\mathtt P}+12i-10]$ & \texttt{leaq (\%rcx,\%rcx,2),\%rax}\\
+ & & & \texttt{movw -10(\%rdx,\%rax,4),\%ax}\\
+\texttt{P[2]} & \texttt{short} & $M[x_{\mathtt P}+4]$ & \texttt{movw 4(\%rdx),\%ax}\\
+\texttt{\&P[i + 2]} & \texttt{short *} & $x_{\mathtt P}+2i+4$ & \texttt{leaq 4(\%rdx,\%rcx,2),\%rax}\\
+\bottomrule
+\end{tabular}
+\end{center}
+The book (p.~377) gives \texttt{movw -10(\%rdx,\%rcx,12),\%ax} for the third row: GNU \texttt{as} rejects it
+(``expecting scale factor of 1, 2, 4, or 8: got `12' ''); the two-instruction version above is valid. Types and
+values agree with the book. \emph{Check:} the five sequences were assembled and run against the C expressions
+for $i=1,\dots,8$ (\texttt{asm\_vs\_c.c}; \texttt{L06-check.py}, Q5).
+\refbib{\texttt{rules/06\_procedures-stack-security.md}, learning goal ``follow struct and array accesses''; \texttt{rules/05\_x86-64-basics.md}, ``Operands''; CS:APP 3e \S3.8.2.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{Floating-point and integer argument registers (basic).}
+\fonte{\csapp, ch.~3, \S3.11.2, Practice Problem 3.52, printed pp.~337--338 [PDF pp.~337--338]; solution in
+the book (p.~384).}
+For each of the following function declarations, determine the register assignments for the arguments:
+\begin{enumerate}[label=\Alph*.]
+\item \texttt{double g1(double a, long b, float c, int d);}
+\item \texttt{double g2(int a, double *b, float *c, long d);}
+\item \texttt{double g3(double *a, double b, int c, float d);}
+\item \texttt{double g4(float a, int *b, float c, double d);}
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1}{Integers and pointers take \reg{rdi}, \reg{rsi}, \reg{rdx}, \reg{rcx}, \ldots{} in order of
+appearance \emph{among integer arguments}; \texttt{float}/\texttt{double} take \reg{xmm0}, \reg{xmm1}, \ldots{}
+in order among floating-point arguments. The two sequences are counted independently.}
+\par\textbf{Answer.}
+(A) \texttt{a} in \reg{xmm0}, \texttt{b} in \reg{rdi}, \texttt{c} in \reg{xmm1}, \texttt{d} in \reg{esi}.
+(B) \texttt{a} in \reg{edi}, \texttt{b} in \reg{rsi}, \texttt{c} in \reg{rdx}, \texttt{d} in \reg{rcx}.
+(C) \texttt{a} in \reg{rdi}, \texttt{b} in \reg{xmm0}, \texttt{c} in \reg{esi}, \texttt{d} in \reg{xmm1}.
+(D) \texttt{a} in \reg{xmm0}, \texttt{b} in \reg{rdi}, \texttt{c} in \reg{xmm1}, \texttt{d} in \reg{xmm2}.
+Agrees with the book. \emph{Check:} calls to \texttt{g1}--\texttt{g4} with constant arguments, compiled with
+gcc 15.2 \texttt{-O1 -mabi=sysv}, load exactly these registers before \texttt{call} (e.g.\ for \texttt{g1}:
+\texttt{movsd \ldots, \%xmm0; movl \$2, \%edi; movss \ldots, \%xmm1; movl \$4, \%esi}). Under the Windows x64 ABI
+the rule is different: the position decides, so \texttt{g1} would use \reg{xmm0}, \reg{rdx}, \reg{xmm2}, \reg{r9}.
+\refbib{\texttt{rules/06\_procedures-stack-security.md}, ``System V AMD64'' (FP args \reg{xmm0}--\reg{xmm7}); CS:APP 3e \S3.11.2. Check: \texttt{L06-check.py}, Q6.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{What a 25-character line does to \texttt{get\_line}'s frame (hard).}
+\fonte{\csapp, ch.~3, \S3.10.3, Practice Problem 3.46, printed pp.~318--320 [PDF pp.~318--320]; solution in
+the book (pp.~382--383).}
+Figure 3.41 shows a (low-quality) implementation of a function that reads a line from standard input, copies
+the string to newly allocated storage, and returns a pointer to the result.
+
+Consider the following scenario. Procedure \texttt{get\_line} is called with the return address equal to
+\texttt{0x400776} and register \reg{rbx} equal to \texttt{0x0123456789ABCDEF}. You type in the string
+\begin{center}\texttt{0123456789012345678901234}\end{center}
+The program terminates with a segmentation fault. You run gdb and determine that the error occurs during the
+execution of the \texttt{ret} instruction of \texttt{get\_line}.
+\begin{enumerate}[label=\Alph*.]
+\item Fill in the diagram that follows, indicating as much as you can about the stack just after executing the
+instruction at line 3 in the disassembly. Label the quantities stored on the stack (e.g., ``Return address'')
+on the right, and their hexadecimal values (if known) within the box. Each box represents 8 bytes. Indicate the
+position of \reg{rsp}. Recall that the ASCII codes for characters 0--9 are \texttt{0x30}--\texttt{0x39}.
+\begin{center}\small
+\begin{tabular}{|c|l}
+\cline{1-1}
+\texttt{00 00 00 00 00 40 00 76} & Return address\\
+\cline{1-1}
+\phantom{\texttt{00 00 00 00 00 40 00 76}} & \\
+\cline{1-1}
+ & \\
+\cline{1-1}
+ & \\
+\cline{1-1}
+\end{tabular}
+\end{center}
+\item Modify your diagram to show the effect of the call to \texttt{gets} (line 5).
+\item To what address does the program attempt to return?
+\item What register(s) have corrupted value(s) when \texttt{get\_line} returns?
+\item Besides the potential for buffer overflow, what two other things are wrong with the code for \texttt{get\_line}?
+\end{enumerate}
+\begin{refmaterial}
+Figure 3.41, ``C and disassembled code for Practice Problem 3.46'':
+\begin{lstlisting}[style=c]
+(a) C code
+/* This is very low-quality code.
+   It is intended to illustrate bad programming practices.
+   See Practice Problem 3.46. */
+char *get_line()
+{
+    char buf[4];
+    char *result;
+    gets(buf);
+    result = malloc(strlen(buf));
+    strcpy(result, buf);
+    return result;
+}
+\end{lstlisting}
+\begin{lstlisting}[style=asm]
+(b) Disassembly up through call to gets
+        char *get_line()
+1      0000000000400720 <get_line>:
+2        400720: 53                         push    %rbx
+3        400721: 48 83 ec 10                sub     $0x10,%rsp
+        Diagram stack at this point
+4        400725: 48 89 e7                   mov     %rsp,%rdi
+5        400728: e8 73 ff ff ff             callq   4006a0 <gets>
+        Modify diagram to show stack contents at this point
+\end{lstlisting}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $R$: \reg{rsp} on entry (it points at the return address). Boxes are drawn most significant byte on the left, as in the book.
+\end{notacao}
+\passo{A}{\texttt{push \%rbx} stores \reg{rbx} at $R-8$; \texttt{sub \$0x10} leaves 16 bytes; line 4 shows
+\texttt{buf} $=$ \reg{rsp} $=R-24$.}
+\begin{center}\small
+\begin{tabular}{|c|l}
+\cline{1-1}
+\texttt{00 00 00 00 00 40 00 76} & Return address\\
+\cline{1-1}
+\texttt{01 23 45 67 89 AB CD EF} & Saved \reg{rbx}\\
+\cline{1-1}
+\textit{(unknown)} & \\
+\cline{1-1}
+\textit{(unknown)} & $\leftarrow$ \texttt{buf} $=$ \reg{rsp}\\
+\cline{1-1}
+\end{tabular}
+\end{center}
+\passo{B}{\texttt{gets} writes the 25 characters and a \texttt{'\textbackslash0'} (26 bytes) upward from
+\texttt{buf}: bytes 0--15 fill the two local words, 16--23 (``\texttt{67890123}'') the saved \reg{rbx},
+byte 24 (`\texttt{4}' $=$ \texttt{0x34}) and byte 25 (\texttt{0x00}) the two low bytes of the return address.
+Little-endian, so the first byte of each word is its least significant:}
+\begin{center}\small
+\begin{tabular}{|c|l}
+\cline{1-1}
+\texttt{00 00 00 00 00 40 00 34} & Return address\\
+\cline{1-1}
+\texttt{33 32 31 30 39 38 37 36} & Saved \reg{rbx}\\
+\cline{1-1}
+\texttt{35 34 33 32 31 30 39 38} & \\
+\cline{1-1}
+\texttt{37 36 35 34 33 32 31 30} & $\leftarrow$ \texttt{buf} $=$ \reg{rsp}\\
+\cline{1-1}
+\end{tabular}
+\end{center}
+\passo{C}{The return address is now \texttt{0x400034}.}
+\passo{D}{\texttt{get\_line} pops the corrupted saved value into \reg{rbx}: \reg{rbx} $=$
+\texttt{0x3332313039383736} (a callee-saved register the caller trusts).}
+\passo{E}{\texttt{malloc(strlen(buf))} is one byte short for the terminating null (should be
+\texttt{strlen(buf)+1}), so \texttt{strcpy} overflows the heap block; and the result of \texttt{malloc} is not
+checked for \texttt{NULL}. (Also: \texttt{gets} itself was removed from C11; use \texttt{fgets}.)}
+\par\textbf{Answer.} (A), (B) as drawn; (C) \texttt{0x400034}; (D) \reg{rbx}, $=$
+\texttt{0x3332313039383736}; (E) off-by-one \texttt{malloc} size and no \texttt{NULL} check. Agrees with the
+book's diagrams; the Global Edition's text for (C) prints the address as ``0x040034'', a misprint for
+\texttt{0x400034} (its own diagram shows \texttt{00 00 00 00 00 40 00 34}). The byte layout is replayed in
+\texttt{L06-check.py}, Q7.
+\refbib{\texttt{rules/06\_procedures-stack-security.md}, ``Buffer overflow''; deck, frames ``Stack buffer overflow'' and ``Worked exercise: where does the input land?''; CS:APP 3e \S3.10.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{Where the stack protector puts things (medium).}
+\fonte{\csapp, ch.~3, \S3.10.4, Practice Problem 3.48, printed pp.~324--325 [PDF pp.~324--325]; solution in
+the book (p.~383).}
+The functions \texttt{intlen}, \texttt{len}, and \texttt{iptoa} provide a very convoluted way to compute the
+number of decimal digits required to represent an integer. We will use this as a way to study some aspects of
+the gcc stack protector facility.
+\begin{lstlisting}[style=c]
+int len(char *s) {
+    return strlen(s);
+}
+
+void iptoa(char *s, long *p) {
+    long val = *p;
+    sprintf(s, "%ld", val);
+}
+
+int intlen(long x) {
+    long v;
+    char buf[12];
+    v = x;
+    iptoa(buf, &v);
+    return len(buf);
+}
+\end{lstlisting}
+The following show portions of the code for \texttt{intlen}, compiled both with and without stack protector:
+\begin{lstlisting}[style=asm]
+(a) Without protector
+      int intlen(long x)
+      x in %rdi
+ 1    intlen:
+ 2      subq      $40, %rsp
+ 3      movq      %rdi, 24(%rsp)
+ 4      leaq      24(%rsp), %rsi
+ 5      movq      %rsp, %rdi
+ 6      call      iptoa
+
+(b) With protector
+      int intlen(long x)
+      x in %rdi
+ 1    intlen:
+ 2      subq        $56, %rsp
+ 3      movq        %fs:40, %rax
+ 4      movq        %rax, 40(%rsp)
+ 5      xorl        %eax, %eax
+ 6      movq        %rdi, 8(%rsp)
+ 7      leaq        8(%rsp), %rsi
+ 8      leaq        16(%rsp), %rdi
+ 9      call        iptoa
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item For both versions: What are the positions in the stack frame for \texttt{buf}, \texttt{v}, and (when present) the canary value?
+\item How does the rearranged ordering of the local variables in the protected code provide greater security against a buffer overrun attack?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1}{The address passed in \reg{rdi} to \texttt{iptoa} is \texttt{buf}; the one in \reg{rsi} is
+\texttt{\&v}; the value from \texttt{\%fs:40} is the canary.}
+\passo{2}{(a) \texttt{buf} at \texttt{0(\%rsp)}, \texttt{v} at \texttt{24(\%rsp)}. (b) canary at
+\texttt{40(\%rsp)}, \texttt{v} at \texttt{8(\%rsp)}, \texttt{buf} at \texttt{16(\%rsp)} (bytes 16--27).}
+\passo{3}{Overruns write \emph{upward} from \texttt{buf}. Unprotected, \texttt{v} lies above \texttt{buf}, so
+an overrun can change \texttt{v} before anything notices. Protected, \texttt{v} lies \emph{below}
+\texttt{buf}, out of the overrun's path, and the canary sits between \texttt{buf} and the saved state, so an
+overrun that reaches the return address must first change the canary, which is checked before
+\texttt{ret}.}
+\par\textbf{Answer.} (A) Without protector: \texttt{buf} at offset 0, \texttt{v} at 24. With protector: canary
+at 40, \texttt{v} at 8, \texttt{buf} at 16. (B) Character buffers are placed next to the canary, above the scalar
+locals, so overflowing \texttt{buf} cannot corrupt \texttt{v} and cannot reach the return address undetected.
+Agrees with the book. \emph{Check (same rule, different offsets):} gcc 15.2 on MinGW, \texttt{-O1 -mabi=sysv}
+(with \texttt{long long}), puts \texttt{v} at 24 above \texttt{buf} at 12 without the protector, and with
+\texttt{-fstack-protector-strong} moves \texttt{v} to 0, keeps \texttt{buf} at 12 and stores the canary at 24
+(on Windows the guard is the global \texttt{\_\_stack\_chk\_guard}, not \texttt{\%fs:40}; \texttt{L06-check.py}, Q8).
+\refbib{\texttt{rules/06\_procedures-stack-security.md}, ``Defences'' (stack canary); deck, frame ``Defence 1: stack canaries''; CS:APP 3e \S3.10.4.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Allocating a variable-size array on the stack (hard).}
+\fonte{\csapp, ch.~3, \S3.10.5, Practice Problem 3.49, printed p.~329 [PDF p.~329]; solution in the book
+(p.~383). It refers to Figures 3.43 and 3.44, pp.~327--328, reproduced below.}
+In this problem, we will explore the logic behind the code in lines 5--11 of Figure 3.43(b), where space is
+allocated for variable-size array \texttt{p}. As the annotations of the code indicate, let us let $s_1$ denote
+the address of the stack pointer after executing the \texttt{subq} instruction of line 4. This instruction
+allocates the space for local variable \texttt{i}. Let $s_2$ denote the value of the stack pointer after
+executing the \texttt{subq} instruction of line 7. This instruction allocates the storage for local array
+\texttt{p}. Finally, let $p$ denote the value assigned to registers \reg{r8} and \reg{rcx} in the instructions
+of lines 10--11. Both of these registers are used to reference array \texttt{p}.
+
+The right-hand side of Figure 3.44 diagrams the positions of the locations indicated by $s_1$, $s_2$, and $p$.
+It also shows that there may be an offset of $e_2$ bytes between the values of $s_1$ and $p$. This space will
+not be used. There may also be an offset of $e_1$ bytes between the end of array \texttt{p} and the position
+indicated by $s_1$.
+\begin{enumerate}[label=\Alph*.]
+\item Explain, in mathematical terms, the logic in the computation of $s_2$ on lines 5--7. \emph{Hint:} Think
+about the bit-level representation of $-16$ and its effect in the \texttt{andq} instruction of line 6.
+\item Explain, in mathematical terms, the logic in the computation of $p$ on lines 8--10. \emph{Hint:} You may
+want to refer to the discussion on division by powers of 2 in Section 2.3.7.
+\item For the following values of $n$ and $s_1$, trace the execution of the code to determine what the
+resulting values would be for $s_2$, $p$, $e_1$, and $e_2$.
+\begin{center}\small
+\begin{tabular}{cccccc}
+\toprule
+$n$ & $s_1$ & $s_2$ & $p$ & $e_1$ & $e_2$\\
+\midrule
+5 & 2,065 & & & & \\
+6 & 2,064 & & & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\item What alignment properties does this code guarantee for the values of $s_2$ and $p$?
+\end{enumerate}
+\begin{refmaterial}
+Figure 3.43, ``Function requiring the use of a frame pointer'':
+\begin{lstlisting}[style=c]
+(a) C code
+long vframe(long n, long idx, long *q)           {
+    long i;
+    long *p[n];
+    p[0] = &i;
+    for (i = 1; i < n; i++)
+        p[i] = q;
+    return *p[idx];
+}
+\end{lstlisting}
+\begin{lstlisting}[style=asm]
+(b) Portions of generated assembly code
+     long vframe(long n, long idx, long *q)
+     n in %rdi, idx in %rsi, q in %rdx
+     Only portions of code shown
+ 1   vframe:
+ 2     pushq      %rbp                 Save old %rbp
+ 3     movq       %rsp, %rbp           Set frame pointer
+ 4     subq       $16, %rsp            Allocate space for i (%rsp = s1)
+ 5     leaq       22(,%rdi,8), %rax
+ 6     andq       $-16, %rax
+ 7     subq       %rax, %rsp           Allocate space for array p (%rsp = s2)
+ 8     leaq       7(%rsp), %rax
+ 9     shrq       $3, %rax
+10     leaq       0(,%rax,8), %r8      Set %r8 to &p[0]
+11     movq       %r8, %rcx            Set %rcx to &p[0] (%rcx = p)
+           . . .
+     Code for initialization loop
+     i in %rax and on stack, n in %rdi, p in %rcx, q in %rdx
+12   .L3:                              loop:
+13     movq      %rdx, (%rcx,%rax,8)     Set p[i] to q
+14     addq      $1, %rax                Increment i
+15     movq      %rax, -8(%rbp)          Store on stack
+16   .L2:
+17     movq       -8(%rbp), %rax         Retrieve i from stack
+18     cmpq       %rdi, %rax             Compare i:n
+19     jl         .L3                    If <, goto loop
+           . . .
+     Code for function exit
+20      leave                          Restore %rbp and %rsp
+21      ret                            Return
+\end{lstlisting}
+Figure 3.44, ``Stack frame structure for function vframe'' (from the top of the frame down): return address
+(offset 8 from \reg{rbp}); saved \reg{rbp} (offset 0; \reg{rbp} points here); \texttt{i} (offset $-8$); an
+unused word (offset $-16$), whose lower edge is $s_1$; a gap of $e_1$ bytes; the $8n$ bytes of array
+\texttt{p}, starting at $p$; a gap of $e_2$ bytes down to $s_2$, which is where \reg{rsp} points.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $\lfloor\cdot\rfloor_{16}$: round down to a multiple of 16; $\lceil\cdot\rceil_{8}$: round up to a multiple of 8.
+\end{notacao}
+\passo{A}{$-16$ is \texttt{0x\ldots FFF0}: \texttt{andq} clears the low 4 bits, so line 6 gives
+$\lfloor 8n+22\rfloor_{16}$, which is $8n+8$ for odd $n$ and $8n+16$ for even $n$ (always $\ge 8n$, and a
+multiple of 16). Then $s_2 = s_1 - \lfloor 8n+22\rfloor_{16}$.}
+\passo{B}{Lines 8--10 compute $8\lfloor (s_2+7)/8\rfloor = \lceil s_2\rceil_8$: add the bias $2^3-1$, shift right
+by 3, shift back. So $p$ is $s_2$ rounded up to a multiple of 8.}
+\passo{C}{$n=5$, $s_1=2065$: $8n+22=62\to48$; $s_2=2017$; $p=8\lfloor2024/8\rfloor=2024$; $e_2=p-s_2=7$;
+$e_1=s_1-(p+8n)=2065-2064=1$.\\
+$n=6$, $s_1=2064$: $70\to64$; $s_2=2000$; $p=2000$; $e_2=0$; $e_1=2064-2048=16$.}
+\passo{D}{$s_1-s_2$ is a multiple of 16, so $s_2$ keeps whatever alignment $s_1$ has modulo 16 (16-byte
+aligned if $s_1$ is); $p$ is a multiple of 8, the alignment an array of 8-byte pointers needs. Since $p\le s_2+7$
+and the allocation is at least $8n+8$ bytes, the $8n$ bytes of the array always fit below $s_1$.}
+\par\textbf{Answer.}
+\begin{center}\small
+\begin{tabular}{cccccc}
+\toprule
+$n$ & $s_1$ & $s_2$ & $p$ & $e_1$ & $e_2$\\
+\midrule
+5 & 2,065 & 2,017 & 2,024 & 1 & 7\\
+6 & 2,064 & 2,000 & 2,000 & 16 & 0\\
+\bottomrule
+\end{tabular}
+\end{center}
+Agrees with the book. \texttt{L06-check.py}, Q9, recomputes the table and checks the claims of (D) for every
+$n=1,\dots,199$ and 32 consecutive values of $s_1$.
+\refbib{\texttt{rules/06\_procedures-stack-security.md}, ``Frames''; deck, frame ``Variable-size frames and the frame pointer''; CS:APP 3e \S3.10.5, \S2.3.7.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{A virtual call at the instruction level (medium).}
+\origem{original exercise on virtual dispatch through a vtable, built on
+\texttt{rules/06\_procedures-stack-security.md} (``Virtual dispatch'', self-check question 4) and the deck
+frame ``Objects and virtual calls in assembly''; Meyers, \textit{More Effective C++}, Item 24 explains the
+costs but has no exercise.}
+Consider, compiled with g++ (Itanium C++ ABI, System V calling convention, \texttt{-O2}):
+\begin{lstlisting}[style=cpp]
+struct Base {
+    virtual ~Base() = default;
+    virtual int f() const { return 1; }
+    virtual int g() const { return 2; }
+    int x = 0;
+};
+struct Derived final : Base {
+    int f() const override { return 10; }
+    int g() const override { return 20; }
+};
+int call_g(const Base *p) { return p->g(); }
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item What is \texttt{sizeof(Base)} on x86-64, and at which offset are the vptr and \texttt{x}?
+\item In the Itanium ABI a virtual destructor occupies two vtable slots (``complete object'' and ``deleting''
+  destructor). Which slot holds \texttt{g}, and at which byte offset in the vtable?
+\item Write the instruction sequence you expect for \texttt{call\_g}. Why can it end in \texttt{jmp} instead of
+  \texttt{call}?
+\item If \texttt{call\_g} took a \texttt{const Derived *} instead, what could the compiler do, and why?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{A polymorphic object starts with an 8-byte vptr; \texttt{int x} follows at offset 8; the size is
+rounded up to the 8-byte alignment of the pointer: \texttt{sizeof(Base)} $=16$, vptr at 0, \texttt{x} at 8.}
+\passo{b}{Slots in declaration order: 0 complete destructor, 1 deleting destructor, 2 \texttt{f}, 3
+\texttt{g}. Each slot is 8 bytes: \texttt{g} is at byte offset 24.}
+\passo{c}{\texttt{this} arrives in \reg{rdi} and must be passed on in \reg{rdi}, which it already is. Load
+the vptr, then jump through slot 3. The call is the last thing \texttt{call\_g} does and its result is returned
+unchanged, so it is a tail call: \texttt{jmp} reuses \texttt{call\_g}'s return address.}
+\begin{lstlisting}[style=asm]
+call_g:
+        movq    (%rdi), %rax        # vptr = *(void **)p
+        jmp     *24(%rax)           # tail call through slot 3: g
+\end{lstlisting}
+\passo{d}{\texttt{Derived} is \texttt{final}, so \texttt{p->g()} can only mean \texttt{Derived::g}: the compiler
+may devirtualise the call (call or inline \texttt{Derived::g} directly, here returning 20 without touching the
+vtable).}
+\par\textbf{Answer.} (a) 16 bytes; vptr at 0, \texttt{x} at 8. (b) Slot 3, offset 24. (c) The two instructions
+above. (d) Devirtualise, because \texttt{final} rules out further overriders. \emph{Check:} g++ 15.2
+\texttt{-O2 -mabi=sysv -S} produced exactly \texttt{movq (\%rdi), \%rax; jmp *24(\%rax)} for \texttt{call\_g};
+\texttt{check/L06/vtable.cpp}, run, printed \texttt{sizeof(Base) = 16, x at offset 8}, and calling vtable slots
+2 and 3 by hand gave 1, 2 for \texttt{Base} and 10, 20 for \texttt{Derived} (reading the vtable by hand relies on
+the ABI, not on the C++ standard).
+\refbib{\texttt{rules/06\_procedures-stack-security.md}, ``Virtual dispatch''; deck, frame ``Objects and virtual calls in assembly''; Meyers, \textit{More Effective C++}, Item 24. Check: \texttt{L06-check.py}, Q10.}
+\end{sol}
+
+\end{document}

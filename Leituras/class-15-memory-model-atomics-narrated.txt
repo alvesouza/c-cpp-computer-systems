@@ -1,0 +1,339 @@
+Class 15. Concurrency, part two: the memory model, atomics and parallel hardware. A narrated listening version.
+
+How to listen.
+
+This is the listening version of class 15 of the course C and C++ through Computer Systems. It follows the class slides and the unit rules file, with the same examples, re-voiced for the ear.
+
+The body has twelve parts: one, where this class sits and the goals; two, a multicore chip from the memory system's view; three, MESI, four states per cache line; four, the cost of sharing a written line, and false sharing; five, sequential consistency and how x86 breaks it; six, hardware memory models; seven, the C plus plus and C11 memory model; eight, message passing with release and acquire; nine, memory orders, their guarantees and their machine code, with the litmus test fixed and relaxed counters; ten, volatile is not atomic; eleven, compare-and-swap, a lock-free push, pop and the ABA problem, and a spinlock; twelve, work and span. Then pitfalls, a spoken fact sheet, the routines described, the reading route and the lab, a self-test, a glossary, and the whole topic in five lines.
+
+Code is never read aloud. Memory orders are spoken by their words: "memory order acquire", "release", "seq cst", which means sequentially consistent. Machine instructions are named and then explained. Work is spoken as "T one", span as "T infinity", and the time on P processors as "T P".
+
+Part one. Where this sits, and the goals.
+
+The previous class, 14, built correct programs from locks: threads, mutexes and condition variables. This class is about what lies under the locks: how caches stay coherent, which reorderings hardware and compilers perform, and how std atomic with a memory order tames them. The next class, 16, is the single core in depth: performance engineering and SIMD.
+
+The model courses. MIT 6.172, Fall 2018: lecture 6, Multicore Programming; lecture 7, Races and Parallelism; lecture 8, Analysis of Multithreaded Algorithms; lecture 16, Nondeterministic Programming; lecture 17, Synchronization without Locks. A Columbia W4995 bonus lecture on false sharing, atomics, and release and acquire, with the lecture files rel-acq dot cpp and atomic dot cpp. And Harvard CS 61 Unit 6, which covers the C plus plus synchronisation API; this class goes below it.
+
+Seven goals. One, explain cache coherence and walk the MESI protocol through a write to a shared line. Two, diagnose and fix false sharing. Three, define sequential consistency and show, with a store buffer, how x86, which is TSO, breaks it. Four, use the C plus plus memory model: sequenced-before, synchronises-with, happens-before. Five, choose a memory order and say what it compiles to on x86-64 and on AArch64. Six, write compare-and-swap loops, a spinlock and a lock-free push, and explain the ABA problem. Seven, analyse parallel algorithms with work and span. The rules file adds weak ARM ordering, with the litmus test that separates each model, and the greedy bound on running time.
+
+Checklist for part one. You should be able to name the seven goals and say how this class sits under class 14.
+
+Part two. A multicore chip, from the memory system's view.
+
+Picture four cores, core 0 to core 3. Below each core sits its store buffer, and below that its private L1 and L2 caches. All the private caches connect to an interconnect that runs the coherence protocol, by snooping or by a directory. Below the interconnect, a shared L3, the last-level cache, and below that, DRAM.
+
+Three points. Each core caches lines privately, and the protocol keeps all copies of one line consistent. That is coherence: one order of writes per location. The store buffer lets a core keep executing while its writes wait to reach L1; it is the main source of reordering on x86. And coherence is about one location, while the memory model is about the order of accesses to different locations.
+
+Checklist for part two. You should be able to draw the chip from core to DRAM, and distinguish coherence from the memory model in one sentence each.
+
+Part three. MESI: four states per cache line.
+
+The four states, with how many copies exist and whether memory is current.
+
+Modified: only this copy exists, and memory is stale; the line is dirty.
+
+Exclusive: only this copy exists, and memory is up to date.
+
+Shared: other caches may hold copies, and memory is up to date.
+
+Invalid: the line holds nothing usable.
+
+The transitions, from the diagram. From Invalid, a read by this core when no other cache holds the line goes to Exclusive; a read when others share it goes to Shared. From Exclusive, a write by this core goes to Modified, with no message needed. From Shared, a write by this core sends a read-for-ownership, called an RFO, and goes to Modified. From Shared, a write by another core sends this line to Invalid. From Modified, a read by another core moves this line to Shared; a write by another core moves it to Invalid.
+
+Three points. To write, a core needs the line in Modified or Exclusive. From Shared or Invalid it sends a read-for-ownership, and every other copy is invalidated. Real CPUs add states, as in MESIF and MOESI, but the cost logic is the same. Hennessy and Patterson, sixth edition, chapter 5, covers snooping and directory protocols.
+
+A self-check question asks you to trace the states of one line when core 0 reads, core 1 reads, core 1 writes, and core 0 reads. Use the transitions you just heard, step by step, for both cores.
+
+Checklist for part three. You should be able to name the four states with their copies and memory status, and say what a read-for-ownership does.
+
+Part four. The cost of sharing a written line.
+
+The slide shows core 0 and core 1 both incrementing x, which lives on one line. Core 0 sends an RFO, takes the line in Modified, and the line is invalidated in core 1. Then core 1 sends an RFO, takes the line in Modified, and it is invalidated in core 0. And again.
+
+Three points. Two cores that both write one line force it to move between their caches on every write: the line ping-pongs. Each transfer costs a cache-to-cache miss instead of an L1 hit. That is why a contended lock, a shared atomic counter, or a shared pointer copied by many threads scales badly: the work is serialised on one cache line. Reads are cheap to share, since all copies sit in Shared. Writes are what cost.
+
+The key idea: scalable shared-memory code avoids writing shared lines. Use per-thread data, combined at the end. MIT 6.172's reducers are this idea; the rules file describes them as giving each strand a private view and combining them, avoiding contention.
+
+Four point one. False sharing.
+
+The bad version: a struct of eight longs in one array, one per thread, all on one 64-byte line. The good version: a struct aligned to 64 bytes holding one long, so each one fills its own line. An array of eight of these is indexed by thread id. The work function loops for a given number of iterations and increments its own thread's counter; no other thread writes there. The comment notes that C plus plus 17 names the line size as std hardware destructive interference size, in the new header, where the library provides it.
+
+The picture: one 64-byte line holding eight counters, t0 to t7.
+
+Three points. The threads write different variables that happen to share a line. There is no data race, and the program is correct, but the line ping-pongs exactly as if they shared one variable. The fix: pad or align per-thread data to the line size, which is 64 bytes on current x86-64 parts, but check your CPU; or accumulate in a local and write once. Find it with perf c2c, or by timing per-thread scaling.
+
+The rules file states the same pattern as a padded counter: a struct aligned to 64 bytes holding one atomic long, one cache line per thread.
+
+Checklist for part four. You should be able to explain line ping-pong in MESI terms, why reads share cheaply and writes do not, and how padding cures false sharing.
+
+Part five. Sequential consistency, and how x86 breaks it.
+
+The store-buffering litmus test. x and y both start at zero. Thread 1 sets x to 1, then reads y into r1. Thread 2 sets y to 1, then reads x into r2.
+
+Sequential consistency, as Lamport defined it: the result equals some interleaving of the threads' operations, with each thread in program order. Every interleaving puts a store first, so r1 and r2 both zero is impossible under sequential consistency.
+
+Now x86. Thread 1's store of x equals 1 goes into its core's store buffer, to reach memory later. Thread 2's store of y equals 1 goes into its own store buffer. Meanwhile, each thread's following load reads memory, which still says x is zero and y is zero. So r1 is zero and r2 is zero. Both loads see zero.
+
+x86 is TSO, total store order: sequentially consistent except that a later load may pass an earlier store. The rules file adds the details: loads are not reordered with loads, stores are not reordered with stores, and an mfence or any lock-prefixed instruction drains the store buffer.
+
+The rules file's version of the litmus test uses std atomic ints with relaxed stores and loads. With relaxed, or with acquire and release, the outcome r1 equals r2 equals zero is allowed, and x86 TSO can produce it. With seq cst it is forbidden. Count the outcomes over many runs.
+
+Checklist for part five. You should be able to state sequential consistency, run the litmus test through the two store buffers, and name the one reordering TSO allows.
+
+Part six. Hardware memory models.
+
+The slide asks, for three machine families, which of four reorderings the hardware may perform. Each reordering means a later access becoming visible before an earlier access to a different location.
+
+Sequential consistency: no reordering of a load after a load, a store after a load, a store after a store, or a load after a store. None at all.
+
+x86-64, TSO: no, no, no, and yes for the last one: a later load may pass an earlier store.
+
+AArch64 and POWER, weak models: yes in all four combinations.
+
+Three points. Weak machines order accesses only where the program asks: barrier instructions, acquire and release instructions, or data and address dependencies. The rules file names them: the barrier instruction dmb, and the acquire load ldar and release store stlr.
+
+The compiler reorders too, on every architecture: it may move, merge or delete plain loads and stores that a single thread cannot tell apart.
+
+So code that works on x86 can fail on ARM, and code that works at optimisation level zero can fail at level two. The language memory model is the contract that covers both.
+
+Checklist for part six. You should be able to recite which reorderings each family allows, and explain why the compiler is a second source of reordering.
+
+Part seven. The C plus plus and C11 memory model.
+
+The picture. In the producer thread, data equals 42 is sequenced-before the release store of true into ready. In the consumer thread, an acquire load of ready reads true, and that is sequenced-before the read of data, which sees 42. Between the threads, the release store synchronises-with the acquire load. So, by transitivity, data equals 42 happens-before the read of data.
+
+Five definitions. Sequenced-before: program order within one thread. Synchronises-with: a release store and an acquire load that reads its value; also the unlock and lock of a mutex, and thread create and join. Happens-before: the transitive closure of the two; if a write happens-before a read, the read sees it, or something later. Data race: conflicting non-atomic accesses not ordered by happens-before, which is undefined behaviour; atomics never race. And the SC-DRF guarantee: a program with no data races that uses only seq cst atomics behaves sequentially consistently.
+
+The rules file summarises the orders. Relaxed gives atomicity only, no ordering, for counters and statistics. A release store plus an acquire load that reads the value gives synchronises-with, so everything before the release happens-before everything after the acquire: message passing. Seq cst is acquire and release plus a single total order of all seq cst operations, which is needed for store-buffering patterns such as Dekker's and Peterson's algorithms.
+
+Checklist for part seven. You should be able to define the three relations, build the happens-before chain in the picture, and state the SC-DRF guarantee.
+
+Part eight. Message passing with release and acquire.
+
+The code, as an order of operations. There is a plain, non-atomic int data, starting at zero, and a std atomic bool ready, starting false. The producer does step one, set data to 42; step two, store true into ready with memory order release, which publishes everything before it. The consumer does step three, spin until a load of ready with memory order acquire returns true, which synchronises with step two; then step four, assert that data equals 42, which is guaranteed, and there is no data race.
+
+Three points. Release means no earlier read or write may move after the store. Acquire means no later read or write may move before the load. Together, step one happens-before step four.
+
+With relaxed on both, step four may fail, and the access to data is a data race. With a plain bool, the loop may never end, because the compiler may hoist the load out of the loop.
+
+This is the pattern inside every mutex: lock is an acquire, unlock is a release.
+
+A self-check question asks what can go wrong if the store is relaxed, and if the load is relaxed. The rules file's pitfall answers half of it: with relaxed on a flag that publishes data, the reader may see the flag and stale data, on ARM, and in the compiler's view on any platform. Work out the load side by the same argument: which accesses could then move before it?
+
+Checklist for part eight. You should be able to give the four-step happens-before argument, and say what breaks with relaxed orders and with a plain bool.
+
+Part nine. Memory orders: guarantees and machine code.
+
+The table, order by order, with the guarantee, the x86-64 code, and the AArch64 code.
+
+Relaxed: atomicity and a per-location order. On x86-64, a plain mov. On AArch64, a plain ldr or str.
+
+Acquire, for loads: later accesses stay after. On x86-64, a plain mov. On AArch64, ldar.
+
+Release, for stores: earlier accesses stay before. On x86-64, a plain mov. On AArch64, stlr.
+
+Acquire-release, for read-modify-write operations: both. On x86-64, a lock-prefixed read-modify-write. On AArch64, a load-linked, store-conditional loop, or the LSE atomic instructions.
+
+Seq cst: everything above plus one total order. On x86-64, a store becomes xchg. On AArch64, stlr and ldar.
+
+Three points. On x86, TSO already gives acquire and release for plain loads and stores; only the store followed by a later load needs a full barrier, so only seq cst stores cost extra. Every read-modify-write, fetch add or compare-and-swap, is a locked instruction on x86 whatever order you ask for. The rules file adds that a seq cst store may also compile to a mov followed by an mfence. That is why a seq cst load is just a mov on x86.
+
+The orders still matter on x86: they constrain the compiler. Check the generated code in Compiler Explorer for both targets.
+
+Memory order consume exists, but compilers treat it as acquire; do not use it.
+
+Nine point one. seq cst fixes the litmus test; relaxed counts.
+
+The slide repeats the store-buffering test with std atomic ints x and y and the default order, which is seq cst. Thread one stores 1 to x and loads y into r1; thread two stores 1 to y and loads x into r2. With seq cst, r1 and r2 both zero is impossible. With release stores and acquire loads, it is allowed, and x86 shows it.
+
+The second example: a std atomic long called hits, and a function on request that does fetch add of 1 with memory order relaxed. Only the final total matters, and no other data is published through it.
+
+Four points. Relaxed is right for statistics counters, and wrong for flags that publish data. A relaxed fetch add is still a lock add on x86, so the line still ping-pongs. Store-buffering code, Dekker-style, needs seq cst, or a seq cst fence, std atomic thread fence, between the store and the load. And default to seq cst; weaken an order only with a happens-before argument for why it is enough.
+
+Checklist for part nine. You should be able to recite the table for both architectures, explain why only seq cst stores cost a barrier on x86, and choose between relaxed and acquire-release for a counter and a flag.
+
+Part ten. volatile is not atomic.
+
+Four points. volatile tells the compiler that every access is observable: do not delete it or merge it. It exists for memory-mapped input and output and for the setjmp and signal-handler cases. It does not make x plus plus atomic, does not order the surrounding non-volatile accesses, and emits no barriers. Concurrent volatile accesses are still a data race in C plus plus. std atomic gives atomicity and ordering, and the compiler may still optimise it where the model allows, for example merging adjacent relaxed loads. And Meyers, Effective Modern C plus plus item 40: use std atomic for concurrency, volatile for special memory.
+
+The warning: old C code and some Java habits use volatile flags between threads. In C and C plus plus that is a race; replace it with atomic, which in C is the Atomic qualifier from the stdatomic header.
+
+Checklist for part ten. You should be able to say what volatile does and the three things it does not do, and why a volatile bool ready flag is not a correct publication flag.
+
+Part eleven. Compare-and-swap, a lock-free push, ABA, and a spinlock.
+
+The structure: a Node holds an int value and a next pointer. A std atomic of Node pointer, head, starts null.
+
+push of v works like this. Allocate a new node holding v, with its next field set to a relaxed load of head. Then loop: call compare exchange weak on head, with expected equal to the node's next field, and desired equal to the new node, using release on success and relaxed on failure. If it fails, the failure has reloaded the current head into the node's next field, so simply retry.
+
+Four points. Compare exchange of expected and desired works this way: if the atomic's value equals expected, store desired and return true; otherwise, load the current value into expected and return false. It is one lock cmpxchg instruction on x86. The weak form may fail spuriously, because it maps to load-linked, store-conditional on ARM; that is fine inside a loop. Lock-free means some thread always makes progress, even if others are suspended. That is not the same as fast: under contention every failed compare-and-swap is a wasted line transfer. And release on success publishes the new node's fields to whichever thread acquires head.
+
+Eleven point one. Pop and the ABA problem.
+
+The interleaving, in three steps. Step one: the stack is head, then A, then B, then C. Thread T1 starts a pop: it reads old equal to A, and next equal to B. Then T1 is preempted. Step two: thread T2 pops A, pops B and frees it, then pushes A back. The stack is now head, then A, then C. Step three: T1 resumes, and its compare-and-swap of head from A to B succeeds, because head is A again. Head now points to the freed node B.
+
+Three points. Compare-and-swap compares values, not histories: "A again" looks the same as "A still". The fixes: a version counter next to the pointer, using a double-width compare-and-swap or tag bits in unused pointer bits; or safe memory reclamation, meaning hazard pointers or epoch-based reclamation, so a node is not reused while any thread may still read it. And even without ABA, pop reads old's next field from a node another thread may have freed: lock-free structures need a reclamation scheme, Williams first edition chapter 7. The rules file puts it plainly: memory reclamation is the hard part.
+
+Eleven point two. A spinlock: test-and-test-and-set.
+
+The SpinLock holds a std atomic bool, locked, starting false. lock runs an endless loop. First, exchange locked with true, using acquire; if the old value was false, we hold the lock, return. Otherwise, spin on a relaxed load of locked, as long as it reads true, calling the x86 pause hint each time; this spins on a shared copy. When the load sees false, go back to try the exchange again. unlock stores false with release.
+
+Two points. A bare exchange loop writes the line on every attempt, so every waiter keeps stealing it in Modified state. Spinning on a load keeps the line in Shared in every waiter's cache, and traffic happens only when it is released. And spinlocks suit very short critical sections with one thread per core. If the holder is descheduled, the waiters burn their time slices; a std mutex sleeps instead.
+
+Checklist for part eleven. You should be able to describe the compare exchange semantics and the push loop, construct the ABA interleaving and name two fixes, and explain why test-and-test-and-set beats a bare exchange loop.
+
+Part twelve. Work and span, MIT 6.172 lectures 7 and 8.
+
+The picture: a directed acyclic graph of ten unit tasks. One root splits into two, each of those splits into two, giving four; pairs join back into two, and the two join into one final node. The longest path, highlighted, runs root, left child, its left child, the left join, and the final node: five nodes. So T one is 10, T infinity is 5, and the parallelism is 2.
+
+Six points. Model a parallel computation as a DAG of unit tasks. Work, T one, is the total number of tasks: the time on one core. Span, T infinity, is the longest path: the time on infinitely many cores. Two lower bounds: T P is at least T one over P, and T P is at least T infinity. A greedy scheduler achieves T P at most T one over P plus T infinity, which gives near-linear speedup while P is much less than T one over T infinity, the parallelism. Parallel sum of n numbers by divide and conquer has T one equal to theta of n and T infinity equal to theta of log n. And the model ignores memory: coherence traffic and false sharing are why real speedup falls short.
+
+The rules file states the bound on speedup as the minimum of P and T one over T infinity.
+
+Two self-check questions apply these. The deck's: for a DAG with T one equal to ten to the sixth and T infinity equal to ten to the third, bound T 64 under a greedy scheduler. The rules file's: with T one equal to ten to the ninth and T infinity equal to ten to the sixth, what is the parallelism, and what speedup can 64 cores reach at best? Plug into the formulas you just heard.
+
+Checklist for part twelve. You should be able to define work, span and parallelism, state both lower bounds and the greedy upper bound, and read T one and T infinity off a small DAG.
+
+Pitfalls.
+
+The error is testing only on x86. The correction is that TSO hides missing acquire and release that AArch64 will expose: test on ARM, and run TSan, which checks the language model, not the CPU.
+
+The error is weakening orders by guesswork. The correction is that every relaxed needs an argument for why nothing is published through it; relaxed on a publishing flag lets the reader see the flag and stale data.
+
+The error is mixing atomic and non-atomic access to the same object, for example reading an atomic through a plain pointer. The correction is to access it only as an atomic.
+
+The error is assuming atomics are free. The correction is that every read-modify-write is a locked instruction, and contended ones serialise on a cache line.
+
+The error is false sharing between per-thread counters, a queue's head and tail, or a lock and the data it protects. The correction is to pad or align to the line size.
+
+The error is a spinlock that spins on exchange. The correction is to spin on a load first: test-and-test-and-set.
+
+The error is lock-free code without reclamation, giving use-after-free and ABA, as in a pop that dereferences a node another thread already freed. The correction is a reclamation scheme, or a mutex unless you have measured the need.
+
+The error is volatile for synchronisation. The correction is std atomic.
+
+The error is believing "it passed a million runs". The correction is that this is not evidence for a memory-ordering argument: litmus outcomes can be rare on one machine and common on another.
+
+Spoken fact sheet. Pause after each prompt, answer, then listen.
+
+Prompt: coherence. Answer: one order of writes per location.
+
+Prompt: the four MESI states. Answer: Modified, Exclusive, Shared, Invalid.
+
+Prompt: what a write from Shared needs. Answer: a read-for-ownership, invalidating every other copy.
+
+Prompt: the store-buffering outcome TSO allows. Answer: r1 and r2 both zero.
+
+Prompt: the one reordering x86 allows. Answer: a later load passing an earlier store.
+
+Prompt: happens-before. Answer: the transitive closure of sequenced-before and synchronises-with.
+
+Prompt: SC-DRF. Answer: data-race-free code using only seq cst atomics behaves sequentially consistently.
+
+Prompt: acquire load and release store on x86-64. Answer: plain mov.
+
+Prompt: seq cst store on x86-64. Answer: xchg, or mov plus mfence.
+
+Prompt: acquire and release on AArch64. Answer: ldar and stlr.
+
+Prompt: compare exchange on failure. Answer: loads the current value into expected and returns false.
+
+Prompt: greedy bound. Answer: T P at most T one over P plus T infinity.
+
+Prompt: parallelism. Answer: T one over T infinity.
+
+Implementation routines, described.
+
+Routine one, message passing. Write the plain data, then store the flag with release; on the reader side, spin on an acquire load of the flag, then read the data. The trap: relaxed on either side, or a plain bool the compiler hoists.
+
+Routine two, the litmus test. Two threads each store 1 to their own atomic and load the other's; repeat a million times, count the runs where both loads return zero, first with relaxed, then with seq cst, on each machine. The trap: concluding anything from a zero count on one machine.
+
+Routine three, padded counters. Give each thread a counter aligned to 64 bytes, increment only its own, sum at the end, and compare throughput with a packed array. The trap: assuming the line size instead of checking it.
+
+Routine four, the lock-free push. Allocate the node, read head relaxed into its next, and loop on compare exchange weak with release on success until it succeeds. The trap: a pop with no reclamation, which invites ABA and use-after-free.
+
+Routine five, the spinlock. Exchange with acquire to try; on failure spin on a relaxed load with a pause, then retry; unlock with a release store. The trap: spinning on exchange, or using a spinlock where the holder can be descheduled.
+
+Reading route and lab.
+
+Main book: Williams, C plus plus Concurrency in Action, first edition, chapter 5, The C plus plus memory model and operations on atomic types; then chapter 7, Designing lock-free concurrent data structures, and chapter 8, Designing concurrent code.
+
+Gustedt, Modern C, chapter 18, Threads, and chapter 19, Atomic access and memory consistency.
+
+Meyers, Effective Modern C plus plus, item 40, std atomic against volatile.
+
+Hennessy and Patterson, sixth edition, chapter 5, Thread-Level Parallelism, on coherence and consistency.
+
+Andrist and Sehr, C plus plus High Performance, second edition, chapter 11, Concurrency.
+
+Zhirkov, Low-Level Programming, chapter 17, Multithreading, for the x86 view.
+
+Drepper, What Every Programmer Should Know About Memory, section 6, free, on multicore caches.
+
+Love, Linux Kernel Development, third edition, chapters 9 and 10, on kernel synchronisation. The cppreference page on std memory order. And MIT 6.172 lectures 6 to 8 and 16 to 17, on OCW.
+
+Lab 15 is in the Labs folder under lab 15 memory model atomics. Do MIT 6.172 HW10, Data Synchronization, and HW4, Cilk and Reducers, from OCW Fall 2018; run them with OpenCilk, or port them to std thread or OpenMP. Then run Columbia W4995's bonus lecture code, rel-acq and atomic, under ThreadSanitizer, on x86-64 and, if available, on AArch64. Measurable output: for the store-buffering litmus test, the count of outcomes where r1 and r2 are both zero, per ten to the sixth trials, with relaxed against seq cst on each machine; and for false sharing, the throughput ratio of padded against packed per-thread counters at your core count.
+
+Self-test. Pause after each question and answer it before moving on.
+
+Question one. Trace the MESI states of one line when core 0 reads, core 1 reads, core 1 writes, and core 0 reads. Pause.
+
+Question two. Why does false sharing slow a correct program, and how do you detect it? Pause.
+
+Question three. Which reordering does x86 TSO allow, which litmus test exposes it, and which instruction prevents it? Pause.
+
+Question four. In the message-passing example, what can go wrong if the store is relaxed? If the load is relaxed? Pause.
+
+Question five. What does a seq cst store compile to on x86-64, and why is a seq cst load just a mov? Pause.
+
+Question six. Why is a volatile bool ready flag not a correct publication flag? Pause.
+
+Question seven. Construct an ABA interleaving for the lock-free stack and name two fixes. Pause.
+
+Question eight. For a DAG with T one equal to ten to the sixth and T infinity equal to ten to the third, bound T 64 under a greedy scheduler. Pause.
+
+Question nine. A computation has T one equal to ten to the ninth and T infinity equal to ten to the sixth. What is its parallelism, and what speedup can 64 cores reach at best? Pause.
+
+Glossary.
+
+Coherence: keeping every cached copy of one location consistent, with one order of writes.
+
+MESI: the four-state coherence protocol, Modified, Exclusive, Shared, Invalid.
+
+Read-for-ownership: the request that fetches a line for writing and invalidates the other copies.
+
+False sharing: coherence traffic caused by unrelated variables on one cache line.
+
+Store buffer: a per-core queue of pending stores, the source of x86's store-load reordering.
+
+Sequential consistency: every execution equals some interleaving in program order.
+
+TSO: total store order, the x86 model, sequential consistency minus store-load ordering.
+
+Happens-before: the ordering that decides which writes a read may see.
+
+Release and acquire: a store that publishes earlier accesses, and a load that sees them.
+
+seq cst: acquire and release plus one total order over all seq cst operations.
+
+Compare-and-swap: an atomic that writes only if the current value matches the expected one.
+
+Lock-free: some thread always makes progress.
+
+ABA: a compare-and-swap fooled because a value changed and changed back.
+
+Hazard pointers and epochs: schemes that delay freeing a node while threads may still read it.
+
+Work and span: the total task count, and the longest dependency path.
+
+The whole topic in five lines.
+
+One: MESI keeps each line coherent; written shared lines ping-pong between cores, and false sharing does it by accident.
+
+Two: store buffers and compilers reorder; x86 lets a later load pass an earlier store, and weak machines reorder everything.
+
+Three: happens-before is sequenced-before plus synchronises-with, and release and acquire is the pattern under every lock.
+
+Four: on x86 only seq cst stores and read-modify-writes cost barriers; on AArch64, acquire and release have their own instructions; volatile is never synchronisation.
+
+Five: compare-and-swap enables lock-free code, which brings ABA and memory reclamation; work and span bound speedup, and the memory system decides how close you get.

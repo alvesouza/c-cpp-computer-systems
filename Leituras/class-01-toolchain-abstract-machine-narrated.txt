@@ -1,0 +1,339 @@
+Class 01. The C toolchain and the C abstract machine. A narrated listening version.
+
+How to listen.
+
+This is the listening version of class 01 of the self-study course C and C++ through Computer Systems. It carries the same content as the class slides and the unit rules file, re-voiced for the ear. Nothing in it needs to be seen.
+
+There are eight parts in the body, followed by seven support parts. The body parts are: one, where this class sits and what you will be able to do; two, a program is bits plus context; three, the compilation system, stage by stage; four, the machine under the program; five, the C abstract machine and the as-if rule; six, the three kinds of behaviour the standard leaves open, and the hardware view against the abstract-machine view; seven, the daily tools, meaning build flags, make, CMake and gdb; eight, a worked exercise on which stage failed. Then come the pitfalls, a spoken fact sheet, the routines described step by step, the reading route, a self-test, a glossary, and the whole topic in five lines.
+
+Code is never read aloud here. Whenever the slides show a command, a source file, or assembly, you will hear what it does, in the order it does it, and the one trap that breaks it. Command-line options are spoken as words: for example "dash capital E" for the option that stops after preprocessing. Paragraph breaks are the navigation points of your player; each paragraph holds one idea.
+
+Part one. Where this class sits.
+
+This is the entry point of the course; there is no previous class. This class covers what happens between a file called hello dot c and a running process, and what the C standard actually promises about your program. The next class, class 02, covers bits, integers and floating point: what the bytes mean.
+
+The model course is Harvard CS 61, Fall 2026, Unit 1, Data representation, with Pset 0, a C plus plus warm-up. The textbook map is CS:APP third edition, chapter 1, sections 1.1 to 1.4. The class also mirrors CMU 15-213, Spring 2026, the Overview lecture and the L0 C Programming Lab. The environment is Linux on x86-64, in a container or a virtual machine, with gcc and clang, gdb, and make.
+
+By the end of the class you should be able to do six things. First, run each stage of the toolchain by hand, meaning preprocess, compile to assembly, assemble, and link, and say what each output file contains. Second, tell which stage produced a given error message. Third, sketch the hardware a program runs on, meaning CPU, buses, memory and disk, and trace hello through it. Fourth, state what the C abstract machine is, and why the compiler may delete, reorder or fold your code under the as-if rule. Fifth, distinguish implementation-defined, unspecified and undefined behaviour. Sixth, build with sensible warnings and sanitizers, and drive make and gdb.
+
+The unit rules file adds two more goals: build with warnings and debug info on by default, meaning the C17 standard, all warnings, extra warnings, pedantic warnings, debug info, and optimisation level two, and read a warning as a probable bug; and write a small CMake lists file with targets, then step through a program in gdb using break, step, print, examine memory, and backtrace.
+
+Checklist for part one. You should be able to name the course this class mirrors, the textbook sections it maps to, and the six things you will be able to do at the end.
+
+Part two. Motivation: a program is bits plus context.
+
+The slide shows the classic hello world program. It includes the standard input-output header, defines main taking no arguments, calls printf with the string hello comma world followed by a newline, and returns zero.
+
+On disk this file is nothing but a sequence of bytes. The first eight bytes are the ASCII codes of the characters of the word hash include. The hash sign is 35 in decimal, hex two three. The letter i is 105, hex six nine. The letter n is 110, hex six E. The letter c is 99, hex six three. The letter l is 108, hex six C. The letter u is 117, hex seven five. The letter d is 100, hex six four. The letter e is 101, hex six five.
+
+The key idea, from CS:APP section 1.1: the same bytes can be text, an integer, a floating-point number, or a machine instruction. Only the context, meaning the program that reads them, decides which. This is the thread that runs through the whole course.
+
+Checklist for part two. You should be able to say why a file of bytes has no meaning by itself, and give the hex code of at least one character of the word include.
+
+Part three. The compilation system.
+
+The slide draws the pipeline from CS:APP section 1.2. The source file hello dot c enters the preprocessor, called cpp. The preprocessor writes hello dot i, which is still text. That file enters the compiler proper, called cc1, which writes hello dot s, assembly text. That file enters the assembler, called as, which writes hello dot o, a relocatable object file. Finally the linker, called ld, takes hello dot o together with the C library, which supplies puts and the startup code, and writes hello, an executable object file.
+
+Three things to take from the picture. First, gcc itself is only a driver: it runs these programs in order, and you can watch it do so with the dash v option, for verbose. Second, everything is text up to hello dot s; from hello dot o onward, the files are binary. Third, each arrow in the pipeline is a place where a different kind of error can appear.
+
+Three point one. Running each stage by hand.
+
+The sequence is five commands. First, run gcc with dash capital E on hello dot c, writing hello dot i: preprocess only, so headers are pasted in and macros expanded. Second, run gcc with dash capital S and optimisation level two on hello dot i, writing hello dot s: compile to assembly text. Third, run gcc with dash c on hello dot s, writing hello dot o: assemble to a relocatable object. Fourth, run gcc on hello dot o with output hello: link with the C library and the startup files. Fifth, run the program.
+
+Then inspect each file. Hello dot i, inspected with a line count or an editor, shows hundreds of lines from the standard input-output header, and then your four lines at the end. Hello dot s, in an editor, shows instructions plus assembler directives such as dot text and dot globl. Hello dot o, inspected with nm or objdump with disassembly and relocations, shows machine code, but puts is still undefined, marked with a capital U. The final executable, inspected with objdump or ldd, has its addresses filled in and a dynamic link to the shared C library.
+
+Three point two. What the compiler stage produces.
+
+The slide shows typical gcc output at optimisation level two on Linux, in AT and T syntax, with directives trimmed. In words, main does six things. It subtracts 8 from the stack pointer, to keep the stack aligned. It loads the address of the string constant, computed relative to the instruction pointer, into register rdi, the first argument register. It calls puts through the procedure linkage table. It clears register eax with an exclusive-or of the register with itself, which is how it returns zero. It adds 8 back to the stack pointer. And it returns. The string constant itself is stored as hello comma world, with no newline.
+
+Four observations. One: gcc replaced the call to printf with a string ending in newline by a call to puts with the string. The observable output is the same and the call is cheaper. That is the as-if rule at work. Two: the newline vanished from the string because puts adds one itself. Three: register rdi carries the first argument, by the System V calling convention, which is class 06. Four: the call goes through a stub in the procedure linkage table that the dynamic linker patches; that is class 07.
+
+Three point three. The preprocessor is textual.
+
+The slide defines two macros. The first, SQUARE of x, expands to x times x with no parentheses. Applied to 1 plus 2, the text becomes 1 plus 2 times 1 plus 2, which evaluates to 5, not 9, because multiplication binds tighter. The second, MAX of a and b, is properly parenthesised: if a is greater than b, it yields a, otherwise b. But when called as MAX of i plus plus and zero, with i starting at 3, the argument i plus plus appears twice in the expansion, so i is incremented twice.
+
+The lessons. The preprocessor knows tokens, not types or values. Parenthesise every parameter and the whole body, so SQUARE should be the product of x in parentheses with x in parentheses, all in parentheses. Side effects in arguments run once per use of the parameter, so prefer static inline functions in C or constexpr functions in C plus plus. And the dash capital E option shows exactly what the compiler will see.
+
+The pitfall on this slide: a missing header is a preprocessor error. The message reads fatal error, foo dot h, no such file or directory. It stops the build before any C is parsed.
+
+Three point four. Assembler and linker: symbols left open, then resolved.
+
+Running nm on hello dot o lists two symbols. Main is at offset zero, marked capital T, meaning defined in this object's text section. Puts is marked capital U, meaning referenced but undefined. For that call, the assembler left a relocation entry, which says in effect: patch this call once you know where puts lives.
+
+The linker then does four jobs. It merges sections from all objects and libraries. It picks one definition per symbol. It assigns run-time addresses. And it patches every relocation. It also adds the startup code, the symbol called start, which sets up the stack and calls main.
+
+Two error messages belong to the linker: undefined reference to foo, and multiple definition of foo. In both cases every file compiled fine on its own; the problem only appears when the pieces are put together.
+
+Finally the loader, meaning the execve system call plus the dynamic linker ld-linux dot so, maps the executable into memory and resolves calls into shared libraries. The full story is class 07.
+
+The rules file sums up this part as one chain: hello dot c goes through the preprocessor, which does macro expansion and include splicing, to hello dot i; the compiler proper turns it into hello dot s; the assembler turns that into the relocatable object hello dot o; and the linker, adding the crt startup objects and the C library, produces the executable.
+
+Checklist for part three. You should be able to name the four tools gcc drives, the file each produces, the option that stops after each stage, and which file first contains machine code and which first has final addresses. You should be able to explain why nm shows puts as undefined when the source calls printf.
+
+Part four. The machine under the program.
+
+The slide draws the hardware of CS:APP section 1.4.1. Inside the CPU there are four boxes: the program counter, the register file, the arithmetic and logic unit, and the bus interface. The bus interface connects by the system bus to an I O bridge. The I O bridge connects by the memory bus to main memory, which is DRAM. Below the bridge runs the I O bus, which connects three devices: a USB controller for the mouse and keyboard, a graphics adapter, and the disk or SSD, where the hello program lives.
+
+Running hello goes like this. The shell reads the command from the keyboard. The operating system copies the program's code and data from disk to DRAM, using direct memory access, which bypasses the CPU. The CPU fetches instructions at the program counter. And the bytes of the string travel from memory to the display.
+
+Four point one. Fetch, decode, execute, and why caches matter.
+
+The program counter, called rip on x86-64, holds the address of the next instruction. The CPU repeats a loop: fetch at the program counter, decode, execute, update the program counter.
+
+An instruction only does a few simple things: load from memory into a register, store a register to memory, operate on registers, or jump.
+
+Most of the time is spent moving bytes, not computing: from disk to DRAM, from DRAM to cache, from cache to registers. Larger storage is slower per byte accessed, so machines keep small, fast copies of the data in use. Those copies are caches; see CS:APP sections 1.5 to 1.6, and class 08.
+
+The operating system sits between the program and this hardware. Processes, virtual memory and files are its abstractions; see CS:APP section 1.7 and classes 10 to 12.
+
+The key idea: there are two models of the same program. The hardware model has bytes, registers and instructions. The language model has objects, values and the abstract machine. This course keeps both in view.
+
+Checklist for part four. You should be able to sketch the CPU, buses, memory and disk, trace hello through them, and state the fetch, decode, execute loop. You should be able to say why most of the time goes into moving bytes.
+
+Part five. The C abstract machine.
+
+The C standard does not describe x86-64. It describes an abstract machine: objects with types and lifetimes, values, and evaluation rules. The reference is C17 section 5.1.2.3, Program execution.
+
+Observable behaviour is all that a conforming implementation must reproduce. It has three parts: accesses to volatile objects; the data written to files when the program ends; and the input and output dynamics of interactive devices.
+
+The as-if rule: the compiler may emit any code whose observable behaviour matches some allowed execution of the abstract machine. So variables may live only in registers, loops may be folded, calls may be inlined or replaced, as when printf becomes puts, and stores may be reordered or removed. The same idea runs C plus plus, in the section of the C plus plus standard called intro dot abstract.
+
+The rules file adds the object model. Every object has a storage duration. Automatic storage is what the hardware puts on the stack. Static storage is what it puts in the data and bss sections. Allocated storage comes from malloc. And thread storage is per thread. The abstract machine has objects, not a stack or a heap; the stack and the heap are how the hardware implements them.
+
+Five point one. The as-if rule in action.
+
+The slide shows two small functions and gcc 15.2 output at optimisation level two.
+
+The first function, sum45, starts a variable x at zero, loops i from zero while i is less than 10, adds i to x on each pass, and returns x. The compiled code is two instructions: move the constant 45 into register eax, and return. The loop has no observable effect except its result, so the result is computed at compile time and the loop is folded away. Zero plus one plus two up to nine is 45.
+
+The second function, gt, takes an int x and returns whether x plus 1 is greater than x. The compiled code is: move the constant 1 into eax, and return. Always true. The reason is that x plus 1 overflows when x is INT MAX, the largest int, and signed overflow is undefined behaviour. The compiler assumes it never happens, and for every x where it does not happen, x plus 1 really is greater than x. So the answer is always 1.
+
+The rules file shows a third example of the same kind: a function called spin that adds the numbers from zero to n minus 1 into an accumulator, and then returns zero instead of the accumulator. Since the accumulator is never used, the whole loop is dead code at optimisation level two, and the compiler may delete it.
+
+And a fourth: in hello world, at optimisation level two, gcc usually emits puts in place of printf, by the as-if rule.
+
+Checklist for part five. You should be able to state the as-if rule, name the three parts of observable behaviour, and give two transformations the rule allows. You should be able to explain why gt compiles to return 1 for a signed int.
+
+Part six. Three kinds of the standard does not say exactly.
+
+The slide's table has three rows; here they are one by one.
+
+First, implementation-defined behaviour. Each implementation picks a behaviour and documents it. Examples: the size of int; whether plain char is signed; and right shift of a negative int, which is implementation-defined before C23.
+
+Second, unspecified behaviour. Several behaviours are allowed, and the implementation need not document which one it uses, nor be consistent. Example: the order of evaluation of function arguments. In a call f of g and h, either g or h may run first.
+
+Third, undefined behaviour, or UB. The standard imposes no requirements at all on the whole execution. Examples: signed overflow; out-of-bounds access; use after free; a data race; dereferencing a null pointer.
+
+The pitfall: UB is not whatever the hardware does. The optimiser reasons assuming that UB never occurs, so the effect can appear far from the faulty line, or only at optimisation level two. Class 03 is devoted to it.
+
+Six point one. Hardware view against abstract-machine view.
+
+The slide compares six concepts in the two views.
+
+Memory. On the hardware it is a flat array of bytes, with any address valid to form. In the abstract machine it is distinct objects, each with a type, a size and a lifetime.
+
+Pointer. On the hardware, a 64-bit integer. In the abstract machine, something that refers into one object, or one past its end.
+
+Adding two ints. On the hardware the sum wraps modulo 2 to the power 32. In the abstract machine, overflow is undefined behaviour.
+
+An uninitialised local variable. On the hardware it holds whatever was in the register or stack slot. In the abstract machine it has an indeterminate value, and reading it may be undefined behaviour.
+
+Instruction order. On the hardware, the core executes out of order. In the abstract machine there are sequenced-before relations, plus the as-if rule.
+
+Threads. On the hardware, there is cache coherence and total store order. In the abstract machine, a data race implies undefined behaviour; that is classes 14 and 15.
+
+The key idea: write code that is correct for the abstract machine; use the hardware model to predict its cost.
+
+Checklist for part six. You should be able to define and give an example of each of the three categories, and classify these three: the order of argument evaluation, which is unspecified; the size of long, which is implementation-defined; and reading element 10 of an array of ten ints, which is undefined. You should be able to compare the two views for memory, pointers, integer addition and threads.
+
+Part seven. The tools you should use every day.
+
+Seven point one. Build flags.
+
+There are two builds. The development build runs gcc with the C17 standard, all warnings, extra warnings, pedantic warnings, debug info, optimisation level one, the address and undefined-behaviour sanitizers, and the option that keeps the frame pointer. The release-style build uses the C17 standard, all warnings, extra warnings, and optimisation level two.
+
+What each piece does. All warnings plus extra warnings catch implicit declarations, sign comparisons, unused results and format mismatches. Treat new warnings as bugs, and turn on warnings-as-errors in continuous integration, though not while you are exploring. Debug info, the dash g option, adds DWARF information: line numbers and variable names for gdb; it does not change the generated code. The sanitizers add run-time checks for memory errors and many kinds of UB; class 03 covers them; they are not for release builds. Some warnings only fire with optimisation on, because they need data-flow analysis, for example the maybe-uninitialised warning; so compile at both optimisation level zero and level two. For C plus plus, use the same flags with g plus plus and the C plus plus 20 standard.
+
+On optimisation levels, the rules file adds this. Level zero keeps every variable in memory. That is good for gdb, but misleading about real cost. Level two is the level to read and to measure.
+
+On headers: declarations, such as extern int f of int, go in headers; exactly one definition per program goes in a dot c file. The word static at file scope gives a name internal linkage.
+
+Seven point two. Make: rebuild only what changed.
+
+The slide's makefile sets the compiler variable to gcc and the flags variable to the C17 standard, all warnings, extra warnings, debug info and optimisation level one. It then has four rules. The program depends on main dot o and queue dot o, and its recipe links them. Main dot o depends on main dot c and queue dot h, and its recipe compiles main dot c with dash c. Queue dot o depends on queue dot c and queue dot h, and compiles queue dot c. And clean removes the program and all object files.
+
+The mechanics. A rule is a target, a colon, its prerequisites, and then a recipe; each recipe line must start with a tab character, not spaces. Make rebuilds a target when a prerequisite is newer, comparing timestamps. Inside a recipe, the automatic variable dollar at stands for the target, and dollar caret stands for all prerequisites. If you forget queue dot h as a prerequisite, changing the header leaves stale objects; the fix is to let the compiler write the dependencies, with the dash capital M M D and dash capital M P options. Larger projects let CMake generate the build; that is class 07.
+
+Seven point three. CMake, from the rules file.
+
+A CMake project defines targets, with add executable and add library. Properties flow through target compile options, target compile features and target link libraries, each with a scope of private, public or interface. Private means the setting applies to building this target only. Public means it applies to this target and to everything that links against it. Interface means it applies only to the targets that link against it. Builds are out of source: configure with cmake, giving the source directory as dot and the build directory as build, then build with cmake dash dash build.
+
+The minimal CMake lists file in the rules file does five things in order: require CMake version 3.20; declare a project named demo using C and C plus plus; add an executable called hello from hello dot c; give it the C17 standard as a private compile feature; and give it all, extra and pedantic warnings as private compile options. The trap it avoids: setting flags through the global C flags string instead of per-target properties.
+
+Seven point four. gdb: watch the machine run your program.
+
+A typical session goes in this order. Start gdb on the program. Set a breakpoint at main, or at a file and line, such as queue dot c line 42. Run, with any arguments. Then use next to step over a line, step to step into a call, print to evaluate a C expression such as the structure a pointer q points to, and the examine command to dump memory, for example four giant words in hex starting at the stack pointer. Info registers shows registers such as rip and rsp. Backtrace shows the call chain. Disassemble shows the assembly of the current function. And stepi executes one machine instruction.
+
+Five notes. Build with debug info; at optimisation level two, variables may show as optimized out, which is the as-if rule again. The examine command takes a count, a format, and a unit: formats include x for hex, d for decimal, s for string and i for instructions; units are b for byte, h for half word, w for word of four bytes, and g for giant word of eight bytes. Layout asm and layout regs show source, assembly and registers side by side. Set disassembly flavor intel switches syntax, though the course uses AT and T, like CS:APP. And a crash under gdb stops at the faulting instruction, so backtrace gives you the call chain.
+
+Checklist for part seven. You should be able to list the development and release flags and say what each does, explain why make needs the header as a prerequisite, explain private against public in target link libraries, and say what examine eight x b at the stack pointer prints, which is eight bytes in hex starting at the stack pointer.
+
+Part eight. Worked exercise: which stage failed?
+
+For each message, name the stage, meaning preprocessor, compiler, assembler, linker or run time, and the fix. Think about each before the answer.
+
+Message one: fatal error, queue dot h, no such file or directory. Answer: the preprocessor. Add an include directory with dash capital I, or fix the include path.
+
+Message two: error, implicit declaration of function q new, in C99 and later. Answer: the compiler. Include the header that declares q new.
+
+Message three: undefined reference to q free. Answer: the linker. Either queue dot o, or the library, is missing from the link line, or the function was never defined.
+
+Message four: multiple definition of count, where a global is defined in a header that is included twice. Answer: the linker. Put an extern declaration of int count in the header, and define it in exactly one dot c file.
+
+Message five: segmentation fault, core dumped. Answer: run time. The operating system killed the process for an invalid memory access. Rerun under gdb, or build with the address sanitizer.
+
+Checklist for part eight. Given any of these five messages, you should be able to name the stage and the fix without hesitation.
+
+Pitfalls.
+
+The error is saying it works at optimisation level zero, so it is correct. The correction is that UB often only shows at level two; it printed the right answer proves nothing, because UB can look correct at one optimisation level and break at another.
+
+The error is ignoring warnings. The correction is to build with all and extra warnings, which flag most beginner bugs before the program runs.
+
+The error is reading assembly from optimisation level zero as if it were the real program. The correction is that level zero spills every variable to the stack; read level one or level two output.
+
+The error is writing function-like macros and passing them arguments with side effects. The correction is to use static inline functions in C or constexpr functions in C plus plus.
+
+The error is putting definitions of globals, not just declarations, in headers. The correction is an extern declaration in the header and one definition in one source file.
+
+The error is assuming the size of long is 8 everywhere. The correction is that it is 4 on 64-bit Windows, which uses the LLP64 model; use the fixed-width types from stdint dot h when width matters.
+
+The error is calling a function with no prototype in scope. The correction is to declare it first; C17 still accepts old-style declarations, and C23 removes them.
+
+The error is printing a size t value with the percent d conversion. The correction is that the wrong format for the type is undefined behaviour; use the z u conversion.
+
+The error is setting flags with the global C flags string in CMake. The correction is per-target properties.
+
+The error is forgetting that falling off the end of a function without a return gives zero only for main. The correction is to return explicitly everywhere else.
+
+Spoken fact sheet. Pause after each prompt, say the answer, then listen.
+
+Prompt one: the four stages and their files. Answer: preprocessor gives dot i, compiler gives dot s, assembler gives dot o, linker gives the executable.
+
+Prompt two: the options that stop after each stage. Answer: dash capital E after preprocessing, dash capital S after compiling, dash c after assembling.
+
+Prompt three: the as-if rule. Answer: the compiler may emit any code whose observable behaviour matches some allowed execution of the abstract machine.
+
+Prompt four: observable behaviour. Answer: volatile accesses, data written to files at program end, and interactive input and output.
+
+Prompt five: hash in ASCII. Answer: 35 decimal, hex two three.
+
+Prompt six: int addition on the hardware. Answer: it wraps modulo 2 to the power 32; in the abstract machine, signed overflow is undefined.
+
+Prompt seven: sum of zero through nine. Answer: 45, which is why sum45 compiles to a constant.
+
+Prompt eight: the three categories. Answer: implementation-defined is documented; unspecified need not be documented nor consistent; undefined imposes no requirements at all.
+
+Prompt nine: size of long on 64-bit Windows. Answer: 4 bytes, under LLP64.
+
+Prompt ten: the units of the gdb examine command. Answer: b one byte, h two bytes, w four bytes, g eight bytes.
+
+Implementation routines, described.
+
+Routine one, inspecting every phase. Take one source file. Preprocess it and count the lines, noticing your code at the very end. Compile it to assembly at optimisation level two and look for the call to puts in place of printf. Assemble it and list its symbols, noticing main as defined and puts as undefined. Link it and run it. The trap: reading the level zero assembly and believing it reflects the optimised program.
+
+Routine two, a two-file program under make. Write a header that declares a queue interface, a source file that defines it, and a main file that uses it. Give each object rule its header as a prerequisite, or let the compiler generate dependencies. Change the header and check that both objects rebuild. The trap: recipe lines indented with spaces instead of a tab.
+
+Routine three, a CMake target. Declare the project, add one executable, set the language standard as a compile feature and the warnings as compile options, both private to the target. Configure out of source into a build directory, then build. The trap: global flag strings that leak into every target.
+
+Routine four, a gdb session on a crash. Build with debug info and the frame pointer kept. Run under gdb until it stops at the faulting instruction. Take a backtrace, print the suspicious pointer, examine the memory near the stack pointer, and step instruction by instruction if needed. The trap: trusting variable values at optimisation level two, where they may be optimized out.
+
+Reading route and lab.
+
+Main book: CS:APP third edition, chapter 1, A Tour of Computer Systems, sections 1.1 to 1.4; skim sections 1.5 to 1.10.
+
+Kernighan and Ritchie, The C Programming Language, second edition, chapters 1 to 4, with exercise solutions in Tondo and Gimpel, The C Answer Book, for those same chapters.
+
+Gustedt, Modern C, Levels 0 and 1, chapters 1 to 8.
+
+Seacord, Effective C, chapter 1, Getting Started with C, and chapter 2, Objects, Functions, and Types.
+
+Scott, Professional CMake, chapters 1 to 4, Introduction, Setting Up A Project, and Building Simple Targets, and chapter 14, Compiler And Linker Essentials. The slides mark the exact chapter as to be confirmed.
+
+The GCC manual, the page Options Controlling the Kind of Output.
+
+Lab 01 lives in the Labs folder, under lab 01 toolchain abstract machine. It has three pieces: CS 61 Pset 0, a C plus plus warm-up, ungraded, with solutions provided; the CMU 15-213 L0 C Programming Lab, a queue in C, linked from the January 13 Overview row of the Spring 2026 schedule; and selected Kernighan and Ritchie exercises from chapters 1 to 4, checked against Tondo and Gimpel. Build every exercise with this class's flags; the lab readme gives the measurable target and the deliverable. Before starting, run preprocess, compile to assembly and assemble on one of your files, and read each output.
+
+Self-test. Pause after each question and answer it aloud before moving on.
+
+Question one. Which file in the pipeline first contains machine code? Which first has final addresses? Pause.
+
+Question two. Why does nm on hello dot o show puts as undefined, even though the source calls printf? Pause.
+
+Question three. State the as-if rule, and give two transformations it allows. Name two things the compiler may not change. Pause.
+
+Question four. Why may gcc compile return x plus 1 greater than x to return 1 for a signed int x, but not for an unsigned x? Pause.
+
+Question five. Classify: the order of argument evaluation; the size of long; reading element 10 of an array of ten ints. Pause.
+
+Question six. A header change does not trigger a rebuild. What is wrong in the makefile? Pause.
+
+Question seven. What does examine eight x b at the stack pointer print in gdb? Pause.
+
+Question eight. What does optimisation level zero hide about the cost of a loop that level two reveals? Pause.
+
+Question nine. What is the difference between private and public in target link libraries? Pause.
+
+Question ten. Where in the abstract machine is the stack? Where is it in the hardware? Pause.
+
+Brief answers. One: hello dot o first has machine code; the executable first has final addresses. Two: gcc replaced printf with puts under the as-if rule, and the call is resolved only at link time. Three: any code with the same observable behaviour; folding loops and replacing calls; it may not change volatile accesses or the output. Four: unsigned addition wraps by definition, so for the maximum value x plus 1 is zero and the comparison is false; signed overflow is UB and assumed never to happen. Five: unspecified, implementation-defined, undefined. Six: the header is missing from the prerequisites. Seven: eight bytes in hex starting at the stack pointer. Eight: level zero keeps every variable in memory, so the loop looks dominated by loads and stores it would not really have. Nine: private applies only to this target; public also propagates to its users. Ten: the abstract machine has no stack, only objects with automatic storage duration; the hardware implements those on the stack.
+
+Glossary.
+
+Driver: the gcc program, which runs the preprocessor, compiler, assembler and linker in order.
+
+Preprocessor: the textual stage that splices includes and expands macros, knowing tokens but not types.
+
+Relocatable object: the dot o file, machine code with unresolved symbols and relocation entries.
+
+Relocation entry: a note left by the assembler saying which address to patch once a symbol is placed.
+
+Linker: the tool that merges sections, picks one definition per symbol, assigns addresses and patches relocations.
+
+Loader: execve plus the dynamic linker, which maps the executable into memory and resolves shared-library calls.
+
+Procedure linkage table: the stub through which calls to shared-library functions go, patched by the dynamic linker.
+
+Program counter: the register holding the address of the next instruction, rip on x86-64.
+
+Abstract machine: the model the C standard uses to define behaviour, made of objects, values and evaluation rules.
+
+Observable behaviour: volatile accesses, final file contents, and interactive input and output.
+
+As-if rule: permission to emit any code with the same observable behaviour.
+
+Implementation-defined behaviour: a choice the implementation must document.
+
+Unspecified behaviour: a choice among allowed options, neither documented nor necessarily consistent.
+
+Undefined behaviour: an execution on which the standard imposes no requirements.
+
+Storage duration: automatic, static, allocated, or thread.
+
+Internal linkage: what static at file scope gives a name, making it invisible to other files.
+
+Sanitizer: a compiler option that adds run-time checks for memory errors or undefined behaviour.
+
+DWARF: the debug-info format that dash g adds.
+
+The whole topic in five lines.
+
+One: gcc drives four tools, preprocessor, compiler, assembler and linker, and each stage has its own error vocabulary, so knowing which one complained halves the debugging time.
+
+Two: the hardware is a program counter, registers, an arithmetic unit, buses, DRAM and disk, and programs spend most of their time moving bytes.
+
+Three: the C standard specifies an abstract machine, and the compiler only preserves observable behaviour; that is the as-if rule.
+
+Four: undefined behaviour removes all requirements, and the optimiser exploits that, so it works at level zero proves nothing.
+
+Five: build every day with all and extra warnings, debug info and sanitizers, and use make and gdb to see the machine run your program.

@@ -1,0 +1,913 @@
+% =============================================================================
+% L09 --- Dynamic memory allocation: writing a malloc. Exercise list with answer key.
+% Built from the MPE list template (econometria-avancada-01-mpe/Listas/lista-L05-book-exercises.tex).
+%
+% ONE SOURCE, TWO PDFs (run from Listas/, each twice):
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L09-malloc.tex
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L09-malloc-gabarito "\def\buildkey{}\input{lista-L09-malloc.tex}"
+% Check: pdffonts <pdf> -> every font Type 1, uni = yes.
+% Numbers: python Listas/check/L09-check.py ; programs: Listas/check/L09/ (build line in each file).
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{C and C++ through Computer Systems}
+\newcommand{\listatema}{L09 --- Dynamic memory allocation: writing a malloc}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L09\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\bloco}[3]{\bigskip\noindent
+  {\large\bfseries\color{blue!55!black}Block #1 --- #2}\hfill\textit{(#3)}\par
+  \noindent\rule{\linewidth}{0.3pt}\smallskip}
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+\setlength{\emergencystretch}{3em}   % long \texttt runs in the solutions
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+
+\lstset{language=C,basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,
+  breaklines=true,showstringspaces=false,frame=single,framerule=0.3pt,rulecolor=\color{black!30},
+  xleftmargin=1.5em,framexleftmargin=1.5em,numberstyle=\tiny\color{black!50},upquote=true,
+  literate={§}{{\S}}1 {~}{{\textasciitilde}}1}
+\lstdefinestyle{book}{numbers=left}
+\lstdefinestyle{code}{basicstyle=\ttfamily\footnotesize}
+
+% Short names for the books
+\newcommand{\csapp}{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (Global Edition, the copy on disk)}
+\newcommand{\knr}{Kernighan and Ritchie, \textit{The C Programming Language}, 2nd ed.}
+\newcommand{\tcpl}{Stroustrup, \textit{The C++ Programming Language}, 3rd ed.}
+
+% CS:APP Sec. 9.9.12: the simple allocator, reproduced for every exercise that refers to it.
+\newcommand{\csappallocator}{%
+\textit{From CS:APP \S9.9.12 ``Putting It Together: Implementing a Simple Allocator'' (printed pp.~890--897 [PDF
+pp.~890--897]):} ``Our allocator uses a model of the memory system provided by the \texttt{memlib.c} package shown in
+Figure 9.41. [\ldots] The \texttt{mem\_init} function models the virtual memory available to the heap as a large
+double-word aligned array of bytes. The bytes between \texttt{mem\_heap} and \texttt{mem\_brk} represent allocated
+virtual memory. The bytes following \texttt{mem\_brk} represent unallocated virtual memory. The allocator requests
+additional heap memory by calling the \texttt{mem\_sbrk} function, which has the same interface as the system's
+\texttt{sbrk} function, as well as the same semantics, except that it rejects requests to shrink the heap. [\ldots] The
+allocator uses the block format shown in Figure 9.39. The minimum block size is 16 bytes. The free list is organized as
+an implicit free list, with the invariant form shown in Figure 9.42. The first word is an unused padding word aligned to
+a double-word boundary. The padding is followed by a special \emph{prologue block}, which is an 8-byte allocated block
+consisting of only a header and a footer. The prologue block is created during initialization and is never freed.
+Following the prologue block are zero or more regular blocks that are created by calls to \texttt{malloc} or
+\texttt{free}. The heap always ends with a special \emph{epilogue block}, which is a zero-size allocated block that
+consists of only a header. The prologue and epilogue blocks are tricks that eliminate the edge conditions during
+coalescing. The allocator uses a single private (\texttt{static}) global variable (\texttt{heap\_listp}) that always
+points to the prologue block.''
+\par\smallskip\noindent Figure 9.39, ``Format of heap block that uses a boundary tag'': header word = block size (bits
+31--3) $|$ a/f (bits 2--0; a = 001: Allocated, a = 000: Free); payload (allocated block only); padding (optional);
+footer word = a copy of the header. Figure 9.42, ``Invariant form of the implicit free list'': start of heap,
+padding word, prologue block (8/1 header, 8/1 footer), regular blocks 1 \ldots $n$ (each hdr \ldots{} ftr), epilogue
+block header 0/1, double-word aligned; \texttt{static char *heap\_listp} points into the prologue.
+\par\smallskip\noindent Figure 9.41, \texttt{memlib.c}: Memory system model.
+\lstinputlisting[style=book,basicstyle=\ttfamily\scriptsize]{check/L09/memlib.c}
+\noindent Figures 9.43--9.47 (\texttt{code/vm/malloc/mm.c}): constants and macros; \texttt{mm\_init};
+\texttt{extend\_heap}; \texttt{mm\_free} and \texttt{coalesce}; \texttt{mm\_malloc}.
+\lstinputlisting[style=book,basicstyle=\ttfamily\scriptsize]{check/L09/mm_book.c}}
+
+% K&R Sec. 8.7: the storage allocator, reproduced for every exercise that refers to it.
+\newcommand{\knrallocator}{%
+\textit{From K\&R \S8.7 ``Example---A Storage Allocator'' (printed pp.~185--189 [PDF pp.~199--203]):} ``Rather than
+allocating from a compiled-in fixed-sized array, \texttt{malloc} will request space from the operating system as
+needed. Since other activities in the program may also request space without calling this allocator, the space that
+\texttt{malloc} manages may not be contiguous. Thus its free storage is kept as a list of free blocks. Each block
+contains a size, a pointer to the next block, and the space itself. The blocks are kept in order of increasing storage
+address, and the last block (highest address) points to the first. [\ldots] If the block being freed is adjacent to a
+free block on either side, it is coalesced with it into a single bigger block [\ldots] The pointer returned by
+\texttt{malloc} points at the free space, not at the header itself. [\ldots] The variable \texttt{base} is used to get
+started. If \texttt{freep} is \texttt{NULL}, as it is at the first call of \texttt{malloc}, then a degenerate free list
+is created; it contains one block of size zero, and points to itself. [\ldots] The UNIX system call \texttt{sbrk(n)}
+returns a pointer to \texttt{n} more bytes of storage. \texttt{sbrk} returns \texttt{-1} if there was no space, even
+though \texttt{NULL} would have been a better design.'' The book's code, in order (pp.~186--188):
+\lstinputlisting[style=book,basicstyle=\ttfamily\scriptsize]{check/L09/kr_book.c}}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\sloppy\noindent\textbf{Instructions.} Eleven questions on Unit 09 (\texttt{rules/09\_malloc.md}, deck
+\texttt{Aula/class-09/class-09-malloc.tex}): block formats and minimum block sizes, the CS:APP implicit-list allocator
+(first fit, splitting, boundary tags, footer elision), segregated storage and placement policies, the K\&R free-list
+allocator, a C++ pool allocator and a debugging allocator. Ten are real book exercises (CS:APP 3e ch.~9, K\&R 2e
+ch.~8, TC++PL 3e ch.~19), reproduced verbatim from the PDFs; whatever a statement refers to (a figure, a section's
+code, an earlier problem) follows it in a \emph{Referenced material} block. Question~11 is an original exercise,
+marked as such, for the debugging allocator of CS~61 Pset~1, which the books do not drill. Every number in the
+solutions is asserted by \texttt{Listas/check/L09-check.py}; every program is in \texttt{Listas/check/L09/} and was
+compiled and run with MSYS2 gcc/g++ 15.2 on Windows x86-64. Show your steps.\par}
+
+% =============================================================================
+\bloco{1}{Block formats and minimum block sizes}{CS:APP \S9.9.6--9.9.13 \,\textbullet\, Questions 1--3}
+
+% ---------------------------------------------------------------- Q1
+\questao{Block sizes and headers in an implicit free list.}
+\fonte{\csapp, ch.~9 ``Virtual Memory'', \S9.9.6, Practice Problem~9.6, printed p.~885 [PDF p.~885]; answer in the
+book, ``Solutions to Practice Problems'', p.~919.}
+
+Determine the block sizes and header values that would result from the following sequence of \texttt{malloc}
+requests. Assumptions: (1) The allocator maintains double-word alignment and uses an implicit free list with the
+block format from Figure 9.35. (2) Block sizes are rounded up to the nearest multiple of 8 bytes.
+
+\begin{center}\small
+\begin{tabular}{lcc}
+\toprule
+Request & Block size (decimal bytes) & Block header (hex)\\
+\midrule
+\texttt{malloc(2)} & \underline{\hspace{1.5cm}} & \underline{\hspace{1.5cm}}\\
+\texttt{malloc(9)} & \underline{\hspace{1.5cm}} & \underline{\hspace{1.5cm}}\\
+\texttt{malloc(15)} & \underline{\hspace{1.5cm}} & \underline{\hspace{1.5cm}}\\
+\texttt{malloc(20)} & \underline{\hspace{1.5cm}} & \underline{\hspace{1.5cm}}\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{refmaterial}
+\textit{From CS:APP \S9.9.6 ``Implicit Free Lists'' (pp.~883--884):} ``In this case, a block consists of a one-word
+\emph{header}, the payload, and possibly some additional \emph{padding}. The header encodes the block size (including
+the header and any padding) as well as whether the block is allocated or free. If we impose a double-word alignment
+constraint, then the block size is always a multiple of 8 and the 3 low-order bits of the block size are always zero.
+Thus, we need to store only the 29 high-order bits of the block size, freeing the remaining 3 bits to encode other
+information. In this case, we are using the least significant of these bits (the \emph{allocated bit}) to indicate
+whether the block is allocated or free. For example, suppose we have an allocated block with a block size of 24
+(\texttt{0x18}) bytes. Then its header would be \texttt{0x00000018 | 0x1 = 0x00000019}.'' Figure 9.35, ``Format of a
+simple heap block'': a 32-bit header word, bits 31--3 = block size, bits 2--1 = 0 0, bit 0 = a (a = 1: Allocated,
+a = 0: Free); then the payload (allocated block only) and padding (optional). ``\texttt{malloc} returns a pointer to the
+beginning of the payload''; ``The block size includes the header, payload, and any padding.''
+\end{refmaterial}
+\resolespaco
+
+\begin{sol}
+\begin{notacao}
+  \item $r$: requested payload bytes; $h = 4$: header bytes; block size $s = \lceil (r + h)/8 \rceil \cdot 8$.
+  \item Header $= s \mathbin{|} 1$ (the allocated bit; $s$ is a multiple of 8, so its low 3 bits are free).
+\end{notacao}
+\passo{1, size}{$2+4 = 6 \to 8$; $9+4 = 13 \to 16$; $15+4 = 19 \to 24$; $20+4 = 24 \to 24$ (already aligned).}
+\passo{2, header}{$8 \mathbin{|} 1 = \texttt{0x9}$; $16 \mathbin{|} 1 = \texttt{0x11}$; $24 \mathbin{|} 1 = \texttt{0x19}$ (twice).}
+
+\textbf{Answer.} \texttt{malloc(2)}: 8, \texttt{0x9}; \texttt{malloc(9)}: 16, \texttt{0x11}; \texttt{malloc(15)}: 24,
+\texttt{0x19}; \texttt{malloc(20)}: 24, \texttt{0x19}. Agrees with the book (p.~919). Note the internal fragmentation:
+\texttt{malloc(2)} uses an 8-byte block (75\,\% overhead); \texttt{malloc(15)} and \texttt{malloc(20)} get the same
+block.
+\refbib{\texttt{rules/09\_malloc.md}, ``Implicit free list'', ``Fragmentation''; deck frames ``Block format: header,
+payload, footer'' and ``Fragmentation''; CS:APP \S9.9.6.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Minimum block size of an implicit-list allocator.}
+\fonte{\csapp, ch.~9, \S9.9.11, Practice Problem~9.7, printed pp.~888 and 890 [PDF pp.~888 and 890]; answer in the
+book, p.~919.}
+
+Determine the minimum block size for each of the following combinations of alignment requirements and block formats.
+Assumptions: Implicit free list, zero-size payloads are not allowed, and headers and footers are stored in 4-byte
+words.
+
+\begin{center}\small
+\begin{tabular}{lllc}
+\toprule
+Alignment & Allocated block & Free block & Minimum block size (bytes)\\
+\midrule
+Single word & Header and footer & Header and footer & \underline{\hspace{1.5cm}}\\
+Single word & Header, but no footer & Header and footer & \underline{\hspace{1.5cm}}\\
+Double word & Header and footer & Header and footer & \underline{\hspace{1.5cm}}\\
+Double word & Header, but no footer & Header and footer & \underline{\hspace{1.5cm}}\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{refmaterial}
+Figure 9.39 (p.~888), ``Format of heap block that uses a boundary tag'': header word = block size (bits 31--3) $|$ a/f
+(bits 2--0; a = 001: Allocated, a = 000: Free); payload (allocated block only); padding (optional); footer word = block
+size $|$ a/f. \textit{From \S9.9.11 ``Coalescing with Boundary Tags'' (p.~888):} ``Fortunately, there is a clever
+optimization of boundary tags that eliminates the need for a footer in allocated blocks. Recall that when we attempt
+to coalesce the current block with the previous and next blocks in memory, the size field in the footer of the
+previous block is only needed if the previous block is \emph{free}. If we were to store the allocated/free bit of the
+previous block in one of the excess low-order bits of the current block, then allocated blocks would not need
+footers, and we could use that extra space for payload. Note, however, that free blocks would still need footers.''
+A ``word'' is 4 bytes in this section; ``single word'' alignment = 4 bytes, ``double word'' = 8 bytes.
+\end{refmaterial}
+\resolespaco
+
+\begin{sol}
+\begin{notacao}
+  \item $a$: alignment (4 or 8 bytes); $\lceil x \rceil_a$: $x$ rounded up to a multiple of $a$.
+  \item $m_{\text{alloc}}$, $m_{\text{free}}$: smallest legal allocated / free block; minimum block $=
+  \max(m_{\text{alloc}}, m_{\text{free}})$, because the same block is allocated at one time and free at another.
+\end{notacao}
+\passo{1, allocated}{Overhead plus a 1-byte payload: header and footer $\Rightarrow \lceil 4+4+1 \rceil_a$ = 12
+($a=4$) or 16 ($a=8$); header only $\Rightarrow \lceil 4+1 \rceil_a = 8$ for both alignments.}
+\passo{2, free}{An implicit-list free block needs only its header and footer: $4+4 = 8$ bytes, aligned for both $a$.}
+\passo{3, max}{Rows: $\max(12, 8) = 12$; $\max(8, 8) = 8$; $\max(16, 8) = 16$; $\max(8, 8) = 8$.}
+
+\textbf{Answer.} 12, 8, 16, 8 bytes. Agrees with the book (p.~919). Dropping the allocated-block footer halves the
+minimum block under double-word alignment (16 $\to$ 8), which Question~5 implements.
+\refbib{\texttt{rules/09\_malloc.md}, ``Boundary tags'', self-check question~1; deck frame ``Coalescing with boundary
+tags: four cases''; CS:APP \S9.9.11.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Minimum block size of an explicit-list allocator.}
+\fonte{\csapp, ch.~9, Homework Problem~9.16, printed p.~915 [PDF p.~915]; no answer in the book; the CS:APP 2nd-ed.\
+instructor's solution manual on disk answers the same problem (also 9.16) with different numbers, discussed in the
+solution.}
+
+Determine the minimum block size for each of the following combinations of alignment requirements and block formats.
+Assumptions: Explicit free list, 4-byte \texttt{pred} and \texttt{succ} pointers in each free block, zero-size payloads
+are not allowed, and headers and footers are stored in 4-byte words.
+
+\begin{center}\small
+\begin{tabular}{lllc}
+\toprule
+Alignment & Allocated block & Free block & Minimum block size (bytes)\\
+\midrule
+Single word & Header and footer & Header and footer & \underline{\hspace{1.5cm}}\\
+Single word & Header, but no footer & Header and footer & \underline{\hspace{1.5cm}}\\
+Double word & Header and footer & Header and footer & \underline{\hspace{1.5cm}}\\
+Double word & Header, but no footer & Header and footer & \underline{\hspace{1.5cm}}\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{refmaterial}
+\textit{From CS:APP \S9.9.13 ``Explicit Free Lists'' (p.~898):} ``Since by definition the body of a free block is not
+needed by the program, the pointers that implement the data structure can be stored within the bodies of the free
+blocks. For example, the heap can be organized as a doubly linked free list by including a \texttt{pred}
+(predecessor) and \texttt{succ} (successor) pointer in each free block, as shown in Figure 9.48.'' Figure 9.48,
+``Format of heap blocks that use doubly linked free lists'': (a) allocated block = header (block size $|$ a/f),
+payload, padding (optional), footer (block size $|$ a/f); (b) free block = header, \texttt{pred} (predecessor),
+\texttt{succ} (successor), rest of the old payload, padding (optional), footer. \textit{(p.~899):} ``A disadvantage
+of explicit lists in general is that free blocks must be large enough to contain all of the necessary pointers, as
+well as the header and possibly a footer. This results in a larger minimum block size and increases the potential for
+internal fragmentation.''
+\end{refmaterial}
+\resolespaco
+
+\begin{sol}
+\begin{notacao}
+  \item As in Question~2: minimum block $= \max(m_{\text{alloc}}, m_{\text{free}})$, sizes rounded up to the alignment.
+\end{notacao}
+\passo{1, allocated}{Same as Question~2: 12, 8, 16, 8 bytes for the four rows.}
+\passo{2, free}{Header + \texttt{pred} + \texttt{succ} + footer $= 4+4+4+4 = 16$ bytes, a multiple of both 4 and 8.}
+\passo{3, max}{$\max(12,16) = 16$; $\max(8,16) = 16$; $\max(16,16) = 16$; $\max(8,16) = 16$.}
+
+\textbf{Answer.} 16 bytes in every row. The two pointers make the \emph{free} block the binding constraint, so footer
+elision buys nothing for the minimum block here (it still saves 4 bytes in every larger allocated block). On x86-64
+with 8-byte pointers and 16-byte alignment, the same reasoning gives $\lceil 4+8+8+4 \rceil_{16} = 32$ bytes, the
+answer to self-check question~4 of \texttt{rules/09\_malloc.md}.
+
+\emph{Manual check.} The 2nd-ed.\ instructor's manual (same statement) prints 20, 16, 24, 16, and remarks that the
+footer-less variants have ``the same minimum block size (16 bytes) for either alignment requirement'', which agrees
+with rows 2 and 4. Its 20 and 24 for rows 1 and 3 would follow only if a free block also had to keep a payload byte
+after its two pointers ($4+4+4+1+4 = 17 \to 20$ or 24); the statement does not require that, and the free block in
+Figure 9.48 holds the pointers inside the old payload. We keep 16.
+\refbib{\texttt{rules/09\_malloc.md}, ``Explicit free list''; deck frame ``Explicit free lists: link only the free
+blocks''; CS:APP \S9.9.13.}
+\end{sol}
+
+% =============================================================================
+\bloco{2}{The CS:APP implicit-list allocator}{CS:APP \S9.9.12 \,\textbullet\, Questions 4--5}
+
+% ---------------------------------------------------------------- Q4
+\questao{First fit and splitting: \texttt{find\_fit} and \texttt{place}.}
+\fonte{\csapp, ch.~9, \S9.9.12, Practice Problems~9.8 and 9.9, printed pp.~897--898 [PDF pp.~897--898]; answers in the
+book, p.~920.}
+
+\textbf{Practice Problem 9.8.} Implement a \texttt{find\_fit} function for the simple allocator described in Section
+9.9.12.
+\begin{lstlisting}
+static void *find_fit(size_t asize)
+\end{lstlisting}
+Your solution should perform a first-fit search of the implicit free list.
+
+\textbf{Practice Problem 9.9.} Implement a \texttt{place} function for the example allocator.
+\begin{lstlisting}
+static void place(void *bp, size_t asize)
+\end{lstlisting}
+Your solution should place the requested block at the beginning of the free block, splitting only if the size of the
+remainder would equal or exceed the minimum block size.
+
+\begin{refmaterial}
+\csappallocator
+\end{refmaterial}
+\resolespaco
+
+\begin{sol}
+\begin{notacao}
+  \item \texttt{bp}: block pointer (first payload byte); \texttt{asize}: adjusted block size from \texttt{mm\_malloc}
+  (payload + 8 bytes of header/footer, rounded to 8, at least 16); \texttt{csize}: size of the free block found.
+\end{notacao}
+\passo{1, \texttt{find\_fit}}{Walk the blocks from the prologue with \texttt{NEXT\_BLKP}; stop at the epilogue, the only
+block of size 0. Return the first block that is free and at least \texttt{asize} bytes; \texttt{NULL} means
+\texttt{mm\_malloc} must call \texttt{extend\_heap}.}
+\passo{2, \texttt{place}}{If $\texttt{csize} - \texttt{asize} \ge 16$ (the minimum block), write the allocated header and
+footer for \texttt{asize}, then step to the next block (computed from the header just written) and write a free header
+and footer for the remainder. Otherwise allocate the whole block: the leftover, at most 8 bytes, becomes internal
+fragmentation, because a block smaller than 16 bytes could not hold its own header and footer and stay aligned.}
+\lstinputlisting[style=code]{check/L09/pp9_8_9.c}
+\passo{3, order matters}{In the split branch the allocated header must be written before \texttt{NEXT\_BLKP(bp)}: the
+macro reads the size from the header, so writing it first is what makes ``next'' point at the remainder.}
+\passo{4, test}{\texttt{check/L09/mm\_csapp.c} compiles the book's code (Figures 9.41--9.47, verbatim) with these two
+functions and a heap checker (header $=$ footer, size multiple of 8 and $\ge 16$, payload 8-aligned, no two adjacent
+free blocks). The driver \texttt{trace\_test.c} runs 200{,}000 random \texttt{mm\_malloc}/\texttt{mm\_free} operations
+on up to 512 live blocks, fills each payload with a pattern and re-checks it before freeing. Observed output:
+\texttt{ops=200000 ok; peak payload=102552 heap=118800 U=0.863}. gcc warns once in the book's code: on 64-bit Windows
+(LLP64) \texttt{long} is 4 bytes, so \texttt{(long)(bp = mem\_sbrk(size)) == -1} truncates a pointer; it still works
+because the failure value \texttt{(void *)-1} truncates to $-1$.}
+
+\textbf{Answer.} The two functions above. They agree with the book's solution (p.~920) line for line in logic; the
+book's printed \texttt{find\_fit} has a stray \texttt{\#endif} (its line 12) left over from conditional compilation.
+\refbib{\texttt{rules/09\_malloc.md}, ``Implicit free list'', ``Code patterns''; deck frames ``The block macros'' and
+``First fit and splitting''; CS:APP \S9.9.7--9.9.8, \S9.9.12.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Footers only in free blocks.}
+\fonte{\csapp, ch.~9, Homework Problem~9.18, printed p.~915 [PDF p.~915]; no answer in the book; the CS:APP 2nd-ed.\
+instructor's manual on disk has ``No solution yet.''}
+
+The allocator in Section 9.9.12 requires both a header and a footer for each block in order to perform constant-time
+coalescing. Modify the allocator so that free blocks require a header and a footer, but allocated blocks require only a
+header.
+
+\begin{refmaterial}
+The optimization of \S9.9.11 quoted in Question~2: ``If we were to store the allocated/free bit of the previous block in
+one of the excess low-order bits of the current block, then allocated blocks would not need footers [\ldots] Note,
+however, that free blocks would still need footers.''\par\smallskip
+\csappallocator
+\end{refmaterial}
+\resolespaco
+
+\begin{sol}
+\begin{notacao}
+  \item Header word $=$ size $|$ (PREV\_ALLOC $\ll 1$) $|$ ALLOC: bit 0 says whether this block is allocated, bit 1
+  whether the block just before it in memory is allocated.
+  \item Invariant: no two adjacent free blocks, so the block before any free block is allocated.
+\end{notacao}
+\passo{1, what needs the footer}{\texttt{coalesce} reads the previous block's footer only to learn (i) whether it is free
+and (ii) its size. Bit 1 of the current header answers (i); (ii) is needed only when the previous block is free, and
+free blocks keep their footer. So allocated blocks can drop it.}
+\passo{2, sizes}{An allocated block is now header + payload: \texttt{asize} $= 8\lceil (\texttt{size} + 4)/8 \rceil$,
+minimum 8 bytes (was 16); a free block is header + footer, also 8 bytes minimum, so \texttt{place} splits whenever the
+remainder is $\ge 8$. \texttt{FTRP} is used only on free blocks.}
+\passo{3, keep bit 1 true}{Every change of a block's state updates its successor's header: \texttt{place} without a split
+sets the next block's PREV\_ALLOC; with a split the remainder (free) gets PREV\_ALLOC $= 1$ and the block after it
+already had 0. \texttt{mm\_free} clears the next block's PREV\_ALLOC. \texttt{coalesce} writes PREV\_ALLOC $= 1$ on the
+merged block (the invariant). \texttt{extend\_heap} copies the bit from the old epilogue (it knows whether the last block
+was allocated) and writes a new epilogue with PREV\_ALLOC $= 0$, since the new chunk is free.}
+\passo{4, the changed code}{Macros, \texttt{coalesce}, \texttt{place}, \texttt{mm\_malloc}, \texttt{mm\_free}
+(full program: \texttt{check/L09/mm\_nofooter.c}):}
+\lstinputlisting[style=code,firstline=20,lastline=52]{check/L09/mm_nofooter.c}
+\lstinputlisting[style=code,firstline=87,lastline=124]{check/L09/mm_nofooter.c}
+\passo{5, test}{The checker also verifies that each PREV\_ALLOC bit equals the real state of the predecessor, including
+the epilogue's. Same 200{,}000-operation trace as Question~4: \texttt{ops=200000 ok; peak payload=102552 heap=118800
+U=0.863} (identical heap: the mixed trace is dominated by blocks of tens to thousands of bytes, and the heap grows in
+4 KB chunks). With only 1--12-byte requests (\texttt{trace\_test small}): book allocator \texttt{heap=8208 U=0.245},
+footer-less \texttt{heap=4112 U=0.488}. For those sizes the mean block falls from $224/12 = 18.7$ to $160/12 = 13.3$
+bytes, and the heap needs one 4 KB chunk instead of two.}
+
+\textbf{Answer.} Keep the previous block's allocated bit in bit 1 of every header, write footers only in free blocks,
+and update the successor's bit on every allocate/free/split/coalesce/extend. Small-object utilisation doubled on the
+test trace (0.245 $\to$ 0.488).
+\refbib{\texttt{rules/09\_malloc.md}, ``Boundary tags'' (``allocated blocks drop the footer and keep a `previous
+allocated' bit''); deck frame ``Coalescing with boundary tags: four cases''; CS:APP \S9.9.11.}
+\end{sol}
+
+% =============================================================================
+\bloco{3}{Segregated storage and placement policies}{CS:APP \S9.9.7, \S9.9.14, \S9.10 \,\textbullet\, Questions 6--7}
+
+% ---------------------------------------------------------------- Q6
+\questao{A bad pattern for simple segregated storage.}
+\fonte{\csapp, ch.~9, \S9.9.14, Practice Problem~9.10, printed p.~900 [PDF p.~900]; answer in the book, p.~921.}
+
+Describe a reference pattern that results in severe external fragmentation in an allocator based on simple
+segregated storage.
+
+\begin{refmaterial}
+\textit{From CS:APP \S9.9.14 ``Segregated Free Lists'' (pp.~899--900):} ``The allocator maintains an array of free lists,
+with one free list per size class, ordered by increasing size. [\ldots] With simple segregated storage, the free list
+for each size class contains same-size blocks, each the size of the largest element of the size class. For example, if
+some size class is defined as \{17--32\}, then the free list for that class consists entirely of blocks of size 32.
+\par To allocate a block of some given size, we check the appropriate free list. If the list is not empty, we simply
+allocate the first block in its entirety. Free blocks are never split to satisfy allocation requests. If the list is
+empty, the allocator requests a fixed-size chunk of additional memory from the operating system (typically a multiple
+of the page size), divides the chunk into equal-size blocks, and links the blocks together to form the new free list.
+To free a block, the allocator simply inserts the block at the front of the appropriate free list. [\ldots] A
+significant disadvantage is that simple segregated storage is susceptible to internal and external fragmentation.
+Internal fragmentation is possible because free blocks are never split. Worse, certain reference patterns can cause
+extreme external fragmentation because free blocks are never coalesced (Practice Problem 9.10).''
+\end{refmaterial}
+\resolespaco
+
+\begin{sol}
+\passo{1, the weakness}{Memory handed to one size class never leaves it: blocks are not split, not coalesced, and
+chunks are not returned to the system.}
+\passo{2, the pattern}{Phase $k$ ($k = 1, 2, \ldots$): allocate many blocks of size class $k$ until a large amount of
+memory is live, then free them all, and never request class $k$ again. Each phase fills fresh chunks for its own class;
+the chunks freed by earlier phases sit on the free lists of classes nobody asks for.}
+\passo{3, effect}{Peak live payload is one phase's worth, but the heap grows to the sum over all phases: utilisation
+falls like $1/(\text{number of phases})$, and a later request of a new class may fail although almost the whole heap
+is free (external fragmentation in its extreme form).}
+
+\textbf{Answer.} Allocate and free many blocks of one size class, then of the next class, and so on, never returning
+to an earlier class. Agrees with the book (p.~921). Real segregated-fit allocators (glibc bins) avoid it by splitting,
+coalescing and moving free chunks between classes.
+\refbib{\texttt{rules/09\_malloc.md}, ``Segregated fits'', ``Fragmentation''; deck frame ``Segregated fits: one list per
+size class''; CS:APP \S9.9.14.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Which statement is true?}
+\fonte{\csapp, ch.~9, Homework Problem~9.19, printed p.~916 [PDF p.~916]; no answer in the book; the CS:APP 2nd-ed.\
+instructor's manual on disk answers the same problem (also 9.19).}
+
+You are given three groups of statements relating to memory management and garbage collection below. In each group,
+only one statement is true. Your task is to indicate which statement is true.
+\begin{enumerate}[label=\arabic*.,topsep=1pt]
+  \item \begin{enumerate}[label=(\alph*),topsep=0pt]
+    \item In a buddy system, up to 50\% of the space can be wasted due to internal fragmentation.
+    \item The first-fit memory allocation algorithm is slower than the best-fit algorithm (on average).
+    \item Deallocation using boundary tags is fast only when the list of free blocks is ordered according to
+    increasing memory addresses.
+    \item The buddy system suffers from internal fragmentation, but not from external fragmentation.
+  \end{enumerate}
+  \item \begin{enumerate}[label=(\alph*),topsep=0pt]
+    \item Using the first-fit algorithm on a free list that is ordered according to decreasing block sizes results in
+    low performance for allocations, but avoids external fragmentation.
+    \item For the best-fit method, the list of free blocks should be ordered according to increasing memory addresses.
+    \item The best-fit method chooses the largest free block into which the requested segment fits.
+    \item Using the first-fit algorithm on a free list that is ordered according to increasing block sizes is
+    equivalent to using the best-fit algorithm.
+  \end{enumerate}
+  \item Mark\&Sweep garbage collectors are called conservative if
+  \begin{enumerate}[label=(\alph*),topsep=0pt]
+    \item They coalesce freed memory only when a memory request cannot be satisfied.
+    \item They treat everything that looks like a pointer as a pointer.
+    \item They perform garbage collection only when they run out of memory.
+    \item They do not free memory blocks forming a cyclic list.
+  \end{enumerate}
+\end{enumerate}
+
+\begin{refmaterial}
+\textit{From CS:APP \S9.9.14 (p.~901), ``Buddy Systems'':} ``A \emph{buddy system} is a special case of segregated fits
+where each size class is a power of 2. [\ldots] To allocate a block of size $2^k$, we find the first available block of
+size $2^j$, such that $k \le j \le m$. If $j = k$, then we are done. Otherwise, we recursively split the block in half
+until $j = k$. As we perform this splitting, each remaining half (known as a \emph{buddy}) is placed on the appropriate
+free list. To free a block of size $2^k$, we continue coalescing with the free buddies. When we encounter an allocated
+buddy, we stop the coalescing.'' \textit{(\S9.10.1, p.~903):} ``[\ldots] collectors for languages like C and C++ cannot in general
+maintain exact representations of the reachability graph. Such collectors are known as \emph{conservative garbage
+collectors}. They are conservative in the sense that each reachable block is correctly identified as reachable, while
+some unreachable nodes might be incorrectly identified as reachable.'' \textit{(\S9.10.3, p.~906):} ``The fundamental
+reason that Mark\&Sweep collectors for C programs must be conservative is that the C language does not tag memory
+locations with type information. Thus, scalars like \texttt{int}s or \texttt{float}s can masquerade as pointers.''
+\end{refmaterial}
+\resolespaco
+
+\begin{sol}
+\passo{Group 1}{(a) True: requests are rounded up to a power of 2, so a request of $2^k + 1$ bytes gets a $2^{k+1}$
+block, wasting just under half. (b) False: first fit stops at the first fit, best fit scans the whole list. (c) False:
+boundary tags coalesce in $O(1)$ from the neighbours in memory, whatever the free-list order. (d) False: free buddies
+of different, non-buddy blocks cannot merge, so external fragmentation remains.}
+\passo{Group 2}{(a) False: the first block of a list sorted by decreasing size is the largest, so the search is
+instant, and splitting the largest block every time fragments. (b) False: best fit needs the list ordered by size, not
+address. (c) False: that is worst fit. (d) True: with the list sorted by increasing size, the first block that fits is
+the smallest that fits.}
+\passo{Group 3}{(b) True: a conservative collector cannot tell an integer from a pointer, so it treats any word that
+could be a pointer into a heap block as one. (a), (c), (d) describe other properties (lazy coalescing, collection
+trigger, cycles; Mark\&Sweep reclaims cycles anyway).}
+
+\textbf{Answer.} 1(a), 2(d), 3(b). The 2nd-ed.\ instructor's manual gives the same three.
+\refbib{\texttt{rules/09\_malloc.md}, ``Segregated fits''; deck frames ``Segregated fits'' and ``Cost model: what each
+design pays''; CS:APP \S9.9.7, \S9.9.14, \S9.10.}
+\end{sol}
+
+% =============================================================================
+\bloco{4}{The K\&R free-list allocator}{K\&R \S8.7 \,\textbullet\, Questions 8--9}
+
+% ---------------------------------------------------------------- Q8
+\questao{\texttt{calloc} and \texttt{bfree} on top of K\&R's \texttt{malloc}.}
+\fonte{\knr, ch.~8 ``The UNIX System Interface'', \S8.7, Exercises 8-6 and 8-8, printed p.~189 [PDF p.~203]; no answer
+in the book; Tondo and Gimpel's \textit{C Answer Book} (on disk) solves them, but it is a scan without a text layer and
+was not used.}
+
+\textbf{Exercise 8-6.} The standard library function \texttt{calloc(n,size)} returns a pointer to \texttt{n} objects of
+size \texttt{size}, with the storage initialized to zero. Write \texttt{calloc}, by calling \texttt{malloc} or by
+modifying it.
+
+\textbf{Exercise 8-8.} Write a routine \texttt{bfree(p,n)} that will free an arbitrary block \texttt{p} of \texttt{n}
+characters into the free list maintained by \texttt{malloc} and \texttt{free}. By using \texttt{bfree}, a user can add a
+static or external array to the free list at any time.
+
+\begin{refmaterial}
+\knrallocator
+\end{refmaterial}
+\resolespaco
+
+\begin{sol}
+\begin{notacao}
+  \item Header: the union of the book (16 bytes on x86-64: an 8-byte pointer, a 4-byte \texttt{unsigned}, padding);
+  sizes are counted in Header units, the header included.
+\end{notacao}
+\passo{1, \texttt{calloc}}{Call \texttt{malloc(n*size)} and zero the bytes, but first reject a product that wraps:
+\texttt{n > UINT\_MAX / size}. Without the test, \texttt{calloc(UINT\_MAX/2+2, 2)} asks for 2 bytes and the caller
+writes far past them.}
+\passo{2, \texttt{bfree}: three traps}{(i) \texttt{p} may be misaligned for a Header: round it up to
+\texttt{\_Alignof(Header)} and shrink \texttt{n} accordingly. (ii) The block must hold a header plus at least one unit,
+else return 0. (iii) \texttt{free} assumes the list exists (it starts with \texttt{p = freep}); if \texttt{bfree} runs
+before the first \texttt{malloc}, \texttt{freep} is \texttt{NULL}, so build the degenerate list with \texttt{base} first.
+Then write the size in units into the header and hand the block to \texttt{free}, which inserts and coalesces it.}
+\lstinputlisting[style=code,firstline=30,lastline=62]{check/L09/kr_test.c}
+\passo{3, test}{\texttt{check/L09/kr\_test.c} includes the book's code verbatim (renamed by macros to
+\texttt{kr\_malloc}/\texttt{kr\_free} so it does not clash with the C library; \texttt{sbrk} is a shim over a static
+1~MiB array because MinGW has no \texttt{sbrk}). Observed output: \texttt{sizeof(Header)=16 bfree(pool+1, 999) added 62
+units}; \texttt{malloc(100) served from pool: yes (sbrk used 0 bytes)}; \texttt{calloc(1000, 4) zeroed: yes};
+\texttt{calloc(UINT\_MAX/2+2, 2) -> NULL (overflow caught)}; \texttt{ALL OK}. The 62 units: \texttt{pool+1} rounds up to
+\texttt{pool+8}, leaving $992$ bytes $= 62 \times 16$.}
+
+\textbf{Answer.} \texttt{calloc} = overflow check, \texttt{malloc}, \texttt{memset}; \texttt{bfree} = align, size
+check, initialise the list if needed, write the header, \texttt{free(hp+1)}. As the book notes, \texttt{free} compares
+pointers into different arrays (the static pool and the \texttt{sbrk} arena), which ISO C leaves undefined; it works on
+flat-address machines.
+\refbib{\texttt{rules/09\_malloc.md}, ``Contract'', pitfall ``Integer overflow in \texttt{size + overhead}''; deck frame
+``Explicit free lists''; K\&R \S8.7.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Plausibility checks in \texttt{malloc} and \texttt{free}.}
+\fonte{\knr, ch.~8, \S8.7, Exercise 8-7, printed p.~189 [PDF p.~203]; no answer in the book (Tondo and Gimpel: scan
+only, not used).}
+
+\texttt{malloc} accepts a size request without checking its plausibility; \texttt{free} believes that the block it is
+asked to free contains a valid size field. Improve these routines so they take more pains with error checking.
+
+\begin{refmaterial}
+\knrallocator
+\end{refmaterial}
+\resolespaco
+
+\begin{sol}
+\passo{1, what goes wrong in the book's \texttt{malloc}}{The unit count is computed in \texttt{size\_t} (because of
+\texttt{sizeof}) and stored in an \texttt{unsigned}; \texttt{morecore} then passes \texttt{nu * sizeof(Header)} to
+\texttt{sbrk(int)}. For \texttt{malloc(UINT\_MAX)}: $\lceil (2^{32}-1)/16 \rceil + 1 = 268{,}435{,}457$ units, and
+$268{,}435{,}457 \times 16 = 2^{32} + 16$ becomes the \texttt{int} 16. \texttt{sbrk} hands out 16 bytes, the header
+claims 4 GiB, and \texttt{malloc} returns non-\texttt{NULL}. Observed with the book's code
+(\texttt{kr\_test.c}): \texttt{book malloc(UINT\_MAX) -> non-NULL; header claims 268435457 units, sbrk supplied 16
+bytes}.}
+\passo{2, checks in \texttt{malloc}}{Reject \texttt{nbytes == 0} and \texttt{nbytes > MAXBYTES}, where \texttt{MAXBYTES}
+$= (\lfloor \texttt{INT\_MAX}/16 \rfloor - 1) \cdot 16 = 2{,}147{,}483{,}616$ keeps both the unit count and
+\texttt{nu * sizeof(Header)} below \texttt{INT\_MAX}.}
+\passo{3, what goes wrong in the book's \texttt{free}}{It trusts \texttt{bp->s.size} and \texttt{bp}. A wild pointer or a
+smashed size corrupts the list silently. Worse, freeing a block that is already a node of the free list makes the
+search loop run forever: \texttt{bp} is never strictly between two nodes, and the wrap-around test never fires.}
+\passo{4, checks in \texttt{free}}{Ignore \texttt{NULL} (as ISO \texttt{free} does). Track the lowest and highest
+address obtained from \texttt{sbrk} and the largest block \texttt{morecore} created (\texttt{maxalloc}); reject a
+header outside that range, a size of 0 or above \texttt{maxalloc}, or a block that runs past the arena. In the search
+loop, report \texttt{p == bp} (``freed twice''); after it, report a block that overlaps the free block below or above
+(a double free of a block that was already coalesced into a neighbour).}
+\lstinputlisting[style=code,firstline=16,lastline=36]{check/L09/kr_checked.c}
+\lstinputlisting[style=code,firstline=72,lastline=118]{check/L09/kr_checked.c}
+\passo{5, test}{\texttt{check/L09/kr87\_test.c} (full modified allocator in \texttt{kr\_checked.c}) calls
+\texttt{malloc(0)}, \texttt{malloc(UINT\_MAX)}, frees a block twice, frees a block twice after it merged with its
+neighbour, frees a static array and \texttt{NULL}, then checks that the heap still serves requests. Observed (stderr,
+addresses vary): \texttt{malloc: implausible request of 0 bytes}; \texttt{malloc: implausible request of 4294967295
+bytes}; \texttt{free: \ldots freed twice}; \texttt{free: \ldots overlaps a free block (double free?)}; \texttt{free:
+\ldots is not a block from malloc}; \texttt{ALL OK}.}
+
+\textbf{Answer.} Bound the request so no size arithmetic can wrap; in \texttt{free}, validate the pointer range and the
+size field against what \texttt{morecore} produced, and detect blocks already on (or inside) the free list. Limits:
+the checks catch only damage that leaves the header implausible; a size overwritten with another plausible value, or a
+double free after the memory was handed out again, still passes. Question~11 shows the debugging-allocator approach.
+\refbib{\texttt{rules/09\_malloc.md}, ``Contract'', pitfalls ``Integer overflow'' and ``Debug allocator''; deck frame
+``Checking a free in the debugging allocator''; K\&R \S8.7.}
+\end{sol}
+
+% =============================================================================
+\bloco{5}{C++ allocators and debugging allocators}{TC++PL \S19.4; original \,\textbullet\, Questions 10--11}
+
+% ---------------------------------------------------------------- Q10
+\questao{A pool allocator for the standard containers.}
+\fonte{\tcpl, ch.~19 ``Iterators and Allocators'', \S19.6 Exercises, Exercise~9 (difficulty 2.5), printed p.~578 [PDF
+p.~590]; no answer in the book.}
+
+(2.5) Complete or reimplement \texttt{Pool\_alloc} (\S19.4.2) so that it provides all of the facilities of the standard
+library allocator (\S19.4.1). Compare the performance of \texttt{allocator} and \texttt{Pool\_alloc} to see if there is
+any reason to use a \texttt{Pool\_alloc} on your system.
+
+\begin{refmaterial}
+\textit{\S19.4.1 ``The Standard Allocator'' (printed pp.~567--568 [PDF pp.~579--580]):} ``The standard allocator
+template from \texttt{<memory>} allocates memory using \texttt{operator new()} (\S6.2.6) and is by default used by all
+standard containers:''
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\scriptsize]
+template <class T> class allocator {
+public:
+    typedef T value_type;
+    typedef size_t size_type;
+    typedef ptrdiff_t difference_type;
+
+    typedef T* pointer;
+    typedef const T* const_pointer;
+
+    typedef T& reference;
+    typedef const T& const_reference;
+
+    pointer address(reference r) const { return &r; }
+    const_pointer address(const_reference r) const { return &r; }
+
+    allocator() throw();
+    template <class U> allocator(const allocator<U>&) throw();
+    ~allocator() throw();
+
+    pointer allocate(size_type n, allocator<void>::const_pointer hint = 0); // space for n Ts
+    void deallocate(pointer p, size_type n); // deallocate n Ts, don't destroy
+
+    void construct(pointer p, const T& val) { new(p) T(val); } // initialize *p by val
+    void destroy(pointer p) { p->~T(); }   // destroy *p but don't deallocate
+
+    size_type max_size() const throw();
+
+    template <class U>
+    struct rebind { typedef allocator<U> other; }; // in effect: typedef allocator<U> other
+};
+
+template<class T> bool operator==(const allocator<T>&, const allocator<T>&) throw();
+template<class T> bool operator!=(const allocator<T>&, const allocator<T>&) throw();
+\end{lstlisting}
+``An \texttt{allocate(n)} operation allocates space for \texttt{n} objects that can be deallocated by a corresponding
+call of \texttt{deallocate(p,n)}. [\ldots] The default allocator uses \texttt{operator new(size\_t)} to obtain memory
+and \texttt{operator delete(void*)} to free it. [\ldots] Note that \texttt{allocate()} is not obliged to call a
+lower-level allocator each time. Often, a better strategy is for the allocator to maintain a free list of space ready
+to hand out with minimal time overhead (\S19.4.2).''
+
+\smallskip\noindent\textit{\S19.4.2 ``A User-Defined Allocator'' (printed pp.~570--573 [PDF pp.~582--585]):} ``This
+\texttt{Pool} class implements the notion of a pool of fixed-sized elements from which a user can do fast allocations
+and deallocations. It is a low-level type that deals with memory directly and worries about alignment:''
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\scriptsize]
+class Pool {
+    struct Link { Link* next; };
+    struct Chunk {
+        enum { size = 8*1024-16 };
+        Chunk* next;
+        char mem[size];
+    };
+    Chunk* chunks;
+    const unsigned int esize;
+    Link* head;
+
+    Pool(Pool&);             // copy protection
+    void operator=(Pool&);   // copy protection
+    void grow();             // make pool larger
+public:
+    Pool(unsigned int n);    // n is the size of elements
+    ~Pool();
+
+    void* alloc();           // allocate one element
+    void free(void* b);      // put an element back into the pool
+};
+
+inline void* Pool::alloc()   // return first element
+{
+    if (head==0) grow();
+    Link* p = head;
+    head = p->next;
+    return p;
+}
+
+inline void Pool::free(void* b)
+{
+    Link* p = static_cast<Link*>(b);
+    p->next = head;          // put b back as first element
+    head = p;
+}
+
+Pool::Pool(unsigned int sz)
+    : esize(sz<sizeof(Link*)?sizeof(Link*):sz)
+{
+    head = 0;
+    chunks = 0;
+}
+
+Pool::~Pool() // free all chunks
+{
+    Chunk* n = chunks;
+    while (n) {
+        Chunk* p = n;
+        n = n->next;
+        delete p;
+    }
+}
+
+void Pool::grow() // allocate new `chunk,' organize it as a linked list of elements of size 'esize'
+{
+    Chunk* n = new Chunk;
+    n->next = chunks;
+    chunks = n;
+
+    const int nelem = Chunk::size/esize;
+    char* start = n->mem;
+    char* last = &start[(nelem-1)*esize];
+
+    for (char* p = start; p<last; p+=esize)    // assume sizeof(Link)<=esize
+        reinterpret_cast<Link*>(p)->next = reinterpret_cast<Link*>(p+esize);
+    reinterpret_cast<Link*>(last)->next = 0;
+    head = reinterpret_cast<Link*>(start);
+}
+\end{lstlisting}
+``[\ldots] Extending this implementation to handle allocations of arbitrary numbers of objects and to objects of
+arbitrary size (as required by \texttt{rebind()}) is left as an exercise (\S19.6[9]). Given \texttt{Pool}, the
+definition of \texttt{Pool\_alloc} is trivial;''
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\scriptsize]
+template <class T> class Pool_alloc {
+private:
+    static Pool mem; // pool of elements of sizeof(T)
+public:
+    // like the standard allocator (§19.4.1)
+};
+
+template <class T> Pool Pool_alloc<T>::mem(sizeof(T));
+template <class T> Pool_alloc<T>::Pool_alloc() { }
+
+template <class T>
+T* Pool_alloc<T>::allocate(size_type n, void* = 0)
+{
+    if (n == 1) return static_cast<T*>(mem.alloc());
+    // ...
+}
+
+template <class T>
+void Pool_alloc<T>::deallocate(pointer p, size_type n)
+{
+    if (n == 1) {
+        mem.free(p);
+        return;
+    }
+    // ...
+}
+\end{lstlisting}
+``This allocator can now be used in the obvious way: \texttt{vector<int,Pool\_alloc> v;} [\ldots] I chose to make the
+\texttt{Pool} for a \texttt{Pool\_alloc} static because of a restriction that the standard library imposes on
+allocators used by the standard containers: the implementation of a standard container is allowed to treat every
+object of its allocator type as equivalent. [\ldots] However, the restriction does imply that such allocators cannot
+use per-object data. Before applying this kind of optimization, make sure that it is necessary. I expect that many
+default allocators will implement exactly this kind of classic C++ optimization --- thus saving you the bother.''
+\end{refmaterial}
+\resolespaco
+
+\begin{sol}
+\begin{notacao}
+  \item $t_{\text{std}}$, $t_{\text{pool}}$: median wall time of 7 runs with \texttt{std::allocator} and
+  \texttt{Pool\_alloc}; ratio $= t_{\text{std}}/t_{\text{pool}}$ ($> 1$: the pool is faster).
+\end{notacao}
+\passo{1, ``all of the facilities'' in C++20}{Since C++11 a container talks to its allocator through
+\texttt{std::allocator\_traits}, which supplies the \S19.4.1 members a user allocator omits (\texttt{pointer} typedefs,
+\texttt{construct}/\texttt{destroy}, \texttt{max\_size}, \texttt{rebind}); C++20 removed \texttt{address},
+\texttt{construct}, \texttt{destroy}, \texttt{max\_size} and \texttt{rebind} from \texttt{std::allocator} itself. The
+required set is: \texttt{value\_type}, \texttt{allocate(n)}, \texttt{deallocate(p, n)}, a converting constructor from
+\texttt{Pool\_alloc<U>} (that is how \texttt{rebind} works now), and \texttt{==}. The \texttt{allocator<void>} hint
+argument is gone.}
+\passo{2, the missing cases}{\texttt{n == 1}: the per-type pool. \texttt{n > 1} (a \texttt{vector}'s buffer): plain
+\texttt{::operator new(n*sizeof(T))} with an overflow check. Arbitrary sizes via rebind come free: a
+\texttt{std::list<int, Pool\_alloc<int>>} rebinds to \texttt{Pool\_alloc<Node>}, a separate template instance with its
+own static \texttt{Pool} of \texttt{sizeof(Node)} elements. Alignment: \texttt{Pool} rounds \texttt{esize} up to
+\texttt{alignof(T)} and aligns \texttt{Chunk::mem} to \texttt{max\_align\_t} (in the book \texttt{mem} follows a pointer,
+so only 8-byte alignment is guaranteed); over-aligned types bypass the pool. All instances compare equal: the
+allocator is stateless, which is exactly the restriction the book describes.}
+\lstinputlisting[language=C++,style=code,firstline=62,lastline=93]{check/L09/pool_alloc.cpp}
+\passo{3, measurement}{\texttt{check/L09/pool\_alloc.cpp} (g++ 15.2 \texttt{-O2}, Windows x86-64, UCRT heap) checks that
+both allocators give identical results, then times: \emph{raw} $= 10^7$ single-object allocate/deallocate calls with
+1000 live objects; \emph{list} $=$ $10^6$ \texttt{push\_back}, erase every other node, $5 \times 10^5$
+\texttt{push\_front}, sum; \emph{map} $=$ $2 \times 10^5$ inserts, $10^5$ erases. Three runs of the program (each value a
+median of 7):}
+\begin{center}\small
+\begin{tabular}{lccc}
+\toprule
+Ratio $t_{\text{std}}/t_{\text{pool}}$ & run 1 & run 2 & run 3\\
+\midrule
+raw allocate/deallocate & 6.06 & 6.19 & 4.64\\
+\texttt{std::list} churn & 1.68 & 1.19 & 1.27\\
+\texttt{std::map} churn & 0.54 & 0.78 & 0.89\\
+\bottomrule
+\end{tabular}
+\end{center}
+\passo{4, reading the numbers}{The pool's \texttt{alloc}/\texttt{free} are a few instructions with no header and no
+size-class search, so in isolation they are 5--6$\times$ faster than the system heap. In a container the allocator is
+only part of the work: the list gains 20--70\,\%; the map is \emph{slower}, plausibly because the LIFO free list hands
+out nodes scattered across chunks after the erases, and a tree walk pays for that loss of locality. The run-to-run
+spread (e.g.\ 0.54--0.89) is as large as some of the effects, so only the raw result is clear.}
+
+\textbf{Answer.} A C++20 \texttt{Pool\_alloc} needs \texttt{value\_type}, \texttt{allocate}/\texttt{deallocate} with an
+\texttt{n > 1} fallback, a rebinding constructor and \texttt{==}; \texttt{allocator\_traits} provides the rest. On this
+system a pool pays off only where allocation dominates (raw churn 4.6--6.2$\times$, node-based list 1.2--1.7$\times$);
+for \texttt{std::map} it lost in every run. Measure before adopting it, as the book advises; C++17
+\texttt{std::pmr::unsynchronized\_pool\_resource} now packages the same idea. Not thread-safe (one global free list per
+type).
+\refbib{\texttt{rules/09\_malloc.md}, ``C++''; deck frame ``The C++ view: \texttt{operator new} is an allocator hook'';
+TC++PL 3e \S19.4; Alexandrescu, \textit{Modern C++ Design}, ch.~4.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q11
+\questao{A debugging allocator: invalid frees, double frees, boundary writes, leaks.}
+\origem{original exercise on the debugging allocator of Harvard CS~61 Pset~1, built on \texttt{rules/09\_malloc.md}
+(``Debugging allocator (CS 61 Pset 1)'', pitfall ``Debug allocator: detecting a double free by reading metadata in
+memory you already returned''), deck frames ``A debugging allocator (CS 61 Pset 1)'' and ``Checking a free in the
+debugging allocator'', and CS:APP \S9.11 ``Common Memory-Related Bugs in C Programs'', pp.~906--911.}
+
+Write \texttt{dbg\_malloc(sz, file, line)} and \texttt{dbg\_free(ptr, file, line)} on top of the system
+\texttt{malloc}/\texttt{free}, used through macros \texttt{MALLOC(sz)} and \texttt{FREE(p)} that pass
+\texttt{\_\_FILE\_\_} and \texttt{\_\_LINE\_\_}.
+\begin{enumerate}[label=(\alph*),topsep=1pt]
+  \item Design the metadata stored before each payload so the payload stays 16-byte aligned. How many bytes is it?
+  \item \texttt{dbg\_free} must report, without crashing and without reading memory already returned to the system
+  allocator: an \emph{invalid free} (a pointer that was never returned by \texttt{dbg\_malloc}, e.g.\ a stack address or
+  a pointer into the middle of a live block) and a \emph{double free}. Explain why checking a ``magic number'' in the
+  metadata is not enough, and how you tell the two errors apart.
+  \item Detect a write of one byte past the end of a payload.
+  \item At exit, print every allocation never freed, with its file and line.
+  \item Explain why no allocator can detect a double free once the same address has been handed out again, and how a
+  quarantine helps.
+\end{enumerate}
+Test on: \texttt{a = MALLOC(10); b = MALLOC(20); c = MALLOC(30); FREE(a); FREE(a); FREE(\&x); FREE(b + 4);
+b[20] = 'X'; FREE(b);} leak report; \texttt{FREE(c);}
+\resolespaco
+
+\begin{sol}
+\begin{notacao}
+  \item Live list: doubly linked list of the metadata of all live blocks. Quarantine: ring of the last 64 freed
+  payload pointers, not yet returned to \texttt{free}.
+\end{notacao}
+\passo{(a) layout}{\texttt{[meta | payload (sz bytes) | 8 canary bytes]}, one \texttt{malloc} of
+$\texttt{sizeof(meta)} + \texttt{sz} + 8$ bytes after an overflow check. \texttt{meta} = size, file, line, prev, next,
+plus one pad word: 48 bytes on x86-64 (\texttt{long} is 4 bytes on Windows but is padded to 8), a multiple of 16, so
+\texttt{m + 1} keeps \texttt{malloc}'s 16-byte alignment. Observed: \texttt{payload alignment mod 16: 0}.}
+\passo{(b) membership, not magic}{A magic number lives in the block itself: after a free, that memory belongs to the
+system allocator, which may have overwritten it (false alarm) or left it intact (missed double free), and reading it is
+already a use after free; for a wild pointer, \texttt{ptr - 48} may not even be mapped. So decide \emph{before}
+touching the metadata: is \texttt{(meta *)p - 1} in the live list? (The pointer arithmetic on a foreign pointer is
+formally undefined; only comparisons are made.) If not, it is a double free when \texttt{p} is in the quarantine and an
+invalid free otherwise. A pointer into the middle of a live block is not a list node, so it is invalid.}
+\passo{(c) canary}{\texttt{dbg\_malloc} writes 8 bytes of \texttt{0xC5} after the payload; \texttt{dbg\_free} of a live
+block checks them and reports a boundary write with the allocation site (the block is still freed).}
+\passo{(d) leaks}{Walk the live list at exit and print size, file and line of each entry.}
+\passo{(e) reuse}{Once \texttt{free} returns a block, the next \texttt{malloc} may return the same address; a stale
+\texttt{FREE} of the old pointer then names a live block and is indistinguishable from a correct free of the new one.
+Keeping the last $K$ freed blocks out of circulation (quarantine, as ASan does) guarantees that a double free within
+the next $K$ frees is caught; after that the error can go unnoticed.}
+\lstinputlisting[style=code,firstline=1,lastline=86]{check/L09/dbg_alloc.c}
+\passo{test}{\texttt{check/L09/dbg\_alloc.c} (the code above plus the test \texttt{main}), observed output (addresses
+vary): \texttt{double free of \ldots} (line 93), \texttt{invalid free of \ldots} (the stack address, line 94),
+\texttt{invalid free of \ldots} (\texttt{b + 4}, line 95), \texttt{boundary write past \ldots{} (allocated at
+dbg\_alloc.c:89)}, \texttt{LEAK CHECK: dbg\_alloc.c:89: allocated object \ldots{} with size 30}.}
+
+\textbf{Answer.} (a) 48-byte header + payload + 8-byte canary; (b) classify by live-list membership and quarantine,
+never by reading the freed block; (c) canary bytes; (d) walk the live list; (e) address reuse makes late double frees
+undetectable; a quarantine of $K$ blocks closes the window for the next $K$ frees. The live-list scan is $O(\text{live
+blocks})$ per free; a hash set makes it $O(1)$.
+\refbib{\texttt{rules/09\_malloc.md}, ``Debugging allocator (CS 61 Pset 1)'', self-check question~5; deck frames ``A
+debugging allocator (CS 61 Pset 1)'' and ``Checking a free in the debugging allocator''; CS:APP \S9.11; Harvard CS 61
+Pset 1 (https://cs61.seas.harvard.edu/site/2026/Malloc/).}
+\end{sol}
+
+\end{document}

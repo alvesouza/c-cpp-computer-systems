@@ -1,0 +1,742 @@
+% =============================================================================
+% L01 --- The C toolchain and the C abstract machine: exercise list with answer key
+% (one source, two PDFs).
+%
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L01-toolchain-abstract-machine.tex
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L01-toolchain-abstract-machine-gabarito \
+%            "\def\buildkey{}\input{lista-L01-toolchain-abstract-machine.tex}"
+% Run each twice; check: pdffonts <pdf> (all Type 1, uni = yes).
+% Programs in the solutions: Listas/check/L01/ (compiled and run with MSYS2 gcc 15.2, MinGW-w64).
+% Numbers: python Listas/check/L01-check.py
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{listings}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{C and C++ through Computer Systems}
+\newcommand{\listatema}{L01 --- The C toolchain and the C abstract machine}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L01\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+\newcommand{\bs}{\textbackslash}
+\newcommand{\code}[1]{\texttt{#1}}
+
+% ====================== CODE ======================
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,
+  breaklines=true,frame=single,framerule=0.3pt,rulecolor=\color{black!40},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  showstringspaces=false,upquote=true,tabsize=4,
+  literate={-}{-}1}  % keep the hyphen a plain ASCII '-' when copied
+\lstdefinestyle{c}{language=C}
+\lstdefinestyle{cpp}{language=C++}
+\lstdefinestyle{asm}{language={[x86masm]Assembler}}
+\lstdefinestyle{out}{basicstyle=\ttfamily\footnotesize}
+
+% =============================================================================
+\begin{document}
+\sloppy\setlength{\emergencystretch}{3em}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\noindent\textbf{Instructions.} Ten questions on the translation phases, the
+diagnostics each phase produces, the preprocessor, storage duration and linkage, the kinds of
+behaviour the C standard distinguishes, the as-if rule and CMake targets. Six are book exercises
+(Kernighan and Ritchie, Gustedt, Seacord), reproduced verbatim with a source line; four are
+original exercises, marked \emph{Origin}. Work with
+\code{gcc -std=c17 -Wall -Wextra -Wpedantic}. The answer key quotes the output of gcc~15.2
+(MSYS2 MinGW-w64, Windows x64); every program in it is in \code{Listas/check/L01/} and
+\code{Listas/check/L01-check.py} reproduces its numbers. Where Linux x86-64 behaves differently
+the key says so. Difficulty: Questions 1--3 basic, 4--8 medium, 9--10 harder.\par}
+
+% ---------------------------------------------------------------- Q1
+\questao{Breaking ``hello, world'' on purpose.}
+\fonte{Kernighan and Ritchie, \textit{The C Programming Language}, 2nd ed., Ch.~1, \S1.1,
+Exercise 1-1, printed p.~8 [PDF p.~22]. A solution is in Tondo and Gimpel, \textit{The C Answer
+Book} (image scan on disk, not consulted); the book itself gives no answer.}
+Exercise 1-1. Run the ``hello, world'' program on your system. Experiment with leaving out parts
+of the program, to see what error messages you get.
+\begin{refmaterial}
+The ``hello, world'' program, K\&R p.~6:
+\begin{lstlisting}[style=c]
+#include <stdio.h>
+
+main()
+{
+    printf("hello, world\n");
+}
+\end{lstlisting}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{Compile the program exactly as printed with \code{gcc -std=c17 -Wall -Wextra}. gcc~15
+rejects it:
+\code{error: return type defaults to 'int' [-Wimplicit-int]}. K\&R's \code{main()} relies on
+``implicit int'', which C99 removed; since gcc~14 that diagnostic is an error in C99 and later
+modes. With \code{-std=c89} it compiles (two warnings) and prints \code{hello, world}. The
+portable fix is \code{int main(void)}, which compiles silently.}
+\passo{2}{Remove one part at a time from the fixed program and record the first message and the
+stage that emits it (all observed, \code{Listas/check/L01/q01-hello/}):}
+\begin{center}\small
+\begin{tabular}{@{}p{0.29\linewidth}p{0.47\linewidth}p{0.16\linewidth}@{}}
+\toprule
+What was left out or changed & First diagnostic (gcc 15.2, \code{-std=c17}) & Stage\\
+\midrule
+\code{\#include <stdoi.h>} (typo) & \code{fatal error: stdoi.h: No such file or directory} & preprocessor\\
+\code{\#include <stdio.h>} removed & \code{error: implicit declaration of function 'printf'} (+ note: include \code{<stdio.h>}) & compiler\\
+the \code{;} after \code{printf(...)} & \code{error: expected ';' before '\}' token} & compiler\\
+the closing \code{\}} & \code{error: expected declaration or statement at end of input} & compiler\\
+newline inside the string & \code{error: missing terminating " character} & compiler (lexer)\\
+\code{printf} misspelt \code{prinft} & \code{error: implicit declaration of function 'prinft'; did you mean 'printf'?} & compiler\\
+same, but \code{-std=c89} & warning only, then \code{undefined reference to `prinft'} from \code{ld} & linker\\
+\code{main} renamed \code{mian} & \code{undefined reference to `WinMain'} (from the MinGW start-up file \code{crtexewin.o}) & linker\\
+\bottomrule
+\end{tabular}
+\end{center}
+\passo{3}{Read the pattern. Missing files are found by the preprocessor; anything about syntax or
+about a name used without a declaration is found by the compiler proper; a name that is declared
+(or implicitly declared, in C89) but defined nowhere is only discovered by the linker. On Linux the
+last row reads \code{undefined reference to `main'} (from \code{crt1.o}); MinGW's start-up code
+falls back to \code{WinMain} when no \code{main} exists.}
+\par\textbf{Answer.} The printed K\&R program itself is rejected by gcc~15 in C17 mode
+(implicit \code{int}); after writing \code{int main(void)} each omission is caught by the stage in
+the table: preprocessor for a missing header, compiler for syntax errors and undeclared functions
+(an error since gcc~14), linker for a missing definition (\code{main}, or a misspelt function that
+was implicitly declared).
+\refbib{\code{rules/01\_toolchain-abstract-machine.md}, ``Translation phases'', ``Common pitfalls'';
+deck class 01, ``Worked exercise: which stage failed?''; CS:APP 3e \S1.2.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{An escape sequence that does not exist.}
+\fonte{Kernighan and Ritchie, \textit{The C Programming Language}, 2nd ed., Ch.~1, \S1.1,
+Exercise 1-2, printed p.~8 [PDF p.~22]. Solution in Tondo and Gimpel (image scan, not consulted);
+no answer in the book.}
+Exercise 1-2. Experiment to find out what happens when \code{printf}'s argument string contains
+\code{\bs c}, where \code{c} is some character not listed above.
+\begin{refmaterial}
+The list ``above'' (K\&R p.~8): ``Notice that \code{\bs n} represents only a single character. An
+escape sequence like \code{\bs n} provides a general and extensible mechanism for representing
+hard-to-type or invisible characters. Among the others that C provides are \code{\bs t} for tab,
+\code{\bs b} for backspace, \code{\bs "} for the double quote, and \code{\bs\bs} for the backslash
+itself. There is a complete list in Section 2.3.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{Test program (\code{Listas/check/L01/q02-escape/escape.c}):}
+\begin{lstlisting}[style=c]
+#include <stdio.h>
+
+int main(void)
+{
+    printf("hello, world\c\n");
+    printf("a\qb\yc\%d\n", 1);
+    printf("bell\a, vtab\v, formfeed\f, octal\101, hex\x42\n");
+    return 0;
+}
+\end{lstlisting}
+\passo{2}{Compile. gcc prints one warning per unknown escape, e.g.
+\code{warning: unknown escape sequence: '\bs c'}, and still builds the program.}
+\passo{3}{Run and dump the bytes written (observed):
+\code{68 65 6c 6c 6f 2c 20 77 6f 72 6c 64 63 0d 0a} for the first line, i.e.\ \code{hello, worldc}
+followed by the line end; the second line is \code{aqbyc1}. gcc drops the backslash and keeps the
+character. Note \code{\bs\%} became a plain \code{\%}, so \code{printf} saw \code{\%d} and printed
+\code{1}. The third line shows that the \emph{listed} escapes (from \S2.3) do produce single bytes:
+\code{07}, \code{0b}, \code{0c}, \code{41} (\code{A}), \code{42} (\code{B}).}
+\passo{4}{Why only a warning: the escape sequences valid in C are an exhaustive list (C17
+\S6.4.4.4). Anything else after a backslash is not a valid escape, so a diagnostic is required, but
+what the translator then does is its own choice; gcc's choice is to keep the character.}
+\par\textbf{Answer.} \code{\bs c} with an unlisted \code{c} is not a C escape sequence: gcc warns
+(\code{unknown escape sequence}) and the string contains just \code{c} (the backslash is dropped).
+Do not rely on it. (The \code{0d 0a} line end is Windows text-mode output translating
+\code{\bs n}; on Linux it is \code{0a}.)
+\refbib{\code{rules/01\_toolchain-abstract-machine.md}, ``Warnings as a static check''; K\&R \S2.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Running each translation phase by hand.}
+\origem{original exercise on the translation phases, built on \code{rules/01\_toolchain-abstract-machine.md}
+``Translation phases'' and the deck class 01 frames ``Running each stage by hand'' and
+``Assembler and linker: symbols left open, then resolved''; CS:APP 3e \S1.2, pp.~39--41.}
+A program has three files:
+\begin{lstlisting}[style=c]
+/* twice.h */
+#ifndef TWICE_H
+#define TWICE_H
+#define SCALE 2
+int twice(int x);
+#endif
+
+/* twice.c */
+#include "twice.h"
+
+int twice(int x) { return SCALE * x; }
+
+/* main.c */
+#include <stdio.h>
+#include "twice.h"
+
+int counter = 1;          /* initialised global */
+static int hidden;        /* internal linkage, zero-initialised */
+
+int main(void) {
+    hidden = twice(21);
+    printf("%d %d\n", hidden, counter);
+    return 0;
+}
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item For each command, name the output file and the program (inside the \code{gcc} driver) that
+does the work: \code{gcc -std=c17 -E main.c -o main.i}; \code{gcc -std=c17 -O2 -S main.c};
+\code{gcc -std=c17 -O2 -c main.c twice.c}; \code{gcc main.o twice.o -o prog}.
+\item What does \code{gcc -std=c17 -E twice.c} turn the body \code{return SCALE * x;} into, and
+what happens to the lines starting with \code{\#}?
+\item Predict the output of \code{nm main.o} (built with \code{-O2}) for \code{counter},
+\code{hidden}, \code{twice} and \code{main}: which are defined (and in which section) and which are
+undefined? Does \code{hidden} appear? What changes at \code{-O0}?
+\item Which phase gives \code{twice} an address inside \code{main}'s call instruction?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item \code{nm} letters: \code{T} = defined in \code{.text}, \code{D} = defined in \code{.data},
+\code{b} = local (internal linkage) in \code{.bss}, \code{U} = undefined here. Upper case = global.
+\end{notacao}
+\passo{1}{(a) \code{-E}: \code{main.i}, preprocessed C, produced by the preprocessor (built into
+\code{cc1}). \code{-S}: \code{main.s}, assembly, produced by the compiler proper \code{cc1}.
+\code{-c}: \code{main.o} and \code{twice.o}, relocatable objects, \code{cc1} then the assembler
+\code{as}. Last command: the executable \code{prog} (\code{prog.exe} on Windows), produced by the
+linker \code{ld}, which \code{gcc} runs through \code{collect2}. \code{gcc -v} shows exactly these
+programs (\code{cc1.exe}, \code{as.exe}, \code{collect2.exe}) on this machine.}
+\passo{2}{(b) Observed: \code{int twice(int x) \{ return 2 * x; \}}. The macro is replaced
+textually, \code{\#include} is replaced by the text of \code{twice.h}, and all directives
+(\code{\#ifndef}, \code{\#define}, \code{\#endif}) disappear; only line markers such as
+\code{\# 1 "twice.h" 1} remain so that later diagnostics can cite the right file and line.
+\code{main.i} is 1044 lines long because \code{<stdio.h>} is pasted in.}
+\passo{3}{(c) Observed \code{nm main.o} at \code{-O2}: \code{D counter}, \code{T main},
+\code{U twice}, \code{U \_\_mingw\_printf}, \code{U \_\_main}, and \emph{no} \code{hidden}. The
+only reads of \code{hidden} are in \code{main}, right after the store, so the optimiser keeps the
+value in a register and deletes the variable (as-if rule: no other code can observe a
+\code{static} object of this translation unit). At \code{-O0} the symbol is there:
+\code{b hidden} (lower case: internal linkage, zero-initialised, \code{.bss}). On Linux the
+undefined symbol is \code{printf}; MinGW's \code{<stdio.h>} in C17 mode routes \code{printf} to
+its own C99-conforming \code{\_\_mingw\_printf}, and \code{\_\_main} is a MinGW start-up hook.}
+\passo{4}{(d) The assembler leaves \code{call twice} with a placeholder and a relocation entry;
+the linker resolves the symbol to \code{twice.o}'s definition and patches the address. Program
+output: \code{42 1}.}
+\par\textbf{Answer.} (a) \code{main.i} (preprocessor), \code{main.s} (\code{cc1}),
+\code{main.o}/\code{twice.o} (\code{cc1} + \code{as}), \code{prog} (\code{ld} via \code{collect2}).
+(b) \code{return 2 * x;}, directives gone. (c) \code{D counter}, \code{T main}, \code{U twice};
+\code{hidden} is optimised away at \code{-O2} and appears as \code{b hidden} at \code{-O0}.
+(d) The linker.
+\refbib{\code{rules/01\_toolchain-abstract-machine.md}, ``Translation phases'', ``Header vs.\
+source''; deck class 01, ``Running each stage by hand''; CS:APP 3e \S1.2; Unit 07 for relocation.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Fixing a flawed program from its diagnostics.}
+\fonte{Gustedt, \textit{Modern C} (Manning, 2020), Ch.~1, \S1.2, exercises [Exs 3] and [Exs 4],
+printed p.~9 [PDF p.~26]; Listings 1.1 and 1.2 on printed pp.~4 and 8 [PDF pp.~21 and 25]. No
+answer given.}
+[Exs 3] Correct listing 1.2 step by step. Start from the first diagnostic line, fix the code that
+is mentioned there, recompile, and so on, until you have a flawless program.\\
+{[Exs 4]} There is a third difference between the two programs that we didn't mention yet. Find it.
+\begin{refmaterial}
+Listing 1.1 \textit{A first example of a C program}:
+\begin{lstlisting}[style=c]
+/* This may look like nonsense, but really is -*- mode: C -*- */
+#include <stdlib.h>
+#include <stdio.h>
+
+/* The main thing that this program does. */
+int main(void) {
+  // Declarations
+  double A[5] = {
+     [0] = 9.0,
+     [1] = 2.9,
+     [4] = 3.E+25,
+     [3] = .00007,
+  };
+
+  // Doing some work
+  for (size_t i = 0; i < 5; ++i) {
+     printf("element %zu is %g, \tits square is %g\n",
+            i,
+            A[i],
+            A[i]*A[i]);
+  }
+
+  return EXIT_SUCCESS;
+}
+\end{lstlisting}
+Listing 1.2 \textit{An example of a C program with flaws}:
+\begin{lstlisting}[style=c]
+/* This may look like nonsense, but really is -*- mode: C -*- */
+
+/* The main thing that this program does. */
+void main() {
+  // Declarations
+  int i;
+  double A[5] = {
+     9.0,
+     2.9,
+     3.E+25,
+     .00007,
+  };
+
+  // Doing some work
+  for (i = 0; i < 5; ++i) {
+     printf("element %d is %g, \tits square is %g\n",
+            i,
+            A[i],
+            A[i]*A[i]);
+  }
+
+  return 0;
+}
+\end{lstlisting}
+The book's diagnostics for Listing 1.2 (gcc, \code{c99 -Wall -o bad bad.c}):
+\begin{lstlisting}[style=out]
+bad.c:4:6: warning: return type of 'main' is not 'int' [-Wmain]
+bad.c: In function 'main':
+bad.c:16:6: warning: implicit declaration of function 'printf' [-Wimplicit-function...
+bad.c:16:6: warning: incompatible implicit declaration of built-in function 'printf' ...
+bad.c:22:3: warning: 'return' with a value, in function returning void [enabled by de...
+\end{lstlisting}
+The text then says: ``So we have seen two of the points in which listings 1.1 and 1.2 differed''
+(the return type of \code{main} and the missing \code{\#include <stdio.h>}).
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{Compile Listing 1.2 with gcc~15 (\code{gcc -std=c17 -Wall}). Observed: a warning
+\code{return type of 'main' is not 'int' [-Wmain]}, then two \emph{errors} where the book shows
+warnings: \code{implicit declaration of function 'printf' [-Wimplicit-function-declaration]} and
+\code{'return' with a value, in function returning void [-Wreturn-mismatch]}. Since gcc~14 both are
+errors in C99 and later modes, so no executable is produced (clang already behaved this way in the
+book).}
+\passo{2}{First diagnostic: line 4. Change \code{void main()} to \code{int main(void)}. This also
+removes the \code{return 0;} error: \code{main} now returns \code{int}.}
+\passo{3}{Next diagnostic: \code{printf} has no declaration. Add \code{\#include <stdio.h>} (and
+\code{<stdlib.h>} to use \code{EXIT\_SUCCESS}). The program now compiles with no diagnostics under
+\code{-Wall -Wextra} (\code{Listas/check/L01/q04-gustedt/bad-fixed.c}).}
+\passo{4}{[Exs 4] Run both programs. Listing 1.1 prints elements 2, 3, 4 as \code{0},
+\code{7e-05}, \code{3e+25}; the corrected Listing 1.2 prints \code{3e+25}, \code{7e-05}, \code{0}.
+The third difference is the \emph{initializer}: Listing 1.1 uses designated initializers
+(\code{[4] = 3.E+25, [3] = .00007}) and leaves \code{A[2]} zero; Listing 1.2 lists the values by
+position, so \code{3.E+25} lands in \code{A[2]} and \code{A[4]} is zero. (A further, harmless,
+difference: \code{int i} with \code{\%d} instead of \code{size\_t i} with \code{\%zu}.)}
+\passo{5}{A side observation on this machine: built with \code{-std=gnu89}, Listing 1.2 compiles
+with warnings, and its output shows exponents with three digits (\code{3e+025}). Without the
+header, \code{printf} binds to Microsoft's C runtime \code{printf}; with \code{<stdio.h>} MinGW
+redirects it to its C99-conforming \code{\_\_mingw\_printf}, which prints \code{3e+25}. A missing
+declaration changed which function the linker picked.}
+\par\textbf{Answer.} Fix \code{void main()} $\to$ \code{int main(void)} and add
+\code{\#include <stdio.h>}; with gcc~15 these are hard errors, not warnings. The third difference
+is that Listing 1.1 initialises \code{A} with designators, so \code{A[2]} is 0 and \code{A[4]} is
+\code{3e+25}, while Listing 1.2 fills the array positionally (\code{A[2]} = \code{3e+25},
+\code{A[4]} = 0), which is why the outputs differ.
+\refbib{\code{rules/01\_toolchain-abstract-machine.md}, ``Warnings as a static check'', ``Common
+pitfalls'' (calling a function with no prototype); Gustedt Takeaway 1.4.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{A \code{swap} macro.}
+\fonte{Kernighan and Ritchie, \textit{The C Programming Language}, 2nd ed., Ch.~4, \S4.11.2,
+Exercise 4-14, printed p.~91 [PDF p.~105]. Solution in Tondo and Gimpel (image scan, not
+consulted); no answer in the book.}
+Exercise 4-14. Define a macro \code{swap(t,x,y)} that interchanges two arguments of type \code{t}.
+(Block structure will help.)
+\resolespaco
+\begin{sol}
+\passo{1}{Block structure: a block can declare its own temporary. Wrapping the block in
+\code{do \{ ... \} while (0)} makes the macro a single statement that needs the trailing
+semicolon, so it is safe as the body of an \code{if} followed by \code{else}.}
+\begin{lstlisting}[style=c]
+#define swap(t, x, y) do { t swap_tmp_ = (x); (x) = (y); (y) = swap_tmp_; } while (0)
+\end{lstlisting}
+\passo{2}{Check the expansion with \code{gcc -E -P}: \code{swap(int, a, b);} becomes
+\code{do \{ int swap\_tmp\_ = (a); (a) = (b); (b) = swap\_tmp\_; \} while (0);} (observed).}
+\passo{3}{Test program \code{Listas/check/L01/q05-swap/swap.c} swaps \code{int}s, \code{double}s,
+array elements, and uses the macro inside \code{if}/\code{else}; it compiles with no warnings under
+\code{-Wall -Wextra -Wpedantic} and prints \code{a=1 b=2 u=-4 v=0.5 arr=\{20,30,10\}}, the values
+predicted by tracing the calls.}
+\passo{4}{Limits that a macro cannot avoid: (i) each argument is evaluated twice, so
+\code{swap(int, a[i++], b)} is wrong; (ii) if a caller's variable is named like the temporary
+(\code{swap(int, swap\_tmp\_, y)}) the temporary shadows it, hence the unusual name; (iii) the
+preprocessor does not check that \code{t} matches the arguments' type. An inline function per type,
+or C23 \code{typeof}, removes (iii).}
+\par\textbf{Answer.}
+\code{\#define swap(t, x, y) do \{ t swap\_tmp\_ = (x); (x) = (y); (y) = swap\_tmp\_; \} while (0)}.
+\refbib{\code{rules/01\_toolchain-abstract-machine.md}, ``Translation phases'' (the preprocessor is
+textual); deck class 01, ``The preprocessor is textual''; K\&R \S4.11.2.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{Static storage duration and a \code{retrieve} function.}
+\fonte{Seacord, \textit{Effective C} (No Starch Press, 2020), Ch.~2 \textit{Objects, Functions, and
+Types}, Exercises, item 1, printed p.~34 [PDF p.~64]; Listing 2-6 on printed pp.~19--20
+[PDF pp.~49--50]. No answer given.}
+Try these code exercises on your own:
+1.~Add a \code{retrieve} function to the counting example from Listing 2-6 to retrieve the current
+value of \code{counter}.
+\begin{refmaterial}
+Listing 2-6 \textit{A counting example}:
+\begin{lstlisting}[style=c]
+void increment(void) {
+  static unsigned int counter = 0;
+  counter++;
+  printf("%d ", counter);
+}
+
+int main(void) {
+  for (int i = 0; i < 5; i++) {
+    increment();
+  }
+  return 0;
+}
+\end{lstlisting}
+``This program outputs 1 2 3 4 5. We initialize the static variable \code{counter} to 0 once at
+program startup, and increment it each time the \code{increment} function is called. The lifetime
+of \code{counter} is the entire execution of the program, and it will retain its last-stored value
+throughout its lifetime. You could achieve the same behavior by declaring \code{counter} with file
+scope. However, it is good software engineering practice to limit the scope of an object wherever
+possible.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{The identifier \code{counter} has block scope inside \code{increment}, so no other
+function can name it. A second function needs a wider scope: move the declaration to file scope,
+and keep it \code{static} so that its linkage is \emph{internal} (no other translation unit can
+reach it). The storage duration stays static.}
+\begin{lstlisting}[style=c]
+#include <stdio.h>
+
+static unsigned int counter = 0;
+
+void increment(void) {
+  counter++;
+  printf("%u ", counter);
+}
+
+unsigned int retrieve(void) {
+  return counter;
+}
+
+int main(void) {
+  for (int i = 0; i < 5; i++) {
+    increment();
+  }
+  printf("\nretrieve() = %u\n", retrieve());
+  return 0;
+}
+\end{lstlisting}
+\passo{2}{Observed output: \code{1 2 3 4 5} then \code{retrieve() = 5}. \code{nm} on the object
+file shows \code{b counter} (lower case: internal linkage, in \code{.bss} because it is
+zero-initialised) and \code{T increment}, \code{T retrieve}.}
+\passo{3}{The listing prints an \code{unsigned int} with \code{\%d}. \code{-Wall} is silent;
+\code{-Wformat-signedness} reports \code{format '\%d' expects argument of type 'int', but argument 2
+has type 'unsigned int'}. The fix uses \code{\%u}.}
+\par\textbf{Answer.} Move \code{counter} to file scope as \code{static unsigned int counter = 0;}
+(static storage duration, internal linkage) and add
+\code{unsigned int retrieve(void) \{ return counter; \}}; print it with \code{\%u}. After five
+calls \code{retrieve()} returns 5.
+\refbib{\code{rules/01\_toolchain-abstract-machine.md}, ``Object, lifetime, storage duration'',
+``Header vs.\ source'' (\code{static} at file scope); Seacord ch.~2, ``Storage Duration''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Defined, implementation-defined, unspecified or undefined?}
+\origem{original exercise on the kinds of behaviour, built on \code{rules/01\_toolchain-abstract-machine.md}
+``Kinds of behaviour'' and the deck class 01 frame ``Three kinds of `the standard does not say
+exactly'\,''.}
+Classify each fragment (C17, \code{int} of 32 bits) as \emph{defined},
+\emph{implementation-defined}, \emph{unspecified} or \emph{undefined}. For the
+implementation-defined ones, say what gcc on x86-64 chooses.
+\begin{enumerate}[label=(\alph*)]
+\item \code{printf("\%zu\bs n", sizeof(long));}
+\item \code{f(g(), h())} where \code{g} and \code{h} each print a line.
+\item \code{int x = INT\_MAX; x = x + 1;}
+\item \code{int r = -1 >> 1;}
+\item \code{unsigned u = UINT\_MAX; u = u + 1;}
+\item \code{int a[4]; a[4] = 0;}
+\item \code{char c = 200;} (value of \code{c})
+\item \code{int i = 0; i = i++ + 1;}
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1}{Implementation-defined means the implementation chooses and documents. The program
+\code{Listas/check/L01/q07-behaviour/behaviour.c} prints the choices of this build (same output at
+\code{-O0} and \code{-O2}).}
+\passo{2}{(a) Implementation-defined: the size of \code{long}. Observed \code{4} on Windows (LLP64,
+with \code{sizeof(void *)} = 8); Linux x86-64 (LP64) gives 8.
+(b) Unspecified: the order in which the arguments are evaluated. Observed: \code{h called} before
+\code{g called}; another compiler, or the same compiler on other code, may differ, and it need not
+document it. The value \code{f} returns is defined.
+(c) Undefined: signed overflow.
+(d) Implementation-defined (C17 \S6.5.7): right shift of a negative value. gcc shifts
+arithmetically: observed \code{-1}.
+(e) Defined: unsigned arithmetic is modulo $2^{32}$; \code{u} becomes 0 (observed).
+(f) Undefined: \code{a[4]} is one past the end; forming that address is allowed, storing through it
+is not.
+(g) Implementation-defined when \code{char} is signed (C17 \S6.3.1.3: an out-of-range conversion to
+a signed type): gcc reduces modulo $2^8$, observed \code{-56} with \code{CHAR\_MIN} $=-128$. If
+\code{char} were unsigned (e.g.\ AArch64 Linux) the value 200 is simply stored: defined.
+(h) Undefined: two unsequenced side effects on \code{i} (C17 \S6.5p2); \code{-Wall} warns
+(\code{-Wsequence-point}).}
+\par\textbf{Answer.} (a) impl.-defined (4 here, 8 on Linux); (b) unspecified; (c) undefined;
+(d) impl.-defined ($-1$, arithmetic shift); (e) defined (0); (f) undefined; (g) impl.-defined
+($-56$) with signed \code{char}; (h) undefined.
+\refbib{\code{rules/01\_toolchain-abstract-machine.md}, ``Kinds of behaviour''; deck class 01,
+``Three kinds of `the standard does not say exactly'\,'' and ``Hardware view versus
+abstract-machine view''; Unit 03 for UB.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{The as-if rule at \code{-O2}.}
+\origem{original exercise on the as-if rule and observable behaviour, built on
+\code{rules/01\_toolchain-abstract-machine.md} ``Abstract machine'', ``Optimisation levels'' and the
+deck class 01 frame ``The as-if rule in action''.}
+Consider the file
+\begin{lstlisting}[style=c]
+#include <stdio.h>
+
+void delay(void) {
+    for (int i = 0; i < 100000000; i++)
+        ;
+}
+
+void delay_v(void) {
+    for (volatile int i = 0; i < 100000000; i++)
+        ;
+}
+
+int dead_store(int x) {
+    int t = x * 3;
+    t = x + 1;
+    return t;
+}
+
+void greet(const char *s) {
+    printf("hello\n");
+    printf("%s\n", s);
+    printf("x");
+}
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item For each function, predict what \code{gcc -std=c17 -O2 -S} emits: which statements survive,
+which disappear, which calls are replaced. Justify each answer with the as-if rule.
+\item Why does \code{volatile} change the outcome for \code{delay\_v}?
+\item Which option stops the replacement of the \code{printf} calls?
+\item Check your predictions with \code{gcc -O2 -S}. On Windows, why does the argument of
+\code{dead\_store} arrive in \code{\%ecx} rather than in \code{\%edi}?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1}{(a) \code{delay}: the loop has no observable effect (no I/O, no \code{volatile} access,
+no result), so the whole function becomes \code{ret}. \code{dead\_store}: the first value of
+\code{t} is never read, so \code{x * 3} is deleted; what remains is \code{leal 1(\%rcx), \%eax;
+ret}. \code{greet}: the output is observable and must happen, in order, but the \emph{calls} need
+not be \code{printf}: \code{printf("hello\bs n")} becomes \code{puts("hello")},
+\code{printf("\%s\bs n", s)} becomes \code{puts(s)}, and \code{printf("x")} becomes
+\code{putchar(120)} (a tail call, \code{jmp putchar}). All observed in the \code{-O2} assembly
+(\code{gcc -std=c17 -O2 -S Listas/check/L01/q08-asif/asif.c}).}
+\passo{2}{(b) Every access to a \code{volatile} object is observable behaviour of the abstract
+machine. The compiler must perform each read and write of \code{i}: the observed
+\code{delay\_v} keeps \code{i} in a stack slot (\code{12(\%rsp)}) and loads and stores it on every
+iteration, $10^8$ times.}
+\passo{3}{(c) \code{-fno-builtin-printf} (or \code{-fno-builtin}): gcc then no longer knows what
+\code{printf} means. Observed: three calls to \code{\_\_mingw\_printf}, MinGW's name for the
+C99 \code{printf} selected by \code{<stdio.h>}; on Linux they are calls to \code{printf}.}
+\passo{4}{(d) The register is set by the calling convention, not by C. gcc for MinGW targets the
+Microsoft x64 ABI, which passes the first four integer arguments in \code{rcx}, \code{rdx},
+\code{r8}, \code{r9}; Linux uses the System V AMD64 ABI (\code{rdi}, \code{rsi}, \code{rdx},
+\code{rcx}, \code{r8}, \code{r9}), as in CS:APP and the deck. Units 05--06 treat both.}
+\par\textbf{Answer.} \code{delay} $\to$ \code{ret}; \code{delay\_v} keeps the loop and every load
+and store of \code{i}; \code{dead\_store} $\to$ \code{return x + 1} (the multiplication is gone);
+\code{greet} $\to$ \code{puts}, \code{puts}, \code{putchar}. \code{volatile} accesses and I/O are
+observable, so they stay; everything else may change. \code{-fno-builtin-printf} keeps the
+\code{printf} calls. The argument is in \code{rcx} because of the Windows x64 calling convention.
+\refbib{\code{rules/01\_toolchain-abstract-machine.md}, ``Abstract machine'', ``Optimisation
+levels'', Code patterns (\code{spin}); deck class 01, ``The as-if rule in action''; Gustedt
+Takeaway 5.8 (the as-if rule).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{CMake targets and the scope of their properties.}
+\origem{original exercise on CMake targets and \code{PRIVATE}/\code{PUBLIC} properties, built on
+\code{rules/01\_toolchain-abstract-machine.md} ``CMake model'' and Self-check question 6; Scott,
+\textit{Professional CMake}, ch.~1--4 (no exercises there).}
+A project has \code{include/geom.h} (declares \code{long geom\_area(long w, long h);}),
+\code{src/geom.c} (defines it, and checks its arguments with \code{assert} only when the macro
+\code{GEOM\_INTERNAL\_CHECKS} is non-zero) and \code{app/main.c} (calls \code{geom\_area(6, 7)} and
+prints the macro \code{GEOM\_API\_VERSION}).
+\begin{enumerate}[label=(\alph*)]
+\item Write a \code{CMakeLists.txt} with a static library target \code{geom} and an executable
+\code{app}, using only target commands, such that: users of \code{geom} find \code{geom.h};
+\code{GEOM\_INTERNAL\_CHECKS=1} is defined only when compiling the library;
+\code{GEOM\_API\_VERSION=2} is defined for the library and for everything that links it;
+\code{-Wpedantic} is used only for the library; C17 is required.
+\item List what appears on \code{app/main.c}'s compile line as a result of
+\code{target\_link\_libraries(app PRIVATE geom)}.
+\item What happens if the include directory is declared \code{PRIVATE}?
+\item Why not set \code{CMAKE\_C\_FLAGS} or call \code{include\_directories()} instead?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1}{(a) A property is \code{PRIVATE} (used to build this target only), \code{INTERFACE}
+(used only by targets that link it) or \code{PUBLIC} (both):}
+\begin{lstlisting}
+cmake_minimum_required(VERSION 3.20)
+project(geomdemo C)
+
+add_library(geom STATIC src/geom.c)
+target_include_directories(geom PUBLIC include)
+target_compile_definitions(geom PRIVATE GEOM_INTERNAL_CHECKS=1 PUBLIC GEOM_API_VERSION=2)
+target_compile_features(geom PUBLIC c_std_17)
+target_compile_options(geom PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(app app/main.c)
+target_link_libraries(app PRIVATE geom)
+target_compile_options(app PRIVATE -Wall -Wextra)
+\end{lstlisting}
+\passo{2}{(b) Configured with CMake 3.26 (\code{-G "MinGW Makefiles"},
+\code{-DCMAKE\_EXPORT\_COMPILE\_COMMANDS=ON}) and built; \code{compile\_commands.json} shows
+(observed):\\
+\code{geom.c}: \code{-DGEOM\_API\_VERSION=2 -DGEOM\_INTERNAL\_CHECKS=1 -I.../include -Wall -Wextra -Wpedantic}\\
+\code{main.c}: \code{-DGEOM\_API\_VERSION=2 -I.../include -Wall -Wextra}.\\
+So \code{app} inherits the \code{PUBLIC} include directory and \code{GEOM\_API\_VERSION}, but not
+\code{GEOM\_INTERNAL\_CHECKS} nor \code{-Wpedantic}; it also links \code{libgeom.a}. \code{app.exe}
+prints \code{GEOM\_API\_VERSION=2 area=42}. No \code{-std} flag appears: gcc~15 already defaults
+to a newer C dialect (\code{gnu23}), which satisfies \code{c\_std\_17}, so CMake adds nothing.}
+\passo{3}{(c) With \code{target\_include\_directories(geom PRIVATE include)} the library still
+builds but \code{app} fails in the preprocessor (observed):
+\code{main.c:2:10: fatal error: geom.h: No such file or directory}.}
+\passo{4}{(d) \code{CMAKE\_C\_FLAGS} and directory-wide \code{include\_directories()} apply to
+every target in the directory, whether it needs them or not, and do not travel to the targets of
+other projects that link \code{geom}. Target properties say exactly who needs what and propagate
+through \code{target\_link\_libraries}. (The \code{PRIVATE} in \code{target\_link\_libraries(app
+PRIVATE geom)} only matters if some other target linked \code{app}.)}
+\par\textbf{Answer.} The \code{CMakeLists.txt} above. \code{app}'s compile line gets
+\code{-I.../include} and \code{-DGEOM\_API\_VERSION=2} only; a \code{PRIVATE} include directory
+makes \code{app} fail with \code{geom.h: No such file or directory}; global flags cannot express
+who needs a setting.
+\refbib{\code{rules/01\_toolchain-abstract-machine.md}, ``CMake model'', ``Common pitfalls''
+(global \code{CMAKE\_C\_FLAGS}); Scott, \textit{Professional CMake}, ch.~4; \code{Labs/CMakeLists.txt}.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Ranges of the arithmetic types, from the headers and by computation.}
+\fonte{Kernighan and Ritchie, \textit{The C Programming Language}, 2nd ed., Ch.~2, \S2.2,
+Exercise 2-1, printed pp.~36--37 [PDF pp.~50--51]. Solution in Tondo and Gimpel (image scan, not
+consulted); no answer in the book.}
+Exercise 2-1. Write a program to determine the ranges of \code{char}, \code{short}, \code{int}, and
+\code{long} variables, both \code{signed} and \code{unsigned}, by printing appropriate values from
+standard headers and by direct computation. Harder if you compute them: determine the ranges of the
+various floating-point types.
+\begin{refmaterial}
+K\&R \S2.2 (p.~36): ``The standard headers \code{<limits.h>} and \code{<float.h>} contain symbolic
+constants for all of these sizes, along with other properties of the machine and compiler. These
+are discussed in Appendix B.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $w$: width in bits of an integer type; $\varepsilon$: distance from 1 to the next larger
+representable value of a floating type.
+\end{notacao}
+\passo{1}{Headers: print \code{SCHAR\_MIN}/\code{SCHAR\_MAX}, \code{UCHAR\_MAX}, \code{SHRT\_*},
+\code{USHRT\_MAX}, \code{INT\_*}, \code{UINT\_MAX}, \code{LONG\_*}, \code{ULONG\_MAX},
+\code{FLT\_MIN}/\code{FLT\_MAX}/\code{FLT\_EPSILON} and the \code{DBL\_} equivalents.}
+\passo{2}{Direct computation without undefined behaviour. The trap is to find the maximum of a
+signed type by incrementing until it ``wraps'': that is signed overflow (UB, and gcc may delete the
+loop). Instead: the unsigned maximum is \code{(T)\textasciitilde(T)0} (all ones, $2^w-1$); the signed
+maximum is that pattern shifted right once, $2^{w-1}-1$, converted to the signed type (in range,
+so defined); the signed minimum is $-\max-1=-2^{w-1}$ (two's complement, guaranteed since C23).}
+\passo{3}{Floating types (the harder part), each step forced to the type with \code{volatile}:
+$\varepsilon$ by halving while $1+\varepsilon/2\ne 1$; the largest finite value by doubling until
+the next step overflows (\code{inf - inf} is NaN, not 0), then adding the halves of the top power
+of two while the sum stays finite and still changes; the smallest normalised value by halving while
+$h+h\varepsilon\ne h$ (below the normalised range $h\varepsilon$ underflows).}
+\passo{4}{Program \code{Listas/check/L01/q10-ranges/ranges.c} (C17, no warnings with
+\code{-Wall -Wextra -Wpedantic}). Observed on MinGW-w64, identical at \code{-O0} and
+\code{-O2}:}
+\begin{lstlisting}[style=out]
+char is signed (CHAR_MIN = -128)
+signed char     header: -128 .. 127   computed: -128 .. 127
+unsigned char   header: 0 .. 255   computed: 0 .. 255
+short           header: -32768 .. 32767   computed: -32768 .. 32767
+unsigned short  header: 0 .. 65535   computed: 0 .. 65535
+int             header: -2147483648 .. 2147483647   computed: -2147483648 .. 2147483647
+unsigned int    header: 0 .. 4294967295   computed: 0 .. 4294967295
+long            header: -2147483648 .. 2147483647   computed: -2147483648 .. 2147483647
+unsigned long   header: 0 .. 4294967295   computed: 0 .. 4294967295
+float   computed: min 1.17549435e-38 max 3.40282347e+38 eps 1.1920929e-07  (equal: 1)
+double  computed: min 2.2250738585072014e-308 max 1.7976931348623157e+308 eps 2.2204460492503131e-16  (equal: 1)
+\end{lstlisting}
+\passo{5}{Interpretation. The integer ranges are $[-2^{w-1},2^{w-1}-1]$ and $[0,2^w-1]$ with
+$w=8,16,32,32$. \code{long} is 32 bits here because Windows is LLP64; on Linux x86-64 (LP64) it is
+64 bits: $[-9223372036854775808,\ 9223372036854775807]$ and $[0,\ 18446744073709551615]$.
+\code{float}: $\min=2^{-126}$, $\max=(2-2^{-23})\,2^{127}$, $\varepsilon=2^{-23}$; \code{double}:
+$2^{-1022}$, $(2-2^{-52})\,2^{1023}$, $2^{-52}$. The computed floating values equal the
+\code{<float.h>} constants exactly (the program compares them).}
+\par\textbf{Answer.} On this machine: \code{signed char} $[-128,127]$, \code{unsigned char}
+$[0,255]$, \code{short} $[-32768,32767]$, \code{unsigned short} $[0,65535]$, \code{int} and
+\code{long} $[-2147483648,2147483647]$, \code{unsigned int} and \code{unsigned long}
+$[0,4294967295]$, plain \code{char} signed; \code{float} normalised range
+$[1.17549435\times10^{-38},\,3.40282347\times10^{38}]$, \code{double}
+$[2.2250738585072014\times10^{-308},\,1.7976931348623157\times10^{308}]$. The sizes are
+implementation-defined: \code{long} differs between Windows and Linux.
+\refbib{\code{rules/01\_toolchain-abstract-machine.md}, ``Kinds of behaviour'' (\code{sizeof(int)}
+is implementation-defined); \code{rules/02\_bits-integers-floats.md} for the encodings; K\&R
+Appendix B11.}
+\end{sol}
+
+\end{document}
