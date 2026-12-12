@@ -21,7 +21,7 @@
 - **User vs kernel mode.** Privileged instructions (`cli`, writing `%cr3`) fault in user mode. A syscall (`syscall` on x86-64; number in `%rax`, args in `%rdi %rsi %rdx %r10 %r8 %r9`) switches to the kernel stack; errors come back as `-errno` in `%rax`, which libc turns into `-1` + `errno`.
 - **Address spaces.** Each process sees its own virtual address space; the kernel maps it to physical pages. Benefits: caching (DRAM as a cache for disk), simple linking/loading, protection.
 - **Paging.** Page size $P=2^p$ (4 KiB: $p=12$). VA = VPN | VPO; PA = PPN | PPO with VPO = PPO. x86-64 uses 48-bit VAs: four 9-bit indices (L4..L1) + 12-bit offset; each level is a 4 KiB page of 512 8-byte entries; `%cr3` holds the root's physical address.
-- **PTE bits.** Present, Writable, User-accessible, NX (execute disable), Accessed, Dirty, plus the PPN. Protection = the AND of the permissions along the walk.
+- **PTE bits.** Present, Writable, User-accessible, NX (execute disable), Accessed, Dirty, plus the PPN. Protection combines along the walk: W and U are ANDed (every level must allow them), while NX is ORed (an NX bit at any level forbids execution).
 - **TLB.** A small set-associative cache of VPN → PTE. A miss costs a page walk (up to four memory references, themselves cached). Huge pages (2 MiB) cut TLB pressure.
 - **Page faults.** Not-present page → the kernel finds it (swap, file, zero page) and retries; protection violation → `SIGSEGV`.
 - **fork and copy-on-write.** `fork` copies the page tables, marks writable private pages read-only in both processes, and copies a page only on the first write fault. WeensyOS Pset 3b first builds the eager-copy version.

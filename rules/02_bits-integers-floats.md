@@ -18,7 +18,7 @@
 
 - **Unsigned.** $B2U_w(\vec x)=\sum_{i=0}^{w-1}x_i2^i$, range $[0,2^w-1]$. Addition, subtraction and multiplication are modulo $2^w$.
 - **Two's complement.** $B2T_w(\vec x)=-x_{w-1}2^{w-1}+\sum_{i=0}^{w-2}x_i2^i$, range $[-2^{w-1},2^{w-1}-1]$. Negation: $-x = \lnot x + 1$. $TMin$ has no positive counterpart: $-TMin_w = TMin_w$ in the machine.
-- **Casts keep bits.** Same-width signed↔unsigned casts reinterpret the bit pattern: $T2U_w(x)=x+2^w$ for $x<0$. Widening sign-extends a signed value and zero-extends an unsigned one; narrowing truncates (implementation-defined for a signed destination before C23, modular since).
+- **Casts keep bits.** Same-width signed↔unsigned casts reinterpret the bit pattern: $T2U_w(x)=x+2^w$ for $x<0$. Widening sign-extends a signed value and zero-extends an unsigned one; narrowing to an unsigned type is modular; to a signed type an out-of-range value gives an implementation-defined result (still so in C23; C++20 made it modular).
 - **Usual arithmetic conversions.** In `int < unsigned`, the `int` converts to `unsigned`: `-1 < 0u` is false. Operands narrower than `int` are promoted to `int` first (integer promotion), so `uint8_t` arithmetic happens in `int`.
 - **Overflow.** Unsigned: defined, wraps. Signed: **UB** in the abstract machine even though the hardware wraps; the optimiser uses it (e.g. `x + 1 > x` folds to `1`). Check before the operation, or use `__builtin_add_overflow` / C23 `ckd_add`.
 - **Shifts.** Shifting by $\ge w$ or by a negative count is UB. Left-shifting a negative signed value is UB (C17). Right shift of a negative signed value is implementation-defined (arithmetic on gcc/clang).

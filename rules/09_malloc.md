@@ -55,7 +55,8 @@
 
 static size_t adjust(size_t n) {               /* payload + header/footer, rounded up */
     if (n > SIZE_MAX - 2 * WSIZE - ALIGN) return 0;   /* overflow guard */
-    return (n + 2 * WSIZE + ALIGN - 1) & ~(size_t)(ALIGN - 1);
+    size_t a = (n + 2 * WSIZE + ALIGN - 1) & ~(size_t)(ALIGN - 1);
+    return a < 2 * ALIGN ? 2 * ALIGN : a;      /* min block 32 B: room for free-list links */
 }
 ```
 
