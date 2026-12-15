@@ -1,0 +1,159 @@
+Class 02. Bits, Integers and Floating Point. File 2 of 7: Part three: the formal setup, bit vectors, byte order, bit operations and the two integer encodings.
+
+This is one file of the deep listening version of class 02, built from the final class 02 deck, the unit rules file and list L02. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Bit patterns are said in groups of four from the most significant bit, and hexadecimal values are spelled digit by digit after the word hex. Every program output and listing comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, in C 17 mode, where long is 4 bytes; sanitizer messages are typical Linux output. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part three. The formal setup: bit vectors, words and hexadecimal; data sizes; byte order; reading real memory; Boolean algebra on bit vectors; masks, logical operators and shifts; and the two integer encodings. CS APP sections 2.1 and 2.2.
+
+Three point one. Definition one: bit vectors, bytes, words and hexadecimal.
+
+A bit vector of width w is a sequence of w bits, written from the most significant bit down: x sub w minus 1, x sub w minus 2, and so on, down to x sub 0. Each bit is 0 or 1. The bit x sub w minus 1, on the left, is the most significant bit. Because each of the w positions has two choices, there are 2 to the w bit vectors of width w.
+
+A byte is 8 bits. Memory is an array of bytes, each with its own address.
+
+A word is the machine's natural width for integers and pointers. On x86-64, addresses and the general registers are 64 bits. One warning the deck flags: the Intel manuals use the word "word" for 16 bits, a leftover from the 16-bit processors, and you will meet that usage in class 05.
+
+Hexadecimal: one digit equals 4 bits. The deck's example is hex three a nine f, which is zero zero one one, one zero one zero, one zero zero one, one one one one. Each hex digit became its four bits: 3 is zero zero one one, a is one zero one zero, 9 is one zero zero one, and f is four ones.
+
+A shortcut for writing 2 to the n in hex. Write n as i plus 4 times j, where i is between 0 and 3. Then 2 to the n is hex digit 2 to the i, followed by j zeros. The deck's example: 2 to the 11 is 2 to the 3 times 16 to the 2, because 11 is 3 plus 4 times 2. So it is the digit 8 followed by two zeros: hex eight zero zero. Two more, an illustration, not from the book, checked by the script. 2 to the 13: 13 is 1 plus 4 times 3, so the digit is 2 to the 1, which is 2, followed by three zeros: hex two zero zero zero. 2 to the 20: 20 is 0 plus 4 times 5, so the digit is 1, followed by five zeros: hex one zero zero zero zero zero, which is 1048576.
+
+Why does the shortcut work? Each hex zero stands for four binary zeros, a factor of 16, which is 2 to the 4. The leading digit carries the leftover factor 2 to the i, which must be 1, 2, 4 or 8, the only powers of two that fit in a single hex digit.
+
+The deck's landmarks: 2 to the 10 is 1024, about 10 to the 3. 2 to the 32 is 4294967296, about 4.29 times 10 to the 9. 2 to the 63 is about 9.22 times 10 to the 18.
+
+Three point two. Data sizes: two data models.
+
+The deck compares the sizes, in bytes, of the C types under L P 64 and L L P 64. Char is 1 in both. Short is 2 in both. Int is 4 in both. Long is 8 under L P 64 but only 4 under L L P 64. Long long is 8 in both. A pointer and size t are 8 in both. Float is 4 and double is 8 in both. Linux and macOS on x86-64 are L P 64; 64-bit Windows is L L P 64.
+
+The deck then shows the real output of a program that prints sizeof of each type on this machine: char 1, short 2, int 4, long 4, long long 8, a void pointer 8, size t 8, float 4, double 8, and long double 16.
+
+Three points from the slide. First, the C standard fixes only minimum ranges; the ABI, the platform's binary interface, fixes the actual sizes. Second, when width matters, use the exact-width types such as int 32 t and uint 64 t from stdint dot h, and size t for sizes. Third, long double occupies 16 bytes of storage here, but holds the x87 80-bit extended format; the extra bytes are padding. That 80-bit format returns at the end of Part eight.
+
+A discussion point. Why would a standard not fix the sizes? Because C was designed to run efficiently on machines with very different word sizes, some with 36-bit words, some with 16-bit words. The standard says int has at least 16 bits and long at least 32, and lets each platform pick. The cost is the one this slide shows: code that assumes long is 64 bits compiles on Windows and silently computes with 32 bits. Part eight shows how to turn that assumption into a compile-time check.
+
+Three point three. Byte ordering.
+
+The deck draws an int x whose value is hex zero one two three four five six seven, stored at address hex one zero zero. The address of a multi-byte object is the address of its lowest byte. A little-endian machine, which includes x86-64 and most ARM systems, stores the least significant byte first. So at address hex one zero zero you find hex six seven, at one zero one you find hex four five, at one zero two hex two three, and at one zero three hex zero one. A big-endian machine, and the network byte order used in internet protocols, stores them the other way round: hex zero one at the lowest address, then two three, then four five, then six seven.
+
+The deck's gdb example: asking gdb to examine four bytes in hex at the address of x prints hex six seven, hex four five, hex two three, hex zero one.
+
+When does ordering matter? When bytes cross a boundary between a value and a sequence of bytes: in files, in network packets, and when a program looks at an int through a pointer to char. Inside a register there is no "order"; a register holds a number, and the question of which byte is first only arises once the number is laid out at consecutive addresses.
+
+Two more examples, an illustration, not from the book, both computed by the script. The int 1000 is hex three e eight. As four bytes it is hex zero zero zero zero zero three e eight, so little-endian memory holds, lowest address first: hex e eight, then zero three, then zero zero, then zero zero. A two-byte short holding hex one two three four is stored as hex three four, then one two. The rule never changes: cut the value into bytes, and write the least significant byte at the lowest address.
+
+A common confusion: little-endian does not reverse the bits inside a byte. The byte hex e eight is stored as hex e eight; only the order of whole bytes is reversed.
+
+Three point four. Reading real memory with show bytes.
+
+The deck's routine show bytes takes a pointer to any object and a count of bytes. It treats the object as an array of unsigned char, and for each index from zero up to the count, prints that byte as two hex digits, then prints a newline. The one trap it avoids is the plain char type, whose signedness is implementation-defined; with unsigned char a byte with the top bit set prints as, say, f f, never as a sign-extended negative number.
+
+The deck calls it five times: on the int hex zero one two three four five six seven, on the int 12345, on the float 12345.0, on the int minus 12345, and on the string "12345" with its six bytes including the terminating zero.
+
+The real output. For hex zero one two three four five six seven: six seven, four five, two three, zero one. For the int 12345: three nine, three zero, zero zero, zero zero. For the float 12345.0: zero zero, e four, four zero, four six. For the int minus 12345: c seven, c f, f f, f f. For the string: three one, three two, three three, three four, three five, zero zero.
+
+The deck's reading. Lowest address first: little endian. 12345 is hex three zero three nine, so its bytes, low first, are three nine then three zero, then two zero bytes. Minus 12345 is hex f f f f c f c seven, so its bytes, low first, are c seven, c f, f f, f f. The float 12345.0 is a completely different pattern, hex four six four zero e four zero zero, decoded in Part five. Strings have no byte-order issue: one byte per character, then a zero byte.
+
+An addition: why are the string's bytes three one to three five? Because in ASCII the digit characters zero to nine are the codes 48 to 57, which is hex three zero to three nine. The character one is 49, hex three one, and the character five is 53, hex three five. The script listed the five codes. So the integer 12345 and the string "12345" share nothing at the bit level: one is a binary number, the other is five character codes.
+
+Three point five. Definition two: Boolean algebra on bit vectors.
+
+For two bit vectors a and b of the same width w, the four operations act bitwise, position by position. And: bit i of the result is 1 exactly when bit i of a and bit i of b are both 1. Or: bit i is 1 when at least one of them is 1. Exclusive or: bit i is 1 when exactly one of them is 1, that is, when they differ. Not, also called complement: bit i of the result is the opposite of bit i of a.
+
+The deck's example uses a equal to zero one one zero, one zero zero one, and b equal to zero one zero one, zero one zero one. A and b gives zero one zero zero, zero zero zero one. A or b gives zero one one one, one one zero one. A exclusive-or b gives zero zero one one, one one zero zero. And not a gives one zero zero one, zero one one zero. The script recomputed all four. Check one column yourself: at the leftmost position both bits are 0, so and, or and exclusive-or give 0 there, and not a gives 1.
+
+Useful identities from the slide. A exclusive-or a is all zeros. A exclusive-or zero is a. And a exclusive-or b, exclusive-or b again, gives back a: exclusive-or with the same value twice cancels. And distributes over or, and or distributes over and, just as in the Boolean algebra of logic.
+
+An illustration, not from the book, of the cancelling identity, with 4 bits. Let a be 6, zero one one zero, and b be 12, one one zero zero. A exclusive-or b is one zero one zero, which is 10. Now exclusive-or that with b again: one zero one zero against one one zero zero gives zero one one zero, which is 6, a again. This identity is why exclusive-or appears in checksums, in simple ciphers and in the classic in-place swap that CS APP discusses in section 2.1.
+
+A bit vector also encodes a set: the set of positions i where bit i is 1. Then and is intersection, or is union, and not is complement. This is CS APP section 2.1.6. An illustration, not from the book: with 4 bits numbered 3 down to 0, the set containing positions 1 and 2 is zero one one zero, and the set containing positions 2 and 3 is one one zero zero. Their and is zero one zero zero, the set containing only position 2, which is indeed the intersection. Their or is one one one zero, the set of positions 1, 2 and 3, the union.
+
+Three point six. Bit-level operations in C: masks.
+
+The deck takes a 32-bit unsigned x equal to hex eight nine a b c d e f and evaluates six expressions, values checked by script. And with hex f f gives hex e f, with all the upper bytes zero: the low byte, extracted. Or with hex f f gives hex eight nine a b c d f f: the low byte set to all ones. Exclusive-or with the complement of the unsigned constant f f gives hex seven six five four three two e f: every byte except the lowest complemented. Shifting right by 8 and then and-ing with f f gives hex c d, which is byte 1, the second byte from the bottom. And-ing with the complement of 1 shifted left by 3 clears bit 3; the script gives hex eight nine a b c d e seven, because the low digit f, one one one one, loses its bit of weight 8 and becomes seven, zero one one one. Finally, shifting right by 31 and and-ing with 1 gives the top bit, which is 1.
+
+The rules of masking, from the slide. A mask selects bits. And with 1 keeps a bit; and with 0 clears it. Or with 1 sets a bit. Exclusive-or with 1 flips a bit. The complement of hex f f means "all ones except the low byte" for any width, which makes it portable, unlike writing hex f f f f f f zero zero, which is only right for 32 bits. One shifted left by k, minus 1, is a mask of the low k bits, valid for k less than w. And bit k of x is x shifted right by k, and-ed with 1.
+
+Three illustrations, not from the book, checked by the script. First, the high four bits of the byte hex b seven: shift right by 4, then and with hex f. Shifting hex b seven right by four leaves hex b, and the mask keeps it: the result is 11. Second, setting bit 3 of hex one zero: or with 1 shifted left by 3, which is 8. Hex one zero or 8 is hex one eight, which is 24. Third, a mask of the low 5 bits: 1 shifted left by 5 is 32, and 32 minus 1 is 31, hex one f, which is zero zero zero one, one one one one: five ones at the bottom.
+
+Why does "1 shifted left by k, minus 1" work? 1 shifted left by k is a single 1 at position k, which is 2 to the k. Subtracting 1 turns it into the sum of all lower powers of two, by the geometric sum: k ones at the bottom. The condition k less than w matters, because shifting by w or more is undefined, which you will see in a moment.
+
+Three point seven. Logical operators and shifts.
+
+The logical operators, and-and, or-or and not, are different from the bitwise ones. They act on truth values, where 0 means false and anything else means true, they yield exactly 0 or 1, and and-and and or-or short-circuit: they evaluate the right side only if they need it. So "p and-and the value p points to" is safe even when p is a null pointer, because the dereference is skipped.
+
+Two tricks the slide names. Not-not x maps any non-zero x to 1 and zero to 0. And not of x exclusive-or y tests equality: x exclusive-or y is zero exactly when every bit agrees, and not turns zero into 1.
+
+The shifts. A left shift by k drops the top k bits and fills k zeros on the right. A logical right shift fills the vacated top bits with zeros; C uses it for unsigned types. An arithmetic right shift fills them with copies of the top bit; gcc uses it for negative signed values. In C, the right shift of a negative signed value is implementation-defined; C plus plus 20 requires it to be arithmetic.
+
+The deck's example, CS APP section 2.1.9 with w equal to 8: x is one zero zero one, zero one zero one. X shifted left by 4 is zero one zero one, then four zeros. X shifted right by 4, logically, is four zeros, then one zero zero one. X shifted right by 4, arithmetically, is four ones, then one zero zero one: the four new top bits are copies of x's top bit, which was 1.
+
+An illustration, not from the book, with the byte hex b seven, which is one zero one one, zero one one one, computed by the script. Shifted left by 2, keeping 8 bits: the top two bits, one and zero, fall off, and two zeros come in at the bottom, giving one one zero one, one one zero zero, which is hex d c. Shifted right by 2, logically: two zeros come in at the top, giving zero zero one zero, one one zero one, which is hex two d, 45. Read as unsigned, hex b seven is 183, and 183 divided by 4 is 45.75, whose floor is 45: the logical shift divided by 4 and rounded down. Shifted right by 2, arithmetically: two ones come in, giving one one one zero, one one zero one, which is hex e d. Read as signed, hex b seven is minus 73, and hex e d is minus 19. Minus 73 divided by 4 is minus 18.25, and its floor is minus 19. So the arithmetic shift also divided by 4 and rounded down, toward minus infinity. That is Theorem 10, previewed.
+
+The slide's pitfall: a shift count greater than or equal to the width w, or a negative count, is undefined behaviour. And precedence: 1 shifted left by 2 plus 3 parses as 1 shifted left by 5, because addition binds more tightly than a shift. The script confirms the value 32. Write the parentheses.
+
+Three point eight. Definition three: the unsigned encoding.
+
+CS APP equation 2.1. For a bit vector x of width w, binary-to-unsigned of x, written B 2 U sub w, is the sum, over i from 0 to w minus 1, of x sub i times 2 to the i. Its range is from 0 to U max sub w, and U max sub w is 2 to the w minus 1.
+
+The deck's example: the byte one one zero one, one zero one one. Its weights are 128, 64, 32, 16, 8, 4, 2 and 1. The bits that are 1 sit at weights 128, 64, 16, 8, 2 and 1, and those add to 219. Each bit contributes its weight or nothing. The all-ones vector is the sum of all the weights, 2 to the w minus 1, by the geometric sum.
+
+An illustration, not from the book: zero one zero one, one zero one zero has ones at weights 64, 16, 8 and 2. Sixty-four plus sixteen is 80, plus eight is 88, plus two is 90. The script agrees.
+
+Three point nine. Definition four: the two's-complement encoding.
+
+CS APP equation 2.3. Binary-to-two's-complement of x, written B 2 T sub w, is minus x sub w minus 1 times 2 to the w minus 1, plus the sum over i from 0 to w minus 2 of x sub i times 2 to the i. Its range runs from T min sub w, which is minus 2 to the w minus 1, to T max sub w, which is 2 to the w minus 1, minus 1.
+
+In words: the top bit has a negative weight, minus 2 to the w minus 1, and every other bit has its ordinary positive weight.
+
+The deck's example uses the same bits as before, one one zero one, one zero one one, now with the top weight minus 128. The ones sit at weights minus 128, 64, 16, 8, 2 and 1. Minus 128 plus 64 is minus 64, plus 16 is minus 48, plus 8 is minus 40, plus 2 is minus 38, plus 1 is minus 37. So the same bits mean 219 unsigned and minus 37 in two's complement, and 219 minus minus 37 is 256, which is 2 to the 8. That difference is not a coincidence; it is Theorem 2.
+
+The slide's three facts. The top bit is the sign bit, with negative weight minus 2 to the w minus 1. Minus 1 is all ones. T min is a 1 followed by all zeros, and T max is a 0 followed by all ones.
+
+Two illustrations, not from the book, checked by the script. The byte one one one one, zero one one zero has ones at minus 128, 64, 32, 16, 4 and 2. That is minus 128 plus 118, which is minus 10. And with 4 bits, the pattern one zero one zero is 10 as unsigned, but as two's complement it is minus 8 plus 2, which is minus 6; and 10 minus minus 6 is 16, which is 2 to the 4, again.
+
+An intuition for the negative weight. Think of the top bit as a debt of 2 to the w minus 1, and the other bits as savings. With no debt, the value is just the savings, between 0 and 2 to the w minus 1, minus 1. With the debt, the value is the savings minus 2 to the w minus 1, which runs from minus 2 to the w minus 1 up to minus 1. The two halves join without overlap.
+
+Three point ten. Important numbers.
+
+The deck's table. For w equal to 8: U max is 255, T min is minus 128, T max is 127; in hex, f f, eight zero and seven f. For w equal to 16: U max 65535, T min minus 32768, T max 32767; in hex, f f f f, eight zero zero zero, and seven f f f. For w equal to 32: U max 4294967295, T min minus 2147483648, T max 2147483647; in hex, eight f's, then eight zero zero zero zero zero zero zero, then seven followed by seven f's. For w equal to 64: U max about 1.84 times 10 to the 19, T min about minus 9.22 times 10 to the 18, T max about 9.22 times 10 to the 18; in hex, sixteen f's, eight followed by fifteen zeros, and seven followed by fifteen f's.
+
+Three facts from the slide. The absolute value of T min is T max plus 1: the range is asymmetric, because zero takes one of the non-negative patterns. U max is 2 times T max plus 1. And the limits headers name these values: INT MIN, INT MAX, UINT MAX, INT 64 MIN and so on.
+
+On the standard: C requires two's complement since C 23, and C plus plus since C plus plus 20. Signed overflow is still undefined behaviour. The representation was fixed, the overflow rule was not.
+
+On writing T min sub 32 as a literal. CS APP's web aside DATA colon TMIN explains why code writes it as minus 2147483647 minus 1. The literal 2147483648 alone does not fit in an int, so it gets a wider type, and putting a minus sign in front of it does not bring it back to int. List L02, question 2, observed on this machine that the literal 2147483648 has type long long here, and would have type long on L P 64 Linux.
+
+An illustration, not from the book, with w equal to 4, from the script: U max is 15, T min is minus 8, T max is 7. Check the slide's identities: the absolute value of T min, 8, is T max plus 1; and U max, 15, is 2 times 7 plus 1. And the exact 64-bit values the deck rounds: U max sub 64 is 18446744073709551615, and T max sub 64 is 9223372036854775807.
+
+Three point eleven. The encodings side by side, for w equal to 8.
+
+The deck lists six patterns with both readings. All zeros: 0 and 0. Zero one one one, one one one one: 127 and 127, which is T max. One zero zero zero, then four zeros: 128 unsigned, minus 128 signed, which is T min. One one zero one, one zero one one: 219 and minus 37. One one one one, one zero one one: 251 and minus 5. All ones: 255 and minus 1.
+
+Two observations. Patterns with top bit 0 mean the same thing in both encodings. Patterns with top bit 1 differ by exactly 2 to the 8, 256.
+
+The deck's historical aside, CS APP section 2.2.3. Two other signed encodings existed: ones' complement and sign-magnitude. Both have two zeros. In sign-magnitude, the top bit is just a sign, so one zero zero zero, then four zeros, is "minus zero". In ones' complement, a negative number is the bitwise complement of its positive, so all ones is "minus zero". Only two's complement makes one adder serve both signed and unsigned values, which is why every modern machine uses it.
+
+An illustration, not from the book: the pattern one zero zero zero, zero zero zero one reads as 129 unsigned and minus 127 signed. Its difference is again 256.
+
+Three point twelve. Discussion: the formal setup as foundations.
+
+The formal setup of this class is: a bit vector of width w, and two functions, B 2 U and B 2 T, that assign it a meaning. The assumptions are two. First, a fixed width w. That buys finiteness: there are exactly 2 to the w patterns, and everything later is arithmetic modulo 2 to the w. What breaks without it? The mathematical integers have no overflow, but also no fixed-size hardware. Second, for the signed reading, the negative weight on the top bit, which is the definition of two's complement. That buys the fact that the same bits differ between the two readings by a multiple of 2 to the w, which is what lets one adder serve both. Sign-magnitude, the counterexample, does not have this property: in 4-bit sign-magnitude, one zero zero one means minus 1, but unsigned it means 9, and 9 minus minus 1 is 10, not a multiple of 16; so an unsigned adder gives wrong signed answers.
+
+A "what if we change" variation. What if the sign bit had weight minus 2 to the w minus 1, plus one, as in ones' complement? Then all ones would be minus zero, the range would be symmetric, from minus 127 to 127 in 8 bits, and adding 1 to minus 1 would need an "end-around carry". Every one of the clean theorems in Part four would need a correction term.
+
+Where this returns. Byte order returns in class 03, when the bit printer looks at padding bytes and pointer values, and in class 12, system input and output, whenever binary data is read from a file. Masks and shifts return in class 08, caches, where an address is cut into tag, index and offset with exactly these operations, and in class 10, virtual memory, where a virtual address is cut into page number and offset. Bit sets return in class 11, where signal masks are bit vectors.
+
+Three point thirteen. Think-aloud checks for Part three.
+
+First check. A little-endian machine stores the int minus 2 at address hex two zero zero. Which byte is at hex two zero zero, and which at hex two zero three? Pause here and answer before you go on.
+
+Answer. Minus 2 in 32 bits is all ones except the last bit: hex f f f f f f f e. The least significant byte, hex f e, goes to the lowest address, hex two zero zero. The most significant byte, hex f f, goes to hex two zero three. The reasoning: first find the pattern, then cut it into bytes, then place the low byte first.
+
+Second check. What is the 8-bit two's-complement value of one zero zero zero, zero one one zero, and what is its unsigned value? Pause here and answer before you go on.
+
+Answer. The ones sit at weights minus 128, 4 and 2: minus 128 plus 6 is minus 122. Unsigned, the top weight is plus 128, so the value is 134. The difference is 256, as it must be for any pattern with the top bit set.
+
+Third check. Write an expression that is all ones except the low byte, for any width, and say why the literal with six f's and two zeros is worse. Pause here and answer before you go on.
+
+Answer. The complement of hex f f. It is computed in the width of the type it is used with, so it has the right number of leading ones for 32 bits, 64 bits or any other width. The literal hex f f f f f f zero zero has exactly 32 bits of meaning; on a 64-bit type it would leave the upper 32 bits zero.
+
+You should be able to: write 2 to the n in hex by the i plus 4 j rule; give the sizes of the C types under both data models; read a little-endian dump; compute and, or, exclusive-or and not on bit vectors and read them as set operations; build masks with complement and shifts; distinguish logical and arithmetic right shifts; and evaluate B 2 U and B 2 T for any pattern, with the extremes for 8, 16, 32 and 64 bits.

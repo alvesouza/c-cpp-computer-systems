@@ -1,0 +1,151 @@
+Class 02. Bits, Integers and Floating Point. File 5 of 7: Part five: IEEE 754 floating point.
+
+This is one file of the deep listening version of class 02, built from the final class 02 deck, the unit rules file and list L02. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Bit patterns are said in groups of four from the most significant bit, and hexadecimal values are spelled digit by digit after the word hex. Every program output and listing comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, in C 17 mode, where long is 4 bytes; sanitizer messages are typical Linux output. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part five. IEEE 754 floating point: fractional binary numbers; the layout; the three cases of the exponent field; why the denormalized exponent is 1 minus the bias; range and precision read from the bits; encoding and decoding by hand; the same number as an integer and as a float; rounding; which algebra survives; floating point in C; and the special values. CS APP section 2.4.
+
+Five point one. Definition five: fractional binary numbers.
+
+CS APP equation 2.19. A binary numeral with a binary point, digits b sub m down to b sub 0 before the point and b sub minus 1 down to b sub minus n after it, denotes the sum of 2 to the i times b sub i, for i from minus n up to m. The digits after the point have weights one half, one quarter, one eighth, and so on.
+
+The deck's examples. One zero one point one one, in binary, is 4 plus 1 plus one half plus one quarter, which is 5.75. Shifting the binary point one place left divides by 2: one zero point one one one is 2.875. A point followed by n ones is 1 minus 2 to the minus n, just below 1. And only numbers of the form x over 2 to the k have a finite binary expansion. One fifth and one tenth do not: 0.1 in decimal is binary 0.0 followed by the block zero zero one one repeated forever.
+
+Extra examples, an illustration, not from the book, from the script. Binary 0.101 is one half plus one eighth, 0.625. Three eighths is binary 0.011: one quarter plus one eighth. And the first twenty binary digits of one tenth, computed by repeated doubling, are zero zero zero one, one zero zero one, one zero zero one, one zero zero one, one zero zero one: after the first three zeros, the block one one zero zero, or equivalently zero zero one one shifted, repeats forever.
+
+How do you get those digits? Multiply the fraction by 2; the integer part is the next binary digit; keep the fractional part and repeat. One tenth doubled is two tenths, digit 0. Doubled again, four tenths, digit 0. Again, eight tenths, digit 0. Again, sixteen tenths, digit 1, keep six tenths. Six tenths doubled is twelve tenths, digit 1, keep two tenths. And two tenths is where we were after the first step, so the pattern repeats. A fraction terminates in binary exactly when this process reaches zero, which happens exactly when the denominator, in lowest terms, is a power of two.
+
+The deck's final note on this slide, computed by script: 0.1 f stores 13421773 over 2 to the 27, which is exactly 0.100000001490116119384765625. The narration's script confirms that this fraction is exactly the float nearest to one tenth.
+
+Five point two. IEEE 754: the layout.
+
+Floating point represents a value V equal to minus 1 to the s, times M, times 2 to the E, using three fields. For float, a 32-bit value: bit 31 is the sign s; bits 30 down to 23 are the exponent field, 8 bits; bits 22 down to 0 are the fraction field, 23 bits. For double, 64 bits: bit 63 is the sign; bits 62 down to 52 are the exponent field, 11 bits; bits 51 down to 0 are the fraction field, 52 bits.
+
+The slide's definitions. The sign s is 1 for negative, and also for minus zero. The exponent field e, k bits wide, with k equal to 8 or 11, is read as an unsigned number and encodes E using a bias equal to 2 to the k minus 1, minus 1: that is 127 for float and 1023 for double. The fraction field f, n bits wide, with n equal to 23 or 52, is read as the binary fraction 0 point f sub n minus 1 down to f sub 0, and encodes the significand M. And the fields packed in this order sort like unsigned integers for non-negative values, CS APP section 2.4.3: one reason for the biased exponent.
+
+Why a bias and not two's complement for the exponent? With a bias, a larger exponent field always means a larger number, so comparing two non-negative floats is the same as comparing their bit patterns as unsigned integers: sign first, then exponent, then fraction, from left to right. With a two's-complement exponent, small numbers with negative exponents would have exponent fields that look larger than those of big numbers, and that ordering would break.
+
+Five point three. The three cases of the exponent field.
+
+The deck's table, after CS APP Figure 2.33, for single precision. Normalized: the exponent field is neither all zeros nor all ones; the exponent E is e minus the bias; the significand M is 1 point f, with an implied leading 1. Denormalized: the exponent field is all zeros; E is 1 minus the bias; M is 0 point f, with no implied 1. Special: the exponent field is all ones; if the fraction is zero, the value is plus or minus infinity; if the fraction is non-zero, the value is NaN, not a number.
+
+Why an implied leading 1? In binary scientific notation, a normalized number always starts with a 1 before the point, so storing that 1 would waste a bit. Not storing it gives one extra bit of precision for free: a float has 23 stored fraction bits but 24 significant bits.
+
+Two worked illustrations, not from the book, from the script. First, 1.0. It is 1.0 times 2 to the 0, so E is 0, e is 0 plus 127, which is 127, zero one one one, one one one one, and the fraction is all zeros. With sign 0, the 32 bits are 0, then zero one one one one one one one, then twenty-three zeros. Grouped in fours: zero zero one one, one one one one, one zero zero zero, then twenty zeros: hex three f eight zero zero zero zero zero. Second, decode hex three e two zero zero zero zero zero. The bits are zero zero one one, one one one zero, zero zero one zero, then zeros. The sign is 0. The next eight bits are zero one one one, one one zero zero, which is 124, so E is 124 minus 127, minus 3. The fraction field starts zero one zero, so M is 1.01 in binary, 1.25. The value is 1.25 times 2 to the minus 3, which is 1.25 divided by 8, 0.15625.
+
+Five point four. Why the denormalized exponent is 1 minus the bias.
+
+The slide's three points. Normalized values have M at least 1, so they cannot reach 0: the smallest is 2 to the 1 minus the bias. Denormals, with e equal to 0 and M equal to 0 point f, fill the interval from 0 up to 2 to the 1 minus the bias with evenly spaced values: gradual underflow. They also give plus zero, all bits 0, and minus zero. And using E equal to 1 minus the bias, rather than minus the bias, makes the step from the largest denormal to the smallest normal equal to the spacing below it.
+
+The deck's picture shows all the non-negative finite values of the 5-bit format of CS APP practice problem 2.47, which has one sign bit, k equal to 2 exponent bits, n equal to 2 fraction bits, and bias 1, generated by script; it is worked example 4. In green, the denormalized values 0, one quarter, one half and three quarters. In blue, the normalized values 1, one and a quarter, one and a half, one and three quarters, 2, two and a half, 3 and three and a half. Then plus infinity. The spacing is one quarter all the way from 0 to 2, and then one half.
+
+The slide's last point: without denormals, x minus y could round to 0 for x not equal to y; with them, x not equal to y implies x minus y is not 0.
+
+A "what if" variation, an illustration, not from the book, computed by the script. Suppose the 5-bit format used E equal to minus the bias, minus 1, for its denormals, instead of 1 minus the bias, which is 0. Then the denormals would be 0, one eighth, one quarter and three eighths, and the next value up would still be the smallest normal, 1. The gap from three eighths to 1 is five eighths, much larger than the one-eighth steps below it and the one-quarter steps above it: a hole in the number line. With 1 minus the bias, the largest denormal, three quarters, and the smallest normal, 1, both use E equal to 0, and the step between them is one quarter, exactly the spacing on both sides. That is the design.
+
+A second illustration, not from the book, of what denormals protect, with float, computed by the script. Let x be 1.5 times 2 to the minus 126 and y be 2 to the minus 126, the smallest normal float. Both are normal. Their difference is 2 to the minus 127, which is smaller than the smallest normal, so it can only be represented as a denormal. With denormals, x minus y is exactly 2 to the minus 127, about 5.88 times 10 to the minus 39. Without them, in a "flush to zero" mode, the difference would become 0, and a program that tests "if x is not equal to y, divide by x minus y" would divide by zero.
+
+A book-based example to rehearse the three cases: CS APP section 2.4.3, Figure 2.35, printed page 152, which shows a hypothetical 8-bit format with k equal to 4 exponent bits, n equal to 3 fraction bits and bias 7. The script regenerated its landmarks from the definitions. The denormals have E equal to 1 minus 7, minus 6, so a weight of one sixty-fourth, and fractions from 0 to seven eighths: the smallest positive value is 1 over 512, and the largest denormal is 7 over 512. The smallest normal also has E equal to minus 6, with M equal to 1, giving 8 over 512, which is 1 over 64: again a step of exactly 1 over 512. One is 0, then zero one one one, then zero zero zero. The largest normal has e equal to 14, so E equal to 7 and a weight of 128, and M equal to fifteen eighths: 128 times fifteen eighths is 240. Beyond that, the format overflows to infinity.
+
+Five point five. Range and precision, read from the bits.
+
+The deck's program prints, for several float constants, the bit pattern in hex and the value. The real output. The smallest positive denormal, called F L T TRUE MIN, is hex zero zero zero zero zero zero zero one, value 1.40129846 times 10 to the minus 45. The smallest normal, F L T MIN, is hex zero zero eight zero zero zero zero zero, 1.17549435 times 10 to the minus 38. The largest finite float, F L T MAX, is hex seven f seven f f f f f, 3.40282347 times 10 to the 38. F L T EPSILON is hex three four zero zero zero zero zero zero, 1.1920929 times 10 to the minus 7. Plus infinity is hex seven f eight zero zero zero zero zero. Minus zero is hex eight zero zero zero zero zero zero zero, printed as minus 0. The NAN macro gives hex seven f c zero zero zero zero zero, printed nan. 1.0 is hex three f eight zero zero zero zero zero. And the pattern hex three f eight zero zero zero zero one prints as 1.00000012.
+
+The deck's table, as formulas. For float: the smallest denormal is 2 to the minus 149; the smallest normal 2 to the minus 126; the maximum is 2 minus 2 to the minus 23, times 2 to the 127; epsilon is 2 to the minus 23. For double: 2 to the minus 1074, 2 to the minus 1022, 2 minus 2 to the minus 52 times 2 to the 1023, and 2 to the minus 52.
+
+The derivations from the slide. The smallest denormal has e equal to 0 and a fraction of 2 to the minus 23, the lowest bit only, so it is 2 to the minus 23 times 2 to the 1 minus 127, which is 2 to the minus 149. The maximum has e equal to 254, the largest non-special exponent, and the fraction all ones. Epsilon is the gap above 1.0: hex three f eight zero zero zero zero one minus 1 is 2 to the minus 23. For double, the values are about 4.9 times 10 to the minus 324, 2.2 times 10 to the minus 308, 1.8 times 10 to the 308, and 2.2 times 10 to the minus 16. The narration's script recomputed all eight from the formulas and matches the printed figures.
+
+Why is the smallest denormal 2 to the minus 149 and not 2 to the minus 150? Count: the denormal exponent is minus 126, and the fraction can be as small as one unit in the 23rd place, 2 to the minus 23. 126 plus 23 is 149.
+
+An intuition about precision. Epsilon, 2 to the minus 23, about 1.2 times 10 to the minus 7, is the relative spacing of floats: between any two consecutive powers of two there are 2 to the 23, about 8.4 million, evenly spaced floats. That is about seven significant decimal digits. For double, 2 to the 52 per binade, about sixteen significant digits.
+
+Five point six. Worked exercise: encode and decode by hand.
+
+Encode 5.75 as a float. Step one: in binary, 5.75 is one zero one point one one, which is one point zero one one one times 2 to the 2. Step two: E is 2, so e is 2 plus 127, which is 129, one zero zero zero, zero zero zero one. Step three: the fraction is the bits after the leading 1, padded to 23: zero one one one, then nineteen zeros. Step four: the sign is 0. Pack them: 0, then one zero zero zero zero zero zero one, then zero one one one and nineteen zeros. Grouped in fours from the left: zero one zero zero, zero zero zero zero, one zero one one, one zero zero zero, then sixteen zeros. That is hex four zero b eight zero zero zero zero.
+
+Decode hex c one four eight zero zero zero zero. Step one: the bits are one one zero zero, zero zero zero one, zero one zero zero, one zero zero zero, then zeros. So the sign is 1; the exponent field is the next eight bits, one zero zero zero, zero zero one zero, which is 130; and the fraction starts one zero zero one, then zeros. Step two: E is 130 minus 127, which is 3, and M is one point one zero zero one in binary, which is 1 plus one half plus one sixteenth, 1.5625. Step three: V is minus 1.5625 times 2 to the 3, which is minus 12.5.
+
+Both were checked by the deck's bit printer: 5.75 printed as hex four zero b eight zero zero zero zero with s equal to 0 and e equal to 129; and hex c one four eight zero zero zero zero printed s equal to 1, e equal to 130, value minus 12.5.
+
+An extra example, an illustration, not from the book, from the script: encode 10.0. Ten is one zero one zero in binary, which is one point zero one zero times 2 to the 3. So e is 3 plus 127, 130, one zero zero zero, zero zero one zero; the fraction is zero one zero followed by twenty zeros; the sign is 0. Packed and grouped: zero one zero zero, zero zero zero one, zero zero one zero, zero zero zero zero, then sixteen zeros, which is hex four one two zero zero zero zero zero. A shortcut you now have: every float between 8 and 16 begins with hex four one, because they all share the exponent 130.
+
+Five point seven. Integer versus float: the same number, two patterns.
+
+CS APP section 2.4.2 compares 12345 as an int and as a float. Step one: 12345 is binary one one zero zero zero zero zero zero one one one zero zero one, fourteen bits, which is one point one zero zero zero zero zero zero one one one zero zero one times 2 to the 13. Step two: e is 13 plus 127, which is 140, one zero zero zero, one one zero zero; the fraction is the thirteen bits after the leading 1, one zero zero zero zero zero zero one one one zero zero one, followed by 10 zeros. Step three: the pattern is 0, then one zero zero zero one one zero zero, then the fraction, which grouped in fours is hex four six four zero e four zero zero, matching the bytes show bytes printed in Part three: zero zero, e four, four zero, four six, lowest address first.
+
+The deck lines up the two 32-bit patterns: the int is hex zero zero zero zero three zero three nine, and the float is hex four six four zero e four zero zero. The low 13 bits of the integer, those below its leading 1, reappear as the top of the float's fraction field. Normalizing just moves the binary point.
+
+Five point eight. Rounding: the four IEEE modes.
+
+The deck's table, the values of CS APP Figure 2.37, regenerated on this machine with the standard functions that set the rounding mode and round to an integer in the current mode, with gcc's rounding-math option. Five values: 1.40, 1.60, 1.50, 2.50 and minus 1.50. To nearest even: 1, 2, 2, 2, minus 2. Toward zero: 1, 1, 1, 2, minus 1. Round down, toward minus infinity: 1, 1, 1, 2, minus 2. Round up, toward plus infinity: 2, 2, 2, 3, minus 1.
+
+The slide's points. The default is round to nearest, ties to even. The directed modes give bounds: interval arithmetic uses round down for lower bounds and round up for upper bounds. You change the mode with the set-round function from fenv dot h, and you must tell gcc with the rounding-math option, or it may fold constants at compile time in the default mode.
+
+The key idea of the slide: every IEEE operation is defined as computing the exact real result, then rounding it to the format in the current mode.
+
+An illustration, not from the book, of ties to even, from the script: rounding 0.5, 1.5, 2.5 and 3.5 to integers with ties to even gives 0, 2, 2 and 4. Half of the ties went down, to 0 and 2, and half went up, to 2 and 4. Rounding half up would have given 1, 2, 3 and 4, always up, and the average error would be plus one half per tie.
+
+Five point nine. Round to even on binary fractions.
+
+The deck rounds four binary values to 2 fraction bits. One point zero zero zero one one rounds to one point zero zero: below half. One point zero zero one one one rounds to one point zero one: above half. One point zero one one zero zero rounds to one point one zero: a tie, so make the last kept bit even. One point one zero one zero zero rounds to one point one zero: a tie, already even. Checked in decimal: 1.09375 becomes 1.00, 1.21875 becomes 1.25, 1.375 becomes 1.5, and 1.625 becomes 1.5.
+
+The slide's rules. A tie is a bit pattern whose dropped part is exactly a 1 followed by zeros: exactly halfway. Ties go to the neighbour whose last kept bit is 0. Over many values, half the ties go up and half go down: no statistical bias, unlike "round half up".
+
+How to round a binary fraction in practice: look at the first dropped bit. If it is 0, round down. If it is 1 and any later dropped bit is 1, round up. If it is 1 and all later dropped bits are 0, it is a tie: round so that the last kept bit becomes 0. An illustration, not from the book: round one point zero one one, which is 1.375, to one fraction bit. The candidates are one point zero and one point one. The first dropped bit is 1 and the next dropped bit is also 1, so it is above half: round up to one point one, 1.5. Check: 1.375 is 0.125 from 1.5 and 0.375 from 1.0.
+
+Five point ten. Floating-point operations: what algebra survives.
+
+Define x float-plus y as Round of x plus y, and x float-times y as Round of x times y.
+
+Commutative: yes, because x plus y equals y plus x before rounding, and the same exact value rounds the same way.
+
+Associative: no. The deck's float example: 3.14 float-plus 10 to the 10, then float-plus minus 10 to the 10, gives 0. But 3.14 float-plus the quantity 10 to the 10 float-plus minus 10 to the 10 gives 3.14. The real output printed exactly those two results. Why? The script computed the spacing of floats near 10 to the 10: 1024. Adding 3.14 to 10 to the 10 is a change of less than half a spacing, so the sum rounds back to 10 to the 10, and the 3.14 is lost before the subtraction. In the other order, the large values cancel exactly first, and 3.14 survives.
+
+Float-times is not associative either. 10 to the 20 float-times 10 to the 20, then float-times 10 to the minus 20, gives plus infinity, because 10 to the 40 overflows float; but 10 to the 20 float-times the quantity 10 to the 20 float-times 10 to the minus 20 gives 10 to the 20. The real output printed inf and 1e plus 20.
+
+Monotonic: if a is greater than or equal to b, then x float-plus a is greater than or equal to x float-plus b, for values that are not NaN. Integer arithmetic lacks this: in unsigned 8 bits, 200 is greater than 50, but 100 plus 200 wraps to 44, which is less than 100 plus 50.
+
+Inverses: x float-plus minus x is 0 for finite x; infinity minus infinity is NaN. And the consequence: the compiler must not reassociate float sums, so it cannot turn a sum loop into a vectorized reduction, unless allowed with the fast-math option, which Part eight examines.
+
+A non-associativity small enough to check by hand, an illustration, not from the book, in the 5-bit format of worked example 4, computed by the script. Compute 2 plus one quarter, then plus one quarter. The exact 2.25 lies halfway between the neighbours 2 and 2.5. Two is zero one zero zero zero, with last fraction bit 0, and 2.5 is zero one zero zero one, with last bit 1, so ties to even picks 2. Adding one quarter again gives 2.25 again, which rounds to 2 again. The result is 2. In the other order, one quarter plus one quarter is exactly one half, and 2 plus one half is exactly 2.5. So the two groupings give 2 and 2.5. Each single rounding was correct; the order decided which information was lost.
+
+Five point eleven. Floating point in C: conversions.
+
+The deck's snippet. An int i holding 16777217, which is 2 to the 24 plus 1, assigned to a float, becomes 16777216.0. Casting 3.99 to int gives 3: truncation. Casting 10 to the 10 to int is undefined behaviour: too big. A double d holding 0.1 plus 0.2 is 0.30000000000000004. And the right comparison is a tolerance test: the absolute value of d minus 0.3 less than 10 to the minus 12. The deck also observed, with the next-after function, that the next float after 2 to the 24 is 16777218.
+
+The slide's rules, CS APP section 2.4.6. Int to float may round, because a float has a 24-bit significand. Int to double is exact. Double to float may overflow to plus or minus infinity, or round. Floating point to integer truncates toward zero; out of range is undefined, and the x86 conversion instruction returns the pattern hex eight zero zero zero zero zero zero zero, but do not rely on it. x86-64 does floating point in the SSE registers x m m 0 to x m m 15, CS APP section 3.11. And choose a tolerance from the problem's scale, a relative error, not a magic 10 to the minus 9.
+
+Why does 16777217 not survive? It is 2 to the 24 plus 1, which in binary is a 1, twenty-three zeros, and a 1: 25 significant bits. A float holds 24. The last bit must be rounded away, and 16777217 is exactly halfway between 16777216 and 16777218, a tie; ties to even picks 16777216, whose last significand bit is 0. The script confirms both the rounded value and the next float, 16777218. So every integer up to 2 to the 24 is exactly representable in float, and above it the gap is 2: the first gap larger than 1. A self-check question in Part eleven asks exactly this.
+
+An illustration, not from the book, from list L02, question 11: converting INT MAX, 2147483647, to float rounds it to 2147483648.0, which is 2 to the 31. The script confirms it. Converting that back to int is out of range, undefined; on this machine it produced minus 2147483648.
+
+Five point twelve. Special values: zeros, infinities and NaN.
+
+The deck's real output: NaN equal to NaN printed 0; NaN not-equal to NaN printed 1; plus zero equal to minus zero printed 1. One divided by plus zero printed inf, and one divided by minus zero printed minus inf.
+
+The slide's points. Plus zero and minus zero compare equal but are different bit patterns; dividing by them reveals the sign. Any comparison with NaN is false except not-equal: so x not-equal to x is the classic NaN test, though the isnan macro is clearer. Infinity comes from overflow and from x divided by zero for non-zero x, and it propagates sensibly: infinity plus 1 is infinity. NaN comes from zero divided by zero, infinity minus infinity and the square root of minus 1, and it propagates through every arithmetic operation. Bit-level equality and the double-equals operator differ in exactly two places: plus and minus zero, and NaN. And never read a float's bits by casting its address to a pointer to uint 32 t: that is a strict-aliasing violation. Use memcpy, as in the bit printer of Part seven, or C plus plus 20's bit cast.
+
+Why does minus zero exist at all? So that the sign of a result that underflowed to zero is not lost. One divided by a tiny negative number that underflowed should still be minus infinity, and the sign of zero carries that information.
+
+Five point thirteen. Discussion and the five foundations of floating point.
+
+The formal setup: a bit pattern split into a sign s, a k-bit exponent field e and an n-bit fraction field f, and the value function V equal to minus 1 to the s times M times 2 to the E, with three cases for e. The conditions: which pattern falls into which case, and when a result overflows to infinity, underflows to a denormal or zero, or is invalid and becomes NaN. The assumptions and what each buys: the biased exponent buys ordering by unsigned comparison; the implied leading 1 buys one free bit of precision; the denormal exponent 1 minus the bias buys gradual underflow and the guarantee that x minus y is zero only when x equals y; round to nearest even buys unbiased rounding; and "exact result, then round" buys determinism: every operation has one correct answer. The formal statement: every basic operation returns Round of the exact result, so its relative error is at most half of epsilon in the default mode. The empirical test: Part eight decodes all 2 to the 32 float patterns with the slides' formula and compares each with the hardware's value.
+
+Common confusions. "Floats are approximate, so their results are random": no, each result is exactly determined. "Double fixes it": no, 0.1 plus 0.2 is not 0.3 in double either; double only moves the error further down. "Equal bits means equal values and vice versa": not for plus and minus zero, which are equal with different bits, nor for NaN, which is unequal to itself with identical bits.
+
+Where floating point returns later. Class 05 and class 06 meet the SSE registers and the calling convention for float arguments. Class 16 meets vectorised floating-point reductions, where the fast-math option and the order of additions decide whether a sum loop can use the vector unit, and where the relative-error test of Part eight is the right way to accept the result.
+
+Five point fourteen. Think-aloud checks for Part five.
+
+First check. Encode minus 6.0 as a float in hex. Pause here and answer before you go on.
+
+Answer. Six is one one zero in binary, one point one times 2 to the 2. So E is 2, e is 129, one zero zero zero, zero zero zero one; the fraction is a 1 followed by twenty-two zeros; the sign is 1. Packed: 1, one zero zero zero zero zero zero one, one, then zeros. Grouped in fours: one one zero zero, zero zero zero zero, one one zero zero, then zeros: hex c zero c zero zero zero zero zero.
+
+Second check. What is the spacing between consecutive floats just above 1024? Pause here and answer before you go on.
+
+Answer. 1024 is 2 to the 10. The spacing in a binade is 2 to the E times 2 to the minus 23, so here 2 to the 10 minus 23, which is 2 to the minus 13, about 0.000122. Reasoning: epsilon is the spacing at 1, and spacing scales with the power of two.
+
+Third check. Why is the largest float not hex seven f f f f f f f? Pause here and answer before you go on.
+
+Answer. Hex seven f f f f f f f has the exponent field all ones and a non-zero fraction, so it is a NaN, not a number. The largest finite float has exponent field 254, one one one one, one one one zero, and fraction all ones, which is hex seven f seven f f f f f.
+
+You should be able to: convert fractions to and from binary, and say which ones terminate; name the three fields and the bias for float and double; apply the three cases; explain why denormals use 1 minus the bias; derive the smallest denormal, smallest normal, largest value and epsilon; encode and decode floats by hand; round binary fractions to nearest even; show that floating addition and multiplication are not associative; list the C conversion rules; and say where plus and minus zero and NaN make equality differ from bit equality.

@@ -1,0 +1,157 @@
+Class 08. The Memory Hierarchy and Caches. File 1 of 6: Parts one to four: orientation, motivation, the hierarchy and caching concepts, and locality, with worked example 1.
+
+Math is spoken; code, assembly and commands are described as order of operations, never read; cache traces are spoken access by access as tag, set index and offset, then hit or miss. Hexadecimal values are spelled in words after the word hex only where the value is the point. Timings are real runs on this course's machine, the Intel Core i7-9750H with gcc 15.2 from MSYS2 at optimisation level two, as medians of repeated runs; they hold for that CPU only. Hit and miss counts come from the course's cache simulator, sim dot py, and book figures are quoted, not measured. CS APP is Computer Systems: A Programmer's Perspective, third edition.
+
+Part one. Orientation: the agenda, where this class sits, the learning goals, and the machine and tools behind every listing.
+
+The agenda has thirteen items. One, motivation: the same work done in a different order. Two, storage technologies and the memory hierarchy, CS APP sections 6.1 and 6.3. Three, locality: the definitions and stride-k patterns, section 6.2. Four, caching concepts: hits, misses, placement, replacement, and the three Cs. Five, the generic cache organisation, described by four parameters, S, E, B and m, section 6.4.1. Six, direct-mapped caches, conflict misses and thrashing, section 6.4.2. Seven, set-associative and fully associative caches, sections 6.4.3 and 6.4.4. Eight, writes, section 6.4.5; a real hierarchy, section 6.4.6; and metrics and the average memory access time, section 6.4.7. Nine, cache-friendly code, section 6.5. Ten, the loop orders of matrix multiply and blocking, section 6.6.2. Eleven, the memory mountain, section 6.6.1. Twelve, the empirical side: timing on this machine, hardware counters and simulators. Thirteen, data layout in C and C plus plus, pitfalls, in-class exercises, the lab and the readings.
+
+Where this sits. The previous class, 07, showed how a program is linked and loaded into memory. The loader mapped segments; today we ask what a load from those addresses costs. This class explains why "memory" is really a hierarchy of caches, how a cache maps an address to a set and a line, and how to write C and C plus plus that the caches like. The next class, 09, is dynamic memory allocation: writing a malloc, where block layout and locality matter again.
+
+The model course is Harvard CS 61, Unit 5, Storage, which uses CS APP chapter 6 and sections 1.5 and 1.6, together with the CMU 15-213 lectures "Memory Hierarchy", covering sections 6.1 to 6.3, and "Cache Memories", covering sections 6.4 to 6.7, and the CMU Cache Lab. The class also mirrors MIT 6.172, lecture 14, Caching and Cache-Efficient Algorithms.
+
+The learning goals are seven. One, explain temporal and spatial locality and score a loop nest for both. Two, describe a cache by its parameters S, E, B and m, and split an address into tag, set index and block offset. Three, simulate direct-mapped and set-associative caches by hand on an address trace under least-recently-used replacement, classifying misses as compulsory, conflict or capacity. Four, explain write-back with write-allocate versus write-through, and a real multi-level hierarchy. Five, compute the miss rate and the average memory access time, level by level. Six, predict the misses of row-wise versus column-wise traversal and of the six matrix-multiply loop orders, and restructure code by loop interchange, blocking and data layout. Seven, measure cache behaviour: timing with repetitions, perf stat, cachegrind, and the memory mountain.
+
+The machine and tools behind every listing. The CPU is the Intel Core i7-9750H, with 6 cores and 12 threads, running Windows 11. Its caches, as the operating system reports them in real output you will hear later, are: a 32 kibibyte level-one data cache and a 32 kibibyte level-one instruction cache per core, a 256 kibibyte level-two cache per core, a 12 mebibyte level-three cache shared by all cores, and 64-byte lines throughout.
+
+The compiler is gcc 15.2 from MSYS2, targeting MinGW-w64. Every piece of assembly in the deck is real output of gcc at optimisation level two, asked to emit assembly with the System V calling convention, with the assembler directives removed.
+
+The data model is L L P 64: a long is 4 bytes, so 64-bit code here uses long long, and CS APP's arrays of long become arrays of long long.
+
+Timings are real runs on this machine, given with raw values and medians. They hold for this CPU only: rerun them on yours.
+
+perf and cachegrind are Linux tools. Their commands appear as typical Linux commands, not run here. Every hit and miss count on a slide was computed by a small cache simulator, sim dot py. The programs, their outputs and the simulator live in the c08 folder of the course build files.
+
+You should be able to: state the thirteen topics of the class in order; say what class 07 left open and what class 09 picks up; list the seven learning goals; and name the machine, compiler and data model behind every number, and which numbers are simulated rather than timed.
+
+Part two. Motivation: same work, different order; fast memory is small and big memory is slow; and six loop orders with six speeds.
+
+Motivation one. Same work, different order. Picture two C functions. The first, sum rows, takes a pointer to an n by n matrix of doubles and its side n. It sets a running sum to zero, runs an outer loop over the row index i and an inner loop over the column index j, and adds the element at position i times n plus j. In the inner loop consecutive elements are adjacent in memory: stride 1. The second, sum cols, has the same body with the two loops swapped: the column index j outside, the row index i inside. Now consecutive accesses are n elements apart: stride n.
+
+Both do the same loads and the same additions, n squared of each. The sums may differ in the last bits, because the floating-point additions happen in a different order.
+
+Sum rows walks memory in address order, because C stores arrays row by row: C is row-major. Sum cols jumps 8 n bytes at every step, so for large n every access touches a new 64-byte line.
+
+Measured on this machine, with n equal to 4096, which is a 128 mebibyte matrix, and the median of 9 runs: sum rows takes 21.2 milliseconds and sum cols takes 186.9 milliseconds, a ratio of 8.8. The details come in the empirical part.
+
+The key idea: the cost of a load depends on where the data is in the hierarchy, and that depends on your access pattern.
+
+Motivation two. Fast memory is small, and big memory is slow. CS APP figure 6.2, characteristics of DRAM and SRAM memory, quoted from the book, not measured here, compares the two technologies in five dimensions. Transistors per bit: SRAM uses 6, DRAM uses 1. Relative access time: SRAM 1 times, DRAM 10 times. Persistent: SRAM yes, meaning it holds its value as long as it is powered, without refresh; DRAM no. Relative cost: SRAM 1,000 times, DRAM 1 times. Use: SRAM for caches, DRAM for main memory.
+
+An excerpt of CS APP figure 6.23 gives orders of magnitude for one Core i7, also quoted, not measured. 64-byte blocks cached in the L1 cache cost about 4 cycles. 64-byte blocks in the L2 cache, 10 cycles. 64-byte blocks in the L3 cache, 50 cycles. 4-kilobyte pages in main memory, 200 cycles.
+
+SRAM, with 6 transistors per bit in a bistable circuit, is fast and costly: it cannot be large. DRAM, one capacitor and one transistor per bit, is dense and cheap, but it must be refreshed and it is slower. CS APP figure 6.16 shows that the gap between the CPU cycle time and the access times of DRAM and disk widened for decades.
+
+No single technology is both large and fast. The answer is a hierarchy, and the hierarchy works because programs have locality.
+
+Motivation three. Six loop orders, one result, six speeds. Matrix multiply, where C accumulates the product of A and B, with three nested loops over i, j and k, can be written in 3 factorial, which is 6, orders. That is CS APP figure 6.44. All six perform the same n cubed multiplies and adds; all six read each element of A and of B n times; and all six compute the same result, up to the rounding order of floating point.
+
+CS APP section 6.6.2, on a Core i7, figure 6.46, says: "For large values of n, the fastest version runs almost 40 times faster than the slowest version."
+
+On this machine, with n equal to 1000, the median of 5 runs, in nanoseconds per inner-loop iteration, real output: i j k, 1.97; j i k, 1.79; j k i, 11.87; k j i, 11.97; k i j, 0.83; i k j, 0.80. The orders come in pairs, and the pairs differ by a factor of about fifteen.
+
+Today we derive why the orders pair up and rank this way, from the cache's rules alone.
+
+You should be able to: explain why sum rows and sum cols do identical work but run 8.8 times apart on this machine; compare SRAM and DRAM in transistors per bit, speed, persistence, cost and use; give CS APP's latency orders of magnitude for L1, L2, L3 and main memory; and recite the six measured matrix-multiply speeds and notice that they come in pairs.
+
+Part three. The hierarchy and caching concepts: storage technologies, the memory hierarchy, caching between two levels, the definitions, the three kinds of misses, and caches everywhere.
+
+Storage technologies, only as deep as we need, CS APP section 6.1. Five points.
+
+First, random-access memory: SRAM for the caches, on the CPU chip, and DRAM for main memory. DRAM is organised in supercells that are read row by row through a row buffer, so a sequential stream of reads is cheaper than scattered reads even inside DRAM.
+
+Second, nonvolatile memory, such as ROM and flash, keeps its contents without power: firmware, and solid-state drives.
+
+Third, disks. Rotating disks are mechanical, with a seek time and a rotational latency. Solid-state drives are flash with a translation layer. Both are block devices, far slower than DRAM.
+
+Fourth, locality matters at every level. DRAM rows, disk sectors and SSD pages all reward sequential access, for the same reason caches do: they transfer in big units and amortise the setup cost.
+
+Fifth, we stop here. The rest of the class is about the SRAM caches between the registers and DRAM. Disks and the operating system's page cache come back with virtual memory in class 10, and with input and output.
+
+The memory hierarchy, CS APP section 6.3, figure 6.21. Picture a pyramid of seven levels, narrow at the top. Level zero, the registers. Level one, the L1 cache, SRAM. Level two, the L2 cache, SRAM. Level three, the L3 cache, SRAM. Level four, main memory, DRAM. Level five, local secondary storage, the disks. Level six, remote storage over the network. At the top: smaller, faster and costlier per byte. At the bottom: larger, slower and cheaper per byte.
+
+Four facts about it. Each level holds a subset of the level below: level k caches level k plus one. Data moves between levels in fixed-size blocks: words between L1 and the registers, 64-byte lines between the caches and DRAM on x86-64, and pages or more between disk and DRAM. Lower levels have longer access times, so they use larger blocks to amortise them. And each level has a manager: the compiler manages the registers, hardware manages L1 to L3, and the operating system with the memory management unit manages DRAM as a cache of the disk.
+
+Caching between level k and level k plus one, CS APP figure 6.22. Level k plus one is partitioned into blocks, here 16 of them, numbered 0 to 15. Level k holds copies of a subset of them, here blocks 4, 9, 14 and 3. Transfers are always whole blocks. A request for an object in block 14 is a hit: it is served from level k. A request for an object in block 12 is a miss: level k fetches block 12, possibly evicting a victim block to make room.
+
+The definitions. Fix a cache at level k holding blocks of level k plus one, and a stream of references r 1, r 2 and so on, which are addresses.
+
+A hit: the block containing reference r t is in the cache. A miss: it is not; the block is fetched and placed in the cache.
+
+The placement policy says which cache locations block i may occupy. It can be fully flexible, anywhere, or restricted: for example, block i only in slot i modulo 4. Figure 6.22 uses exactly this rule.
+
+The replacement policy says which victim to evict when every allowed slot is full: random; L R U, least recently used; or L F U, least frequently used.
+
+The working set of a program phase is the set of blocks the phase touches repeatedly.
+
+The miss rate is the number of misses divided by the number of references; the hit rate is one minus the miss rate.
+
+The key idea: hardware caches restrict placement, because a block must be found in a few cycles; lower levels, such as DRAM acting as a cache of disk, can afford full flexibility.
+
+The three kinds of misses, the three Cs. The definition comes from Hennessy and Patterson, sixth edition, appendix B, section B.3, page B-23, and CS APP section 6.3.1. Classify each miss of a cache, call it cache C, that has L lines.
+
+One, compulsory, also called cold: the first reference ever to this block. It would miss even in an infinite cache.
+
+Two, capacity: not the first reference, and it also misses in a fully associative L R U cache with the same L lines. The working set is larger than the cache.
+
+Three, conflict: it would hit in that fully associative cache; it misses only because too many blocks map to the same set of cache C.
+
+The definition is operational. You run the trace through cache C and through the fully associative reference cache side by side, and compare. The simulator sim dot py does exactly this.
+
+What helps each kind. Compulsory misses: larger blocks, and prefetching. Capacity misses: a smaller working set, through blocking or a better layout. Conflict misses: more ways, padding, or a different alignment.
+
+Caches are everywhere, an excerpt of CS APP figure 6.23, quoted, not measured. Seven rows, each with what is cached, where, the latency in cycles, and who manages it. CPU registers cache 4- or 8-byte words, in on-chip registers, latency 0, managed by the compiler. The T L B, the translation lookaside buffer, caches address translations, on chip, latency 0, managed by the hardware memory management unit. The L1, L2 and L3 caches hold 64-byte blocks, on chip, latencies 4, 10 and 50, managed by hardware. Virtual memory caches 4-kilobyte pages in main memory, latency 200, managed by hardware and the operating system. The buffer cache holds parts of files in main memory, latency 200, managed by the operating system. The disk cache holds disk sectors in the disk controller, latency 100,000, managed by firmware. The browser cache holds web pages on the local disk, latency 10,000,000, managed by the web browser.
+
+The same vocabulary, block, hit, miss, placement, replacement and working set, applies to every row. Today is about the L1 to L3 rows, managed entirely by hardware. The T L B row is class 10, virtual memory; the buffer cache belongs to the operating system.
+
+You should be able to: describe SRAM, DRAM, flash and disks in one sentence each and say why sequential access helps all of them; name the seven levels of the hierarchy and who manages each; define hit, miss, placement policy, replacement policy, working set and miss rate; define compulsory, capacity and conflict misses operationally against a fully associative L R U cache of the same size; and say what attacks each kind.
+
+Part four. Locality, CS APP section 6.2, with worked example 1.
+
+The definitions. Let r 1, r 2 and so on be the addresses a program references, in order.
+
+Temporal locality: if reference r t equals some address x, then x is likely to be referenced again soon; that is, r at time t plus delta equals x for a small delta.
+
+Spatial locality: if r t equals x, then addresses near x are likely to be referenced soon; that is, the absolute difference between r at time t plus delta and x is less than the block size B, for a small delta. Near means: in the same block.
+
+A stride-k reference pattern visits every k-th element of a contiguous vector of w-byte elements: reference r t equals the base address a zero plus t times k times w. Stride 1 is a sequential pattern.
+
+Three rules of thumb, CS APP section 6.2.3. One: programs that repeatedly reference the same variables enjoy good temporal locality. Two: for stride-k patterns, the smaller the stride, the better the spatial locality. Three: loops have good temporal and spatial locality with respect to instruction fetches; the smaller the loop body and the more iterations, the better.
+
+The locality of sum vec, CS APP figure 6.17. The function takes an array v of N ints, sets sum to zero, loops i from zero to N, adds v of i to sum, and returns sum.
+
+Score each variable. The variable sum is referenced in every iteration: temporal locality, and it lives in a register. The array v has each element read once, in address order: spatial locality with stride 1, and no temporal locality. The instructions: the loop body repeats, which is temporal, and runs in sequence, which is spatial.
+
+The reference pattern for v, with N equal to 8 and the array at address 0: elements v 0 to v 7 sit at addresses 0, 4, 8 and so on up to 28, and are accessed in order 1 to 8, the same order as they are stored. CS APP, page 642: "Since the function has either good spatial or temporal locality with respect to each variable in the loop body, we can conclude that the sumvec function enjoys good locality."
+
+Rows versus columns: stride 1 versus stride N, CS APP figures 6.18 and 6.19. The function sum array rows takes a two-dimensional int array with M rows and N columns, loops i over the rows outside and j over the columns inside, and adds a of i, j. Sum array cols has the same body with the two loops interchanged: j outer, i inner. C stores a of i, j at byte offset i times N plus j, times the element size w: row-major.
+
+Take M equal to 2 and N equal to 3. The six elements sit at addresses 0, 4, 8, 12, 16 and 20, in the order a 0 0, a 0 1, a 0 2, a 1 0, a 1 1, a 1 2. Sum array rows visits them in order 1, 2, 3, 4, 5, 6: stride 1. Sum array cols visits them in the order 1, 3, 5, 2, 4, 6: it computes the same sum but jumps by a whole row each time, a stride-N pattern with poor spatial locality. CS APP, page 643: "Seemingly trivial changes to a program can have a big impact on its locality."
+
+Worked example 1: rank three loops. This is CS APP third edition Practice Problem 6.8, figure 6.20, page 645, with the answer on page 699; it is question 1 of list L08.
+
+The setup. N is 1000. A struct called point holds two arrays of three ints: vel, the velocity, and acc, the acceleration. A global array p holds N points. Three functions clear the array.
+
+Clear 1 loops over the points; for each point it first sets the three vel entries to zero in order, then the three acc entries in order.
+
+Clear 2 loops over the points; for each point it loops j from zero to two, and in each step sets vel of j and then acc of j to zero.
+
+Clear 3 loops j from zero to two outside; for each j it runs over all the points setting vel of j to zero, then runs over all the points again setting acc of j to zero.
+
+The book's question: "Rank-order the functions with respect to the spatial locality enjoyed by each. Explain how you arrived at your ranking."
+
+The method: draw the layout of one point, then list the byte offsets each function writes, in order. The layout: vel 0 at offset 0, vel 1 at 4, vel 2 at 8, acc 0 at 12, acc 1 at 16, acc 2 at 20. The size of one point is 24 bytes.
+
+Pause here and rank the three functions before you go on.
+
+The steps. Clear 1 writes, per struct, offsets 0, 4, 8, 12, 16, 20, then moves to the next struct: the whole array is written in address order, stride 1.
+
+Clear 2 visits the structs in order, but inside each struct the offsets are 0, 12, 4, 16, 8, 20. It hops back and forth, although every write stays inside the same 24 bytes.
+
+Clear 3 runs the inner loops over i: consecutive writes are 24 bytes apart, a stride of 6 ints, and the 24,000-byte array is swept six times, once per field.
+
+The answer: clear 1 has better spatial locality than clear 2, which has better than clear 3. That is the book's solution on page 699 and list L08's.
+
+The interpretation. With 64-byte lines, clear 1 and clear 2 touch each line once, because the hops stay inside a line or two. Clear 3 brings the whole array through the cache six times if it does not fit. This is the array-of-structs question you meet again in the C plus plus part: which fields does one loop touch?
+
+You should be able to: define temporal and spatial locality and a stride-k pattern with its address formula; state the three rules of thumb; score sum vec variable by variable; explain why sum array cols has stride N; and rank clear 1, clear 2 and clear 3 by listing their write offsets.

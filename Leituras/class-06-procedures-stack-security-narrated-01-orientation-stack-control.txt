@@ -1,0 +1,211 @@
+Class 06. Machine-Level Programming two: Procedures, the Stack and Security. File 1 of 6: Parts one to four: orientation, motivation, the formal setup, and control transfer with worked example 1.
+
+Math is spoken; code and assembly are described as the order of operations and never read; register names are said as letters and hexadecimal values are spelled in words after the word hex. Stack pictures are spoken top to bottom, from higher to lower addresses. Every listing and program output comes from this course's machine, the Intel Core i7-9750H, with gcc 15.2 from MSYS2 targeting MinGW-w64, listings compiled with the System V switch, unless it is called typical Linux output, simplified, or quoted from CS APP, which is Computer Systems: A Programmer's Perspective, third edition. On this machine the C type long is 4 bytes, so CS APP's 64-bit long is written long long. Only attack the targets you are given.
+
+Part one. Orientation: the agenda, where this class sits, the learning goals and the toolchain.
+
+The agenda has twelve items. One, motivation: an unchecked copy, a value that must survive a call, and what a call costs. Two, the run-time stack and stack frames, CS APP section 3.7.1. Three, control transfer: call, return and the instruction pointer, section 3.7.2. Four, data transfer: the System V argument and return registers, with the Windows x64 contrast, section 3.7.3. Five, local storage on the stack and in registers, and caller-saved against callee-saved registers, sections 3.7.4 and 3.7.5. Six, recursion frame by frame, section 3.7.6, then the alignment of the stack pointer and the red zone.
+
+Seven, aggregates and floating-point values in procedures, sections 3.8, 3.9 and 3.11.2. Eight, C plus plus: virtual calls, multiple inheritance, the adjustment of the this pointer, and thunks. Nine, buffer overflow, code injection and return-oriented programming, section 3.10.3. Ten, the defences: address space layout randomisation, non-executable memory, the stack protector and fortify source, section 3.10.4; then variable-size frames and the frame pointer, section 3.10.5. Eleven, the empirical side: gdb, trap runs, the address sanitizer, checksec-style inspection, fuzzing, and call overhead. Twelve, pitfalls, in-class exercises, the lab and the readings.
+
+Where this sits. The previous class, class 05, covered registers, operands, data movement, arithmetic, condition codes, branches, loops and switches. Today assumes all of it; only push and pop are recapped.
+
+This class is about how functions call each other: the run-time stack, the System V calling convention, objects and virtual calls in assembly; then how attackers abuse the stack, and the defences.
+
+Class 04 left a debt: the this adjustment and thunks under multiple inheritance. They are paid here. The next class, class 07, is compilation, linking and loading.
+
+The model course is Harvard CS 61, Unit 2, Assembly and machine programming, which follows CS APP section 3.7; CS APP sections 3.8 to 3.11 cover data, security and floating point. The class also mirrors CMU 15-213, Machine-Level Programming three to five, and its Attack Lab; Columbia W4995 lecture 08 on vtables; and the Princeton COS 217 lectures on ARM.
+
+The learning goals. Seven of them.
+
+One. Draw a stack frame, and say what call, return, push and pop do to the stack pointer, to the instruction pointer and to memory.
+
+Two. Apply the System V AMD64 convention: argument and return registers, caller-saved against callee-saved registers, 16-byte stack alignment, and the red zone; and name the Windows x64 differences.
+
+Three. Explain why a local lives on the stack, because its address is taken, because it is an aggregate, or because registers ran out, or why it lives only in a register.
+
+Four. Trace a recursive function frame by frame, on paper and in gdb.
+
+Five. Trace a virtual call through the vptr and the vtable, including the this adjustment and thunks.
+
+Six. Explain stack buffer overflows, code injection and return-oriented programming, and what address randomisation, non-executable memory, canaries and fortify source each stop, and what they miss.
+
+Seven. Contrast x86-64 procedure linkage with AArch64.
+
+The toolchain behind every listing. The compiler is gcc and g plus plus 15.2 from MSYS2, targeting MinGW-w64, which is Windows x64, on an Intel Core i7-9750H. Every listing and program output was produced there unless it is labelled simplified, typical Linux output, or a CS APP figure.
+
+The data model is LLP64: the size of long is 4. So CS APP's 64-bit long is written long long, abbreviated i64, in the sources compiled here.
+
+Listings were produced at optimisation level two, as assembly, with the switch that selects the System V ABI, with unwind tables turned off and in AT and T syntax. The System V switch changes only the calling convention, to the one CS APP uses. Assembler directives were removed and comments were added by hand.
+
+Programs that run call the Windows C runtime, so they are built with the default Windows x64 ABI, or they mark one function as System V.
+
+Security on Windows differs in detail. The canary is a global variable called the stack check guard, where Linux keeps it in thread-local storage at offset 40 of the f s segment. And images are in the PE COFF format, not ELF.
+
+The programs, listings and runs live in the class 06 source folder of the course build files.
+
+You should be able to: name the twelve topics of the class in order; say which earlier class each one builds on; and state the three scope rules: which machine and compiler produced each listing, why long becomes long long, and why listings use the System V switch while running programs use the Windows convention.
+
+Part two. Motivation: three questions that need the stack.
+
+Motivation one: one unchecked copy. The deck starts from CS APP's echo function, section 3.10.3, the code before Figure 3.40. It declares an 8-byte character buffer, which the comment calls way too small, reads a line into it with gets, and writes it back with puts.
+
+The real runs on the course machine. Feed it a line of 15 letter A's, and the program echoes the 15 A's and prints "returned normally". Feed it 16 A's, and nothing is printed: the exit status is 139, a crash.
+
+Four points. First, gets writes until the newline, however long the line is. It was removed from C 11; fgets and getline take a size.
+
+Second, one more character turns "works" into "crashes". Why exactly 16 on this compiler, and 24 in CS APP? Because of what sits next to the buffer: saved registers and the return address.
+
+Third, a chosen line does not crash; it redirects the return. The 1988 Internet worm used exactly this bug in the finger daemon, CS APP section 3.10.3.
+
+Fourth, to understand the attack and the defences, we need the stack discipline that every call follows.
+
+Motivation two: a value that must survive a call. Take a function f of a 64-bit x that returns x plus g of x, where g is defined elsewhere.
+
+x arrives in a register. g also gets its argument in that same register, and may overwrite any register it likes. Yet f needs x after g returns. Who saves x, f or g? Where? And how does g know where to return to?
+
+Separate compilation is the reason this needs rules. f and g may be compiled years apart by different compilers. They can only cooperate through a contract fixed in advance: the calling convention of the ABI, the application binary interface.
+
+The contract answers four questions: where arguments go, where results come back, which registers survive a call, and how the stack is laid out and aligned.
+
+Today's answer for f is five instructions with one push and pop pair; it appears in part seven, callee-saved registers in action.
+
+The key idea: a procedure call is a protocol between two pieces of code that never see each other's source.
+
+Motivation three: what does a call cost? The deck measured nanoseconds per iteration of x becomes add1 of x, the median of 11 trials, on the Core i7-9750H under Windows 11, in three separate runs, for three variants.
+
+Run one: inline 0.609, direct call 1.573, indirect call 2.015 nanoseconds.
+
+Run two: inline 0.435, direct call 1.877, indirect call 2.503.
+
+Run three: inline 0.493, direct call 1.922, indirect call 2.312.
+
+The callee does one add. Calling it instead of inlining it cost roughly 3 to 4 times as much in these runs; calling through a pointer cost more again. The method and its threats come in part sixteen.
+
+Where does the time go? The call pushes, the return pops and predicts, arguments move into fixed registers, and the caller keeps live values in callee-saved registers.
+
+This is why compilers inline small functions, why virtual calls that cannot be devirtualised cost more, and why optimisation level two turns some recursion into loops.
+
+You should be able to: say why 16 characters crash this echo and why the answer depends on the compiler; explain why f and g need a contract fixed in advance, and list the four things it fixes; and quote the three measured runs and the rough ratio between a direct call and an inlined add.
+
+Part three. The formal setup: push and pop, the three mechanisms, the run-time stack, frame definitions and register classes.
+
+Recap from class 05: push, pop and the stack pointer. Four instructions. A push of a source subtracts 8 from the stack pointer and then stores the 8-byte source at the address in the stack pointer. A pop of a destination loads the 8 bytes at the stack pointer into the destination and then adds 8 to the stack pointer. Subtracting n from the stack pointer allocates n bytes. Adding n to it frees n bytes.
+
+The stack grows toward lower addresses, and the stack pointer holds the address of the top element. Popping does not erase: the old bytes stay in memory until something overwrites them.
+
+The picture, after CS APP Figure 3.9 in section 3.4.4, shows the stack after pushing r a x, top to bottom: older data; then a slot holding hex one two three; then the newly pushed slot holding hex four five six, where the stack pointer now points; and below it, free space. An arrow on the side reminds you that down is toward lower addresses.
+
+Procedures need three mechanisms, CS APP section 3.7. When P calls Q:
+
+One, passing control. The instruction pointer must be set to Q's first instruction on entry, and to the instruction after the call in P on return.
+
+Two, passing data. P supplies arguments; Q returns a value.
+
+Three, allocating and deallocating memory. Q may need space for locals on entry, released before it returns.
+
+The design principle, from CS APP: implement only the mechanisms a given procedure needs. Many leaf functions use no stack at all beyond the return address.
+
+The ABI. The System V AMD64 processor-specific ABI, used by Linux, macOS and BSD, fixes registers, alignment and layout. Windows x64 is a different ABI on the same instruction set.
+
+The key idea: the hardware gives only call, return and a stack pointer. Everything else in this class is convention.
+
+The run-time stack, CS APP section 3.7.1, Figure 3.25. Top to bottom. First, earlier frames. Then argument n, down through the dots, to argument 7. Then the return address. These belong to the frame of the caller, P. Below that, the frame of the callee, Q: saved registers, then local variables, then the argument build area, where the stack pointer points.
+
+Four points. Each active call owns a frame, and frames are created and destroyed in strict last-in, first-out order, matching call and return. The return address is pushed by P's call; CS APP counts it in P's frame. Arguments 7, 8 and up sit just above the return address, in P's argument build area. And every part is optional: a frame has only what the function needs.
+
+Precise definitions. Six of them.
+
+The frame of a call: the stack bytes from the return address of that call down to the stack pointer, while the call is active. CS APP puts the return address in the caller's frame; the boundary is a convention, and the bytes are the same.
+
+A leaf procedure calls nothing. If all its locals fit in registers it needs no frame at all; its "frame" is the return address.
+
+A fixed-size frame has a size known at compile time. Locals are addressed as a constant displacement from the stack pointer. This is gcc's default at optimisation level one and above. The rules file says it slightly differently: it says omitting the frame pointer is the default at optimisation level two, and that keeping the frame pointer helps profilers. The deck's statement is the one followed here.
+
+A variable-size frame has a size known only at run time, because of a variable-length array or alloca. It needs a frame pointer, r b p, as a fixed anchor; section 3.10.5.
+
+Stack alignment, System V: the stack pointer is a multiple of 16 at every call. So on entry to a function, the stack pointer is congruent to 8 modulo 16, because the call has just pushed 8 bytes.
+
+The red zone, System V: the 128 bytes below the stack pointer, which signal handlers and the kernel will not clobber. Leaf code may use them without moving the stack pointer.
+
+Register classes in the System V ABI. Six classes.
+
+Arguments one to six: r d i, r s i, r d x, r c x, r 8, r 9.
+
+The return value: r a x, with a second word in r d x.
+
+Callee-saved: r b x, r b p, and r 12 through r 15; and the stack pointer itself.
+
+Caller-saved: r a x, r c x, r d x, r s i, r d i, and r 8 through r 11.
+
+Floating-point arguments: x m m zero through x m m seven; the floating-point return value: x m m zero.
+
+Floating-point saved: none. All x m m registers are caller-saved.
+
+What the names mean. Callee-saved: the callee must return with the value it found. If it wants to use the register, it saves and restores it. Caller-saved: the callee may destroy it. If the caller needs the value after the call, the caller must keep it elsewhere. The names describe who does the saving, not who owns the value.
+
+The pitfall on this slide: "callee-saved" does not mean "the caller saves it". It means the caller may rely on it surviving.
+
+You should be able to: say exactly what push and pop do to the stack pointer and memory; name the three mechanisms of a procedure call; recite the run-time stack from earlier frames down to the argument build area; define frame, leaf, fixed-size and variable-size frame, alignment and red zone; and list the six argument registers, the return registers, and the callee-saved set.
+
+Part four. Control transfer: call and return, CS APP section 3.7.2.
+
+Five instructions. A call to a label pushes the address of the next instruction and sets the instruction pointer to the label. An indirect call does the same, with the target taken from a register or from memory. A return pops into the instruction pointer. A leave copies the frame pointer into the stack pointer and then pops the frame pointer. And a jump to a label, used as a tail call, pushes nothing.
+
+The definition: the return address of a call is the address of the instruction immediately following the call in the caller.
+
+Four points. First, the return address is ordinary data in ordinary writable memory. Nothing in the classic instruction set checks that the return pops the value the call pushed. Second, a jump instead of a call followed by a return is a tail call: the callee returns straight to our caller; we saw it in class 05. Third, processors predict returns with a small return-stack buffer, so unmatched call and return pairs mispredict. Fourth, objdump writes the mnemonics with a q suffix, call q and ret q; the q is optional.
+
+Call and return step by step, after CS APP Figure 3.26. Three snapshots.
+
+Snapshot a, before the call of Q. The stack holds P's data, and the stack pointer points at P's last data word; call that stack pointer value S. The instruction pointer is at the call instruction in P.
+
+Snapshot b, after the call. Below P's data there is a new slot holding the return address A, and the stack pointer points at it; the stack pointer is now S minus 8. The instruction pointer is Q's entry.
+
+Snapshot c, after the return. The slot with A is still there in memory, but stale; the stack pointer is back at S, pointing at P's data, and the instruction pointer is A.
+
+A is the address of the instruction after the call. Between snapshots b and c, Q may push and pop freely, but it must leave the stack pointer at S minus 8 just before its return.
+
+A real return address, seen in gdb. The deck disassembled the recursive factorial function, rfact, built at optimisation level one with debug information, in a gdb 16.3 batch session. The function starts at address hex seven f f six five a six eight one four five zero. Its instructions, by offset: at offset 0, set the result to 1; at 5, compare n with 1; at 9, if greater, jump to offset 12; at 11, return. At offset 12, push r b x; at 13, copy n into r b x; at 16, compute n minus 1 into the first argument register; at 20, call rfact; at 25, multiply the result by r b x; at 29, pop r b x; at 30, return.
+
+Then, at entry of the innermost call, the deck examined one 8-byte word at the stack pointer. The stack pointer was hex five f f d eight eight, and the word there was hex seven f f six five a six eight one four six nine.
+
+Why that value. The call at offset 20 is 5 bytes long: the opcode byte e eight followed by a 32-bit displacement. So the next instruction is at offset 25, and the start address plus 25 ends in four six nine. At entry of the inner call, the word at the stack pointer is exactly that address: the call pushed it.
+
+The call target is encoded relative to the instruction pointer, as in class 05, so the code works wherever address randomisation loads it. The full gdb session comes in part eight, recursion.
+
+Worked example 1: trace a call and two returns. This is CS APP Practice Problem 3.32, pages 280 to 281, and list L06, question 1.
+
+The listing, described. Function last, of long u and long v, at address hex four zero zero five four zero: copy u into the return register, labelled L1; multiply it by v, L2; return, L3. Function first, of long x, at hex four zero zero five four eight: compute x plus 1 into the second argument register, F1, at hex four zero zero five four eight; subtract 1 from x in the first argument register, F2, at hex four zero zero five four c; call last, F3, at hex four zero zero five five zero, a 5-byte instruction; and return, F4, at hex four zero zero five five five, written as a rep-prefixed return. In main, the call of first of 10 is M1, at hex four zero zero five six zero, and the instruction that resumes main, a move of the result, is M2, at hex four zero zero five six five.
+
+A note on the book: its listing's second heading misprints first as last; the deck corrects it, as the list does.
+
+The question. Starting with the call of first of 10 by main, fill in, for each of M1, F1, F2, F3, L1, L2, L3, F4 and M2, the program counter and the values at the beginning of the instruction of r d i, r s i, r a x, the stack pointer, and the word at the top of the stack. Given: M1 is at hex four zero zero five six zero, r d i is 10, and the stack pointer is hex seven f f f f f f f e eight two zero.
+
+The method: a call pushes the next program counter and lowers the stack pointer by 8; a return pops and raises it by 8; everything else behaves as in class 05.
+
+Pause here and answer before you go on.
+
+The answer, row by row. For the stack pointer, the leading digits are always hex seven f f f f f f f, so only the last three digits are said.
+
+M1, at hex four zero zero five six zero, the call. r d i is 10; r s i and r a x are unknown; the stack pointer ends in e eight two zero; the top of the stack is not given. Main calls first of 10.
+
+F1, at hex four zero zero five four eight, the load effective address. r d i is 10; r s i and r a x are still unknown; the stack pointer ends in e eight one eight, 8 lower; the top of the stack holds hex four zero zero five six five, the return address into main. This is the entry of first.
+
+F2, at hex four zero zero five four c, the subtract. r d i is 10, r s i is now 11, r a x unknown; the stack pointer still ends in e eight one eight, with hex four zero zero five six five on top.
+
+F3, at hex four zero zero five five zero, the call. r d i is 9, r s i is 11; same stack pointer and top. First calls last of 9 and 11.
+
+L1, at hex four zero zero five four zero, the move. r d i 9, r s i 11, r a x unknown; the stack pointer ends in e eight one zero, 8 lower again; the top holds hex four zero zero five five five, the return address into first. This is the entry of last.
+
+L2, at hex four zero zero five four three, the multiply. r d i 9, r s i 11, r a x 9; same stack pointer and top.
+
+L3, at hex four zero zero five four seven, the return. r d i 9, r s i 11, r a x 99; same stack pointer and top. Last returns 99.
+
+F4, at hex four zero zero five five five, the rep-prefixed return. r d i 9, r s i 11, r a x 99; the stack pointer is back to e eight one eight, with hex four zero zero five six five on top. First returns 99.
+
+M2, at hex four zero zero five six five, the move. r d i 9, r s i 11, r a x 99; the stack pointer is back to e eight two zero. Main resumes.
+
+Interpretation. Each call lowers the stack pointer by 8 and leaves the next program counter on top; each return undoes exactly that. The stack pointer after M2 equals the stack pointer before M1. r d i and r s i keep last's arguments after the returns: nobody restores caller-saved registers. This agrees with the book's answer on page 375, whose F4 row misprints the mnemonic as "repz repq".
+
+You should be able to: state what call, indirect call, return, leave and a tail-call jump each do; draw the three snapshots of a call and its return with the stack pointer values S and S minus 8; explain why the word at the stack pointer on entry ends in four six nine for rfact; and fill in the nine rows of worked example 1 from memory.

@@ -1,0 +1,215 @@
+Class 06. Machine-Level Programming two: Procedures, the Stack and Security. File 3 of 6: Parts eight to eleven: recursion, alignment and the red zone, aggregates and floating point, and C plus plus objects, with worked examples 4 and 5.
+
+Math is spoken; code and assembly are described as the order of operations and never read; register names are said as letters and hexadecimal values are spelled in words after the word hex. Stack pictures are spoken top to bottom, from higher to lower addresses. Every listing and program output comes from this course's machine, the Intel Core i7-9750H, with gcc 15.2 from MSYS2 targeting MinGW-w64, listings compiled with the System V switch, unless it is called typical Linux output, simplified, or quoted from CS APP, which is Computer Systems: A Programmer's Perspective, third edition. On this machine the C type long is 4 bytes, so CS APP's 64-bit long is written long long. Only attack the targets you are given.
+
+Part eight. Recursion, frame by frame, and worked example 4. CS APP section 3.7.6, Figure 3.35.
+
+The function rfact of a 64-bit n: if n is at most 1, the result is 1; otherwise the result is n times rfact of n minus 1; return the result.
+
+The compiled code at optimisation level one. Set the result register to 1. Compare n with 1. If n is greater, jump to the recursive path; otherwise return at once: the base case builds no frame. The recursive path: push r b x, saving the caller's r b x; copy n into r b x, to keep it; compute n minus 1 into the first argument register; call rfact; multiply the result by r b x, giving n times rfact of n minus 1; pop r b x; return.
+
+Four points. Nothing is special about recursion: each activation follows the same protocol as any call.
+
+Each activation keeps its own n in r b x, and saves the previous activation's r b x on the stack. That is private state per call.
+
+The base case returns before the push. This is shrink-wrapping: the frame is built only on the path that needs it. CS APP's listing, at the debugging optimisation level, pushes first.
+
+The register-saving rule is what makes recursion correct: rfact of n minus 1 promises to return r b x unchanged, so n is still there.
+
+rfact of 3: the stack at each depth, with real addresses read in gdb at entry of rfact of 1. Top to bottom.
+
+At hex five f f d b zero and above: main's frame.
+
+At hex five f f d a eight: the return address into main, ending in one four c d. Full value: hex seven f f six five a six eight one four c d.
+
+At hex five f f d a zero: the saved r b x, main's value, hex seven f f six five a six eight e zero four zero.
+
+Those two slots are rfact of 3's frame.
+
+At hex five f f d nine eight: a return address ending in one four six nine, offset 25 into rfact.
+
+At hex five f f d nine zero: the saved r b x, equal to 3.
+
+Those two slots are rfact of 2's frame.
+
+At hex five f f d eight eight, where the stack pointer points: a return address ending in one four six nine. That single slot is rfact of 1's frame. At that moment r b x itself holds 2.
+
+Five observations. Each non-base activation adds 16 bytes: a return address and one saved register. The two inner return addresses are equal, because both calls come from the same call instruction. rfact of 1 has only its return address, because the base case pushes nothing. main called with the stack pointer at hex five f f d b zero, a multiple of 16: the alignment rule, observed. And depth d uses about 16 times d bytes, so deep recursion overflows the stack: 2 mebibytes are reserved in these MinGW executables, typically 8 mebibytes on Linux.
+
+Watching it in gdb. The commands, as a sequence: turn pagination off; set a breakpoint on rfact that fires only when the first argument register equals 1; run; print the backtrace; print information about the current frame; examine 8 giant words, that is 8-byte words, in hex, starting at the stack pointer; and print r b x in hex.
+
+Three notes. The breakpoint condition is on the register, because n lives in r d i. The backtrace walks the frames using the unwind tables, not the frame pointer. And "8 giant words in hex" means eight 8-byte words.
+
+The real output, gdb 16.3, with rfact marked System V, at optimisation level one with debug information.
+
+The breakpoint hits in rfact with n equal to 1, at line 7 of the file gdbfact dot c.
+
+The backtrace has four frames. Frame 0: rfact with n equal to 1, at line 7. Frame 1: return address ending one four six nine, in rfact with n equal to 2, at line 8. Frame 2: the same return address, in rfact, where gdb prints n equal to 3 but n at entry equal to 1; that is gdb mis-reading an optimised argument, and n at entry was really 3. Frame 3: return address ending one four c d, in main, at line 11.
+
+The frame information: stack level 0, frame at hex five f f d nine zero; the instruction pointer at the start of rfact, ending one four five zero, at line 7; the saved instruction pointer ending one four six nine; called by the frame at hex five f f d a zero; and the saved instruction pointer is stored at hex five f f d eight eight.
+
+The eight words from the stack pointer, in pairs. At hex five f f d eight eight: the return address ending one four six nine, then 3. At hex five f f d nine eight: the return address ending one four six nine, then main's r b x ending e zero four zero. At hex five f f d a eight: the return address into main ending one four c d, then hex one zero zero. At hex five f f d b eight: hex five zero zero zero zero zero six one, then a value ending e zero four eight.
+
+And r b x prints as hex two.
+
+The deck cut the source echo, the source language line, the argument and local lists, and a spurious x m m fifteen entry from this output.
+
+At optimisation level two the recursion disappears. The compiled code: set the result to 1; compare n with 1; if n is at most 1, jump to a plain return. Otherwise a loop: multiply the result by n; subtract 1 from n; compare n with 1; if not equal, loop again; then return.
+
+Four points. gcc rewrote n times rfact of n minus 1 as an accumulator loop. That is legal because integer multiplication, which wraps in the assembly, is associative, and the order of the products does not change the result.
+
+No frames and no calls: constant stack depth, and no overflow for large n.
+
+This is not guaranteed by C or C plus plus: do not rely on it. An unoptimised build, or a recursion the compiler cannot transform, still uses stack proportional to the depth.
+
+True tail calls, a function that returns g of x directly, become a jump even at optimisation level one; call g appears later today.
+
+Worked example 4: a recursive function in assembly. CS APP Practice Problem 3.35, pages 290 to 291, list L06, question 4.
+
+The problem. For a C function having the general structure: rfun of an unsigned long x; if some condition, return some value; otherwise compute an unsigned long nx from x; compute a long rv as rfun of nx; and return some expression. Gcc generates the following assembly code.
+
+The code, described by line. Line 2: push r b x. Line 3: copy x into r b x. Line 4: set the result register to 0. Line 5: test x against itself. Line 6: if it is zero, jump to the label at line 10. Line 7: shift x right logically by 2. Line 8: call rfun. Line 9: add r b x into the result. Line 10 is the label. Line 11: pop r b x. Line 12: return.
+
+The questions. A: what value does rfun store in the callee-saved register r b x? B: fill in the missing expressions in the C code.
+
+Pause here and answer before you go on.
+
+The answer. A: line 3 copies the argument, so r b x holds x. It was saved on line 2 so that it survives the recursive call, and it is used on line 9.
+
+B: lines 4 to 6 say: if x equals 0, return 0. Line 7 says nx equals x shifted right by 2; it is a logical shift because x is unsigned. Line 9 says return x plus rv.
+
+So the C reads: if x equals 0, return 0; nx equals x shifted right by 2; rv equals rfun of nx; return x plus rv.
+
+The interpretation. rfun of x equals x, plus the floor of x over 4, plus the floor of x over 16, and so on. For example, rfun of 100 equals 100 plus 25 plus 6 plus 1, which is 132; this is the list's example.
+
+The check on the course compiler, optimisation level one, with unsigned long long. Push r b x; copy x into r b x; test x; if not zero, jump to the recursive part. The shared exit: move r b x into the result, which returns x, that is 0, on the zero path; pop r b x; return. The recursive part: shift x right by 2, call rfun, add the result into r b x, and jump back to the shared exit.
+
+A different layout, the same protocol: x lives in r b x across the call. The list checks the book's listing against this C on 100,000 random inputs.
+
+You should be able to: describe rfact at optimisation level one, including why the base case pushes nothing; recite the stack at entry of rfact of 1, slot by slot, with the 16 bytes per level; read the gdb backtrace and explain the mis-read argument in frame 2; explain why the level-two loop is legal and why you must not rely on it; and reconstruct rfun and compute rfun of 100.
+
+Part nine. Alignment and the red zone.
+
+Stack alignment: 16 bytes at every call. Two examples. two calls calls k twice. call8 calls k8 with the eight arguments 1 to 8.
+
+two calls, compiled: subtract 8 from the stack pointer, only to align; call k; add 8 back; then jump to k, a tail call.
+
+call8, compiled: subtract 24 from the stack pointer, 16 for the two stack arguments and 8 for alignment; set argument six to 6; set arguments five down to one to 5, 4, 3, 2 and 1, five instructions the deck elides; store 8 at 8 above the stack pointer, argument eight; store 7 at the stack pointer, argument seven; call k8; add 24 back; return.
+
+The rule, System V: at each call the stack pointer is congruent to 0 modulo 16; hence on entry it is congruent to 8.
+
+The derivation for a fixed frame. Suppose a function does p pushes and then subtracts s from the stack pointer. On entry the stack pointer is congruent to 8 modulo 16. Each push subtracts 8, and the allocation subtracts s. So at an inner call, the stack pointer is congruent to 8 minus 8 p minus s, modulo 16. For that to be 0 modulo 16, we need 8 p plus s congruent to 8 modulo 16.
+
+Check it on the examples. two calls: p is 0, so s must be 8: an otherwise useless subtract. f: p is 1 and s is 0; 8 is congruent to 8. h and call8: p is 0 and s is 24; 24 is congruent to 8. P from worked example 3: p is 6 and s is 24, so 48 plus 24 is 72, which is congruent to 8 modulo 16. It checks.
+
+Why the rule exists. SSE instructions such as the aligned packed move require 16-byte aligned memory operands and fault otherwise; callees may store x m m registers or 16-byte locals assuming the rule.
+
+The red zone: leaf functions skip the subtract. The example leaf2 takes a, b and an unsigned i, stores a and b in a two-element local array t, and returns the element of t selected by the low bit of i.
+
+The default build, with the red zone: push the frame pointer; keep only the low bit of i; copy the stack pointer into the frame pointer; round the stack pointer down to a multiple of 16; store a at 16 bytes below the stack pointer and b at 8 bytes below it; load the selected element, indexed by i times 8 from 16 below the stack pointer; leave; return.
+
+The build with the red zone disabled: the same, except that after rounding down it subtracts 16 from the stack pointer, and then stores a at offset 0 and b at offset 8, and loads from offset 0 plus i times 8.
+
+Five points. In the default build the array lives at negative offsets from the stack pointer, inside the 128-byte red zone; no subtract and add are needed. That is allowed only because leaf2 calls nothing: a call would push its return address right on top of t. Kernels compile with the red zone disabled, because interrupts there arrive on the same stack and would overwrite it. This MinGW build also realigns the stack pointer for the 16-byte array, with the push, the round-down and the leave; ignore those lines here. And class 05's conditional-read example used 8 bytes below the stack pointer: the same red zone.
+
+You should be able to: state the alignment rule at a call and on entry; derive the condition that 8 p plus s is congruent to 8 modulo 16, and check it for two calls, f, h, call8 and P; say why SSE code needs it; and explain when a function may store below the stack pointer and why kernels forbid it.
+
+Part ten. Arrays, structs and floating point in procedures.
+
+Arrays and structs in a frame, only what procedures need. The example is intlen, after CS APP Practice Problem 3.48. intlen of a 64-bit x declares a 64-bit v and a 12-byte character buffer, sets v to x, calls iptoa with the buffer and the address of v, and returns len of the buffer.
+
+The compiled code, at optimisation level one with the stack protector off. Push r b x. Subtract 32 from the stack pointer. Store x at 24 above the stack pointer: that is v. Compute the address of v into the second argument register. Compute the buffer's address, 12 above the stack pointer, into r b x. Copy it into the first argument register. Call iptoa. Copy r b x into the first argument register again. Call len. Add 32 back. Pop r b x. Return.
+
+Four points. An array in a frame is a block at a constant offset: here the buffer is the stack pointer plus 12. Element i of an array of type T is at the array's address plus i times the size of T; sections 3.8.1 and 3.8.2.
+
+A struct field is at the base plus a constant offset fixed by the layout and alignment rules, sections 3.9.1 and 3.9.3. A quad-word load from 8 above the pointer in r d i reads the field at offset 8.
+
+Arrays and address-taken scalars must live in memory. Here v sits at 24, above the buffer: an overrun of the buffer reaches v first. The stack protector reorders this; that is worked example 7.
+
+And the buffer's address is kept in the callee-saved r b x across the first call.
+
+Floating-point code in procedures, CS APP section 3.11.2. The example declares g1 taking a double a, a 64-bit b, a float c and an int d. call g1 returns g1 of 1.0, 2, 3.0 and 4. And scale of a double x and a 64-bit n returns x times n.
+
+call g1, compiled: load the float 3.0 from the constant pool into x m m one, that is c; set the second integer register to 4, that is d, the second integer argument; set the first integer register to 2, that is b, the first integer argument; load the double 1.0 from the constant pool into x m m zero, that is a; and jump to g1, a tail call.
+
+scale, compiled: copy x into x m m one; zero x m m zero with a packed exclusive-or; convert n from a 64-bit integer to a double into x m m zero; multiply by x; the result is in x m m zero; return.
+
+Five points. Up to 8 floating-point arguments go in x m m zero to x m m seven, in order among the floating-point arguments; integer arguments are counted separately in r d i, r s i and so on. The floating-point result is in x m m zero. Floating-point constants cannot be immediates; they are loaded from memory, section 3.11.4. The exclusive-or before the conversion breaks a false dependency on the old x m m zero, because the conversion writes only the low 64 bits. And the exercise on this comes later: CS APP Practice Problem 3.52, list L06, question 6.
+
+No callee-saved x m m registers in System V, and the Windows difference. The example is fkeep of a double x, returning x plus dext of x: the same problem as f of x equals x plus g of x, now with a double.
+
+Under System V: subtract 24 from the stack pointer; spill x to 8 above the stack pointer; call dext; add the spilled x from memory into the result; add 24 back; return.
+
+Under Windows: subtract 56 from the stack pointer; save the caller's x m m six, 16 bytes, at 32 above the stack pointer; copy x into x m m six, to keep it; call dext; add x m m six into the result; restore x m m six from the stack; add 56 back; return.
+
+Three points. In System V every x m m register is caller-saved, so x is spilled to the stack and reloaded; here the reload is folded into the add. In Windows x64, x m m six to x m m fifteen are callee-saved, so the code parks x in x m m six, after saving the caller's x m m six, 16 bytes. Neither is free: it is the same trade-off as r b x against a spill, decided by the ABI.
+
+You should be able to: explain where intlen's buffer and v live, and why an overrun of the buffer reaches v first; compute an array element's address and a struct field's address; assign floating-point and integer argument registers independently; and contrast how System V and Windows keep a double alive across a call.
+
+Part eleven. Objects and virtual calls in assembly, worked example 5, multiple inheritance and thunks.
+
+Objects and virtual calls. The example: a struct Shape with a pure virtual area function, const, returning double, and a virtual destructor. A function call takes a const reference to a Shape and returns s dot area.
+
+The compiled code, g plus plus 15.2 at optimisation level two with the System V switch: load the vptr from the first 8 bytes of the object whose address is in r d i; then jump indirectly through slot 0 of the vtable, which is area. Two instructions.
+
+Five points. A reference is a pointer at this level: the address of s arrives in r d i and is passed on unchanged as the callee's this.
+
+The vptr is the object's first 8 bytes, under the Itanium C plus plus ABI used by g plus plus and clang, MinGW included; it points into the class's vtable.
+
+The slot index follows declaration order, and a virtual destructor takes two slots, the complete-object destructor and the deleting destructor.
+
+The double result comes back in x m m zero, and the tail call leaves it there.
+
+A non-virtual or devirtualised call is a direct call, and can be inlined.
+
+Worked example 5: a virtual call at the instruction level. This is an original exercise, list L06, question 10, built on the rule file's section on virtual dispatch and on Meyers, More Effective C plus plus, Item 24.
+
+The setup, compiled with g plus plus under the Itanium C plus plus ABI, the System V calling convention, at optimisation level two. A struct Base has a defaulted virtual destructor, a virtual f returning 1, a virtual g returning 2, and an int x initialised to 0. A struct Derived, marked final, derives from Base and overrides f to return 10 and g to return 20. A function call g takes a pointer to const Base and returns p arrow g.
+
+The questions. a: what is the size of Base on x86-64, and at which offsets are the vptr and x? b: in the Itanium ABI a virtual destructor occupies two vtable slots, complete object and deleting; which slot holds g, and at which byte offset in the vtable? c: describe the instruction sequence you expect for call g; why can it end in a jump instead of a call? d: if call g took a pointer to const Derived instead, what could the compiler do, and why?
+
+Pause here and answer before you go on.
+
+The answer. a: 16 bytes. The vptr is at 0, x at 8, and the object is padded to the pointer's 8-byte alignment.
+
+b: slots 0 and 1 are the destructors, slot 2 is f, slot 3 is g, so the byte offset is 3 times 8, which is 24. The vptr points past two header entries, the offset-to-top and the typeinfo, that is, 16 bytes into the vtable symbol.
+
+The vtable of Base, as emitted by g plus plus 15.2, top to bottom: offset-to-top, equal to 0; the address of the typeinfo; the complete-object destructor of Base, where the vptr points, offset 0; the deleting destructor; Base's f; and Base's g, at offset 24. The object b, top to bottom: the vptr, then x and its padding.
+
+c: load the vptr from the object, then jump indirectly through the vptr plus 24. this is already in r d i, and the result is returned unchanged, so a tail call, a jump, reuses call g's return address.
+
+d: Derived is final, so p arrow g can only be Derived's g. The compiler may devirtualise and inline it: return 20, no vtable.
+
+The check. The compiler's code for call g is exactly two instructions: load the vptr from the object, and jump indirectly through slot 3 at offset 24, a tail call. The prediction in c is exactly the compiler's output.
+
+A test program, from the list, run with the default ABI, printed four lines. The size of Base is 16, with x at offset 8. Base's vtable: slot 2 returns 1, slot 3 returns 2. Derived's vtable: slot 2 returns 10, slot 3 returns 20. call g of the address of b returns 2, and call g of the address of d returns 20.
+
+Calling slots 2 and 3 by hand gives f and g of the dynamic type, so the layout of a and b is real. Reading slots by hand relies on the ABI, not on the C plus plus standard.
+
+The cost of a virtual call: two dependent loads before the target is known, and no inlining, unless final, link-time optimisation or a visible dynamic type lets the compiler devirtualise.
+
+Multiple inheritance: the second base is not at offset 0. The example. Struct A has a virtual fa and a 64-bit a equal to 1. Struct B has a virtual fb and a 64-bit b equal to 2. Struct C derives from A and B, overrides fb, and adds a 64-bit c equal to 3. to b converts a pointer to C into a pointer to B; to b ref converts a reference to C into a reference to B.
+
+to b, compiled: zero a scratch register; compute p plus 16 into the result; test p; if p is zero, conditionally move the zero into the result, because null stays null; return. This is a conditional move, and that is the point.
+
+to b ref, compiled: compute r plus 16 into the result, because a reference is never null; return.
+
+The layout of C, top to bottom by offset: at 0, the vptr of the A-in-C table; then a; at 16, the vptr of the B-in-C table; then b; then c. A pointer to C and a pointer to A both point at offset 0; a pointer to B points at offset 16.
+
+Two points. C contains a whole A at 0 and a whole B at 16, each with its own vptr. Converting a pointer to C into a pointer to B changes the address by plus 16; a null pointer must stay null, hence the test. A reference cannot be null, so it is a plain add.
+
+Thunks: fixing this on the way into an override. The vtable group of C, as emitted by g plus plus 15.2 for the multiple-inheritance source file, has two parts. The A-in-C part: offset-to-top 0; the typeinfo of C; A's fa; C's fb. The B-in-C part: offset-to-top minus 16; the typeinfo of C; and a thunk to C's fb.
+
+Two versions of the thunk. With a larger fb, built for size: subtract 16 from this, in r d i, which turns the B-part address into the C address; then jump to the real C fb. At optimisation level two, where C's fb just returns c: the body is copied into the thunk, a load from 16 above this, because c is at 32 in C and the B-part is at 16, 32 minus 16; and a return.
+
+Five points. A call through a pointer to B passes this equal to the address of the B-part. But C's fb expects this equal to the start of the C object.
+
+So the B-in-C vtable does not point at C's fb but at a thunk: adjust this by minus 16, then jump. The mangled name begins "this, non-virtual, minus 16".
+
+With a tiny override, gcc copies the body into the thunk instead, with no jump at all.
+
+The offset-to-top of minus 16 lets a dynamic cast to a void pointer find the full object.
+
+The costs, from More Effective C plus plus, Item 24: one more vptr per base, larger objects, and an extra jump on some calls.
+
+You should be able to: describe a virtual call as two instructions and name what each loads; answer all four parts of worked example 5, including the 16-byte size, slot 3 at offset 24, and the devirtualisation under final; explain why converting to the second base adds 16 and tests for null while the reference version does not; and explain what a thunk does and why the B-in-C offset-to-top is minus 16.

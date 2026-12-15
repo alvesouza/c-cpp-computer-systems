@@ -1,4 +1,4 @@
-/* L10 Q10 (original): split an x86-64 virtual address into its four page-table indices and offset,
+/* L10 Q10 (worked example in the solution of Bakhvalov Ch. 3 Q6): split an x86-64 virtual address into its four page-table indices and offset,
  * then walk four given PTEs: physical address of each PTE read, effective permissions, final PA. */
 #include <inttypes.h>
 #include <stdint.h>

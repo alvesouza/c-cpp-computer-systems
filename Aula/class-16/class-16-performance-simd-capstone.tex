@@ -7,7 +7,8 @@
 
 \tikzset{
   box/.style={draw, rounded corners=2pt, minimum height=6mm, inner sep=3pt, font=\scriptsize, align=center},
-  lane/.style={draw, minimum height=6mm, minimum width=9mm, font=\scriptsize, inner sep=1pt},
+  lane/.style={draw, minimum width=8mm, minimum height=5mm, font=\scriptsize, inner sep=1pt},
+  op/.style={draw, circle, minimum size=5mm, inner sep=0pt, font=\scriptsize},
   arr/.style={->, thick, >=Stealth},
 }
 
@@ -17,44 +18,225 @@
   \titlepage
 \end{frame}
 
+\begin{frame}{Agenda}
+  \begin{enumerate}
+    \item Motivation: one algorithm, many speeds
+    \item Formal setup: CPE, latency and throughput bounds, speedup, roofline, measurement
+    \item Measuring and profiling: methodology, harness, counters, top-down
+    \item What compilers cannot do: aliasing, side effects, floating-point order
+    \item The out-of-order core: data-flow graphs, critical paths, multiple accumulators, branches
+    \item SIMD: auto-vectorization, FMA, intrinsics, the roofline
+    \item Matrix multiply, Bentley's rules, the capstone loop
+    \item Worked examples (CS:APP ch.~5, H\&P ch.~4; list L16)
+    \item Pitfalls; in-class exercises; lab; course wrap-up
+  \end{enumerate}
+\end{frame}
+
 \begin{frame}{Where this sits}
   \begin{itemize}
-    \item \textbf{Previous (Class 15):} many cores --- coherence, atomics, work and span.
-    \item \textbf{This class:} one core, used well. Measurement, what compilers can and cannot do, the out-of-order engine, branches, SIMD, and the roofline model.
-    \item \textbf{Capstone:} re-profile your Class 09 allocator and Class 12 \texttt{io61} with these tools.
+    \item \textbf{Previous:} Class 08 (caches), Class 05--06 (x86-64), Class 15 (memory model, parallel hardware).
+    \item \textbf{This class:} the last one --- turning everything the course built (the machine model, the compiler's view, caches, allocation, I/O, threads) into a method for making real programs faster, and proving it with measurements.
+    \item \textbf{After it:} the capstone --- re-profile your own allocator (Lab 09) and \texttt{io61} (Lab 12).
   \end{itemize}
-  \vspace{1mm}
+  \vspace{2mm}
   \begin{block}{Model courses}
     \footnotesize
     \begin{itemize}
-      \item MIT 6.172 (Fall 2018): L1 \emph{Intro \& Matrix Multiplication}, L2 \emph{Bentley's Rules}, L3 \emph{Bit Hacks}, L4 \emph{Architecture \& Vectorization}, L9 \emph{What Compilers Can and Cannot Do}, L10 \emph{Measurement \& Timing}.
-      \item Harvard CS 61 Unit 2: compiler optimizations, CS:APP \S5--5.6, \S5.14.
-      \item CMU 15-213: \emph{Program Optimization} lecture (CS:APP ch.~5).
+      \item MIT 6.172 (Fall 2018, OCW): L1 matrix multiplication, L2 Bentley's rules, L3 bit hacks, L4 architecture \& vectorization, L9 what compilers can and cannot do, L10 measurement \& timing; HW2, HW3, Project 1.
+      \item Harvard CS 61 Unit 2 (compiler optimizations; CS:APP \S5--5.6, \S5.14).
     \end{itemize}
   \end{block}
 \end{frame}
 
 \begin{frame}{Learning goals}
   \begin{enumerate}
-    \item Measure run time so that the numbers mean something: warm-up, repetition, medians, stated conditions.
-    \item Read \texttt{perf stat} counters and place a hotspot in the top-down categories.
-    \item Recognize optimization blockers (aliasing, calls with side effects) and remove them by hand.
-    \item Reason about the out-of-order core with latency and throughput bounds; break dependency chains.
-    \item Replace unpredictable branches with data-dependent arithmetic.
-    \item Vectorize: help the auto-vectorizer, then write AVX2 intrinsics with a scalar tail.
-    \item Place a kernel on a roofline and decide whether it is compute- or memory-bound.
+    \item Measure correctly: warm-up, repetitions, variance, timer pitfalls, frequency scaling, \texttt{perf stat} counters.
+    \item Profile with \texttt{perf record}/\texttt{report} and apply the top-down method.
+    \item State what compilers cannot do (aliasing, FP reassociation, opaque calls) and fix it with \texttt{restrict}, local accumulators, \texttt{-ffast-math} knowingly, LTO.
+    \item Reason with the out-of-order core: latency vs.\ throughput bounds, critical paths, multiple accumulators, unrolling.
+    \item Explain branch prediction and write branch-free code where the branch is unpredictable.
+    \item Vectorize: read \texttt{-fopt-info-vec} reports, then write SSE/AVX2 intrinsics for a hot loop.
   \end{enumerate}
 \end{frame}
+
+% ============================================================ MOTIVATION
+\section{Motivation}
+
+\begin{frame}{One algorithm, many speeds}
+  \begin{itemize}
+    \item MIT 6.172 L1 takes one matrix multiply --- $2n^3$ flops, the same arithmetic in every version --- through loop interchange, compiler flags, parallel loops, tiling and vectorization. Each step changes only \emph{how the machine is used}, and the lecture reports large speedups on its machine.
+    \item None of the steps changes the algorithm's $O(n^3)$. They change: access order (caches, Class 08), the instructions the compiler can emit (aliasing, vectorization), how many operations overlap (the out-of-order core), and how many cores work (Classes 14--15).
+  \end{itemize}
+  \keyidea{Asymptotic complexity picks the algorithm. Constant factors --- often large ones --- come from the machine. This class is about those constants, and about measuring them honestly.}
+\end{frame}
+
+\begin{frame}[fragile]{The compiler is the first optimizer --- with limits (real g++ 15.2 \texttt{-O2})}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+#include <string.h>
+void lower1(char *s) {
+  for (size_t i = 0; i < strlen(s); i++)
+    if (s[i] >= 'A' && s[i] <= 'Z')
+      s[i] -= 'A' - 'a';
+}
+\end{lstlisting}
+      \footnotesize CS:APP \S5.4, Fig.~5.7.
+    \end{column}
+    \begin{column}{0.53\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+lower1:                      ; directives removed
+  ...
+.L4:
+  movzx eax, BYTE PTR [rsi+rbx]
+  lea   edx, -65[rax]        ; c - 'A'
+  cmp   dl, 25               ; unsigned range test
+  ja    .L3
+  add   eax, 32              ; to lower case
+  mov   BYTE PTR [rsi+rbx], al
+.L3:
+  add   rbx, 1
+.L2:
+  mov   rcx, rsi
+  call  strlen               ; every iteration
+  cmp   rbx, rax
+  jb    .L4
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  \vspace{1mm}
+  \footnotesize
+  \begin{itemize}
+    \item The compiler turned the two comparisons into one clever unsigned test --- but still calls \texttt{strlen} on every iteration: the loop writes \texttt{s}, so it cannot prove the length unchanged. $O(n^2)$ on long strings.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The hardware sets the floor}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \textbf{Three ceilings for a loop:}
+      \begin{enumerate}
+        \item \textbf{Dependency chains:} an operation waits for its input; a chain of $k$ dependent adds takes $k \times$ the add latency.
+        \item \textbf{Functional units:} only so many adds, multiplies, loads per cycle.
+        \item \textbf{Memory bandwidth:} bytes per second from DRAM (and each cache level).
+      \end{enumerate}
+      Plus \textbf{branch mispredictions} that throw work away, and \textbf{SIMD lanes} that multiply the width of each operation.
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[box, fill=ok!15, minimum width=40mm] (a) at (0,1.8) {latency bound (chains)};
+        \node[box, fill=accent!15, minimum width=40mm] (b) at (0,1.0) {throughput bound (units, ports)};
+        \node[box, fill=warn!15, minimum width=40mm] (c) at (0,0.2) {bandwidth bound (memory)};
+        \node[box, fill=gray!15, minimum width=40mm] (d) at (0,-0.8) {your loop: the largest of these};
+        \draw[arr] (a.east) to[bend left=40] (d.east);
+        \draw[arr] (b.east) to[bend left=30] (d.east);
+        \draw[arr] (c.east) to[bend left=20] (d.east);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \keyidea{Find which ceiling binds before changing code. Unrolling a bandwidth-bound loop or vectorizing a latency-bound chain changes nothing.}
+\end{frame}
+
+% ============================================================ FORMAL SETUP
+\section{Formal setup}
+
+\begin{frame}{Cycles per element (CS:APP \S5.2)}
+  \textbf{Definition.} For a loop over $n$ elements whose run time is well approximated by $T(n) = c_0 + c_1 n$ cycles, the \textbf{CPE} is the slope $c_1$; $c_0$ is the fixed overhead.
+  \vspace{2mm}
+
+  \begin{itemize}
+    \item CPE separates per-element work from setup, so it compares loop variants independently of $n$.
+    \item Measure it by timing several $n$ and fitting a line --- or, for long loops, total time $/\, n$.
+    \item Cycles, not seconds: the CPU's clock frequency varies (turbo, thermal); the time-stamp counter (\texttt{rdtsc}) ticks at a fixed rate that is \emph{not} the core clock --- calibrate (\texttt{cpe\_bounds.c} does).
+    \item For large $n$ only $c_1$ matters (worked example 1).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Latency, issue time, capacity}
+  \textbf{Definitions} (CS:APP \S5.7.2):
+  \begin{itemize}
+    \item \textbf{Latency} $L$: cycles from an operation's inputs being ready to its result being available.
+    \item \textbf{Issue time}: minimum cycles between two \emph{independent} operations of the same kind on one unit (1 if fully pipelined).
+    \item \textbf{Capacity} $C$: number of units that can perform the operation.
+  \end{itemize}
+  \vspace{1mm}
+  \centering\footnotesize
+  \begin{tabular}{@{}lcccccc@{}}
+    \toprule
+    CS:APP Fig.~5.12 (Haswell) & \multicolumn{3}{c}{Integer} & \multicolumn{3}{c}{Floating point}\\
+    \cmidrule(lr){2-4}\cmidrule(lr){5-7}
+    Operation & Latency & Issue & Capacity & Latency & Issue & Capacity\\
+    \midrule
+    Addition & 1 & 1 & 4 & 3 & 1 & 1\\
+    Multiplication & 3 & 1 & 1 & 5 & 1 & 2\\
+    \bottomrule
+  \end{tabular}
+  \vspace{1mm}
+
+  \raggedright\footnotesize For this machine's core (i7-9750H, Skylake family) the list uses Fog's manual 3: FP add, multiply and FMA latency 4, on two ports (list L16, Q3, Q12). Look values up (Fog manual 4, uops.info); do not quote from memory.
+\end{frame}
+
+\begin{frame}{Proposition: the two lower bounds on CPE}
+  \textbf{Latency bound.} If each iteration's result feeds the next through a chain of operations with total latency $L_{\text{chain}}$, then $\text{CPE} \ge L_{\text{chain}} / (\text{elements per iteration})$.
+  \vspace{2mm}
+
+  \textbf{Throughput bound.} If an iteration performs $k$ operations of a kind that the machine can start at most $C/\text{issue}$ per cycle, then $\text{CPE} \ge k \cdot \text{issue} / (C \cdot \text{elements per iteration})$. The same holds for loads and stores on their ports.
+  \vspace{2mm}
+
+  \textbf{Why.} (1) A dependent operation cannot start before its input exists, so the chain alone takes $L_{\text{chain}}$ per iteration however many units there are. (2) Even with no dependencies, $k$ operations need at least $k / (C/\text{issue})$ cycles of issue slots. The actual CPE is at least the larger bound.
+  \vspace{1mm}
+
+  \footnotesize Example (Haswell, \texttt{double} sum): latency bound 3, throughput bound 1 (one FP adder, issue 1) --- so a single-chain sum is latency-bound: CS:APP \S5.7.3 measures CPE 3.01 for \texttt{combine4} (FP $+$) against bounds 3.00 (latency) and 1.00 (throughput).
+\end{frame}
+
+\begin{frame}{Speedup and Amdahl's law (CS:APP \S1.9.1)}
+  \textbf{Proposition.} If a part taking fraction $\alpha$ of the time is made $k$ times faster,
+  \[ S = \frac{T_{\text{old}}}{T_{\text{new}}} = \frac{1}{(1-\alpha) + \alpha/k}. \]
+  \textbf{Derivation.} $T_{\text{new}} = (1-\alpha)T_{\text{old}} + \alpha T_{\text{old}}/k$; divide.
+  \vspace{2mm}
+
+  \begin{itemize}
+    \item $\alpha = 0.3$, $k = 10$: $S = 1/(0.7 + 0.03) \approx 1.37$ (rule-file self-check 6).
+    \item Even $k \to \infty$ gives only $1/(1-\alpha)$: speed up what dominates the profile.
+    \item The same law bounds threads (Class 14) and SIMD (only the vectorized part speeds up).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The roofline model: definitions (H\&P 6e \S4.3)}
+  \begin{itemize}
+    \item \textbf{Arithmetic intensity} $I$: floating-point operations per byte moved between the processor and memory (DRAM, or a cache level in a hierarchical roofline).
+    \item \textbf{Peak compute} $\pi$: maximum flop/s (cores $\times$ frequency $\times$ flops per cycle per core).
+    \item \textbf{Bandwidth} $\beta$: maximum bytes/s (measured by a streaming benchmark).
+    \item \textbf{Attainable performance:} $P = \min(\pi,\ \beta \cdot I)$.
+    \item \textbf{Ridge point:} $I^{*} = \pi / \beta$. Kernels with $I < I^{*}$ are memory-bound; with $I > I^{*}$, compute-bound.
+  \end{itemize}
+  \footnotesize The ridge is peak divided by bandwidth --- list L16, Q10 shows a solutions manual getting this wrong.
+\end{frame}
+
+\begin{frame}{Measurement: definitions you will report}
+  \begin{itemize}
+    \item \textbf{Sample:} $r$ repeated timings of the same work under the same conditions.
+    \item \textbf{Location:} the median (robust to outliers from interrupts) or the minimum (for very short kernels: the run with the least interference).
+    \item \textbf{Spread:} min--max or interquartile range. Two versions differ only if the difference exceeds the spread.
+    \item \textbf{Ratio to a baseline:} speedup of version $v$ = $t_{\text{baseline}}/t_v$, same machine, inputs, compiler.
+    \item \textbf{Conditions:} CPU model, compiler and flags, input size, cache state, frequency policy, date.
+  \end{itemize}
+  \keyidea{A number without its conditions (machine, compiler, flags, input size, cache state) is not a measurement. This deck quotes no timings; the lab measures them.}
+\end{frame}
+
+% ============================================================ MEASURE
+\section{Measuring and profiling}
 
 \begin{frame}{Measure first: methodology}
   \begin{itemize}
     \item \textbf{Know what you time.} Cold or warm caches? Page faults on first touch (Class 10)? Page cache (Class 12)?
-    \item \textbf{Repeat and summarize:} run many times, report the median and the spread (min, quartiles), not one run.
-    \item \textbf{Control noise:} frequency scaling and turbo, other processes, thermal state, code and data alignment, ASLR. Pin the thread (\texttt{taskset}) and state the CPU model, compiler, flags.
+    \item \textbf{Repeat and summarize:} many runs, report median and spread, not one run.
+    \item \textbf{Control noise:} frequency scaling and turbo, other processes, thermal state, code and data alignment, ASLR. Pin the thread (\texttt{taskset}); state CPU model, compiler, flags.
     \item \textbf{Keep the work alive:} the compiler deletes computations whose results are unused.
-    \item \textbf{Compare against the best baseline}, with the same inputs and the same machine.
+    \item \textbf{Compare against the best baseline}, with the same inputs on the same machine.
   \end{itemize}
-  \keyidea{A number without its conditions (machine, compiler, flags, input size, cache state) is not a measurement. Every timing in your lab report carries them.}
 \end{frame}
 
 \begin{frame}[fragile]{A minimal timing harness}
@@ -63,7 +245,6 @@
 template <class T> inline void do_not_optimize(const T& v) {
     asm volatile("" : : "r,m"(v) : "memory");     // GCC/Clang: v must exist
 }
-
 template <class F> double median_ns(F&& f, int reps = 31) {
     std::vector<double> t(reps);
     f();                                          // warm-up: caches, page faults
@@ -77,10 +258,21 @@ template <class F> double median_ns(F&& f, int reps = 31) {
     return t[reps / 2];
 }
 \end{lstlisting}
-  \footnotesize Use it as \texttt{median\_ns([\&]\{ do\_not\_optimize(sum4(a.data(), n)); \})}. For serious work use Google Benchmark, which does the same with more care; for very short kernels, time a loop of many calls.
+  \footnotesize Use: \texttt{median\_ns([\&]\{ do\_not\_optimize(sum4(a.data(), n)); \})}. For serious work use Google Benchmark; for very short kernels, time a loop of many calls and divide.
 \end{frame}
 
-\begin{frame}{Profile: \texttt{perf} and the top-down method}
+\begin{frame}{Measuring CPE with the time-stamp counter}
+  \begin{enumerate}
+    \item Read \texttt{\_\_rdtsc()} before and after a run over $n$ elements; ticks $/\,n$ = TSC ticks per element.
+    \item The TSC runs at a fixed reference rate, not at the current core clock. Calibrate: time a loop of known core-cycle cost (a long dependent chain of integer adds, 1 cycle each), get ticks per core cycle, re-measure before each function.
+    \item Take the \textbf{best} of many runs for a short kernel: the least disturbed one.
+    \item Convert: core cycles per element $=$ (ticks per element) / (ticks per core cycle).
+  \end{enumerate}
+  \vspace{1mm}
+  \footnotesize This is what \texttt{Listas/check/L16/cpe\_bounds.c} and \texttt{dot\_avx2.c} do on this machine (Intel Core i7-9750H). Their printed calibration varied between runs (e.g.\ 1.089 and 1.003 ticks per core cycle in two programs of one session): one reason a single timing is not a measurement.
+\end{frame}
+
+\begin{frame}{Profile: \texttt{perf} and the top-down method (Linux; described)}
   \begin{columns}[T]
     \begin{column}{0.5\textwidth}
       \footnotesize
@@ -90,6 +282,9 @@ template <class F> double median_ns(F&& f, int reps = 31) {
         \item \texttt{branch-misses}, \texttt{cache-misses}, \texttt{L1-dcache-load-misses}, \texttt{dTLB-load-misses}.
       \end{itemize}
       \textbf{Where} (\texttt{perf record -g ./prog}, then \texttt{perf report}): sampled hot functions and lines; \texttt{perf annotate} shows hot instructions.
+      \vspace{1mm}
+
+      No \texttt{perf} on MinGW: use WSL2, a Linux VM, or a vendor profiler.
     \end{column}
     \begin{column}{0.48\textwidth}
       \centering
@@ -107,51 +302,80 @@ template <class F> double median_ns(F&& f, int reps = 31) {
       \footnotesize
       \begin{itemize}
         \item Top-down (Yasin, Intel) splits issue slots into four level-1 classes; \texttt{perf stat --topdown} reports them on supported CPUs.
-        \item Bakhvalov's free book (gap list) teaches the method.
+        \item Bakhvalov's free book teaches the method.
       \end{itemize}
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{What compilers cannot do: aliasing and side effects}
+% ============================================================ COMPILERS
+\section{What compilers cannot do}
+
+\begin{frame}[fragile]{Memory aliasing and side effects (CS:APP \S5.1)}
 \begin{lstlisting}[language=C]
 void twiddle1(long *xp, long *yp) { *xp += *yp; *xp += *yp; }
 void twiddle2(long *xp, long *yp) { *xp += 2 * *yp; }
 /* Equal unless xp == yp: then twiddle1 quadruples *xp, twiddle2 triples it.
-   So the compiler may not turn twiddle1 into twiddle2.   (CS:APP 5.1) */
-
-void scale(float *restrict dst, const float *restrict src, float k, size_t n) {
-    for (size_t i = 0; i < n; i++) dst[i] = k * src[i];   /* no overlap promised */
-}
+   So the compiler may not turn twiddle1 into twiddle2. */
 \end{lstlisting}
   \footnotesize
   \begin{itemize}
     \item \textbf{Memory aliasing:} two pointers may name the same object, so every store may change what a later load sees. The compiler must reload, and often cannot vectorize.
     \item \texttt{restrict} (C99; \texttt{\_\_restrict} in GCC/Clang C++) promises no overlap. Breaking the promise is UB.
-    \item \textbf{Function calls:} an opaque call may have side effects, so the compiler cannot move or merge it. Inlining (same TU, \texttt{static}, LTO) exposes the body.
+    \item \textbf{Function calls:} an opaque call may have side effects, so the compiler cannot move or merge it (\texttt{strlen} in the loop condition). Inlining (same TU, \texttt{static}, LTO) exposes the body.
     \item Strict aliasing (Class 03) lets the compiler assume a \texttt{float*} and an \texttt{int*} do not alias.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{Loop-invariant code: the \texttt{strlen} trap}
+\begin{frame}[fragile]{\texttt{restrict} in the vectorizer's report (real gcc 15.2 output)}
 \begin{lstlisting}[language=C]
-void lower1(char *s) {                         /* O(n^2) */
-    for (size_t i = 0; i < strlen(s); i++)
-        if (s[i] >= 'A' && s[i] <= 'Z') s[i] -= 'A' - 'a';
+void scale(float *dst, const float *src, float k, long n) {                    /* line 1 */
+    for (long i = 0; i < n; i++) dst[i] = k * src[i];
 }
-void lower2(char *s) {                         /* O(n) */
-    size_t len = strlen(s);                    /* hoisted by hand */
-    for (size_t i = 0; i < len; i++)
-        if (s[i] >= 'A' && s[i] <= 'Z') s[i] -= 'A' - 'a';
+void scale_r(float *restrict dst, const float *restrict src, float k, long n) { /* line 4 */
+    for (long i = 0; i < n; i++) dst[i] = k * src[i];
 }
+\end{lstlisting}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+$ gcc -std=c17 -O3 -mavx2 -fopt-info-vec-optimized -c alias.c
+alias.c:2:24: optimized:  loop versioned for vectorization because of possible aliasing
+alias.c:2:24: optimized: loop vectorized using 32 byte vectors
+alias.c:2:24: optimized: loop vectorized using 16 byte vectors
+alias.c:5:24: optimized: loop vectorized using 32 byte vectors
+alias.c:5:24: optimized: loop vectorized using 16 byte vectors
 \end{lstlisting}
   \footnotesize
   \begin{itemize}
-    \item The loop writes to \texttt{s}, so the compiler cannot prove \texttt{strlen(s)} is unchanged and must call it every iteration (CS:APP \S5.4).
-    \item An asymptotic slowdown hidden in a condition: invisible on short test strings, quadratic on a 1\,MB input.
-    \item Same pattern in C++: \texttt{v.size()} is fine (inline, no side effects); a virtual or out-of-line call in the condition is not.
+    \item Without \texttt{restrict}: two copies of the loop and a run-time overlap test choosing between them --- more code, a check per call.
+    \item With \texttt{restrict}: no versioning. (Report lines sorted; the second ``16 byte'' loop is the epilogue for leftovers.)
   \end{itemize}
 \end{frame}
+
+\begin{frame}{Loop-invariant code motion, by hand}
+  \begin{itemize}
+    \item \texttt{lower1} (motivation frame) calls \texttt{strlen} on each iteration; \texttt{lower2} computes \texttt{size\_t len = strlen(s);} once before the loop (CS:APP Fig.~5.7). Same result, $O(n)$ instead of $O(n^2)$.
+    \item The compiler did not hoist it because the loop body stores to \texttt{s[i]}, and \texttt{strlen(s)} reads \texttt{s}: it would have to prove the stores never create or remove the terminating zero.
+    \item The slowdown is invisible on short test strings and quadratic on a 1\,MB input: test with realistic sizes.
+    \item C++: \texttt{v.size()} in a loop condition is fine (inline, no side effects); a virtual or out-of-line call is not.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Floating point: the compiler may not reassociate}
+  \footnotesize Same $10^6$ pseudo-random doubles in $[-0.5, 0.5)$, summed in order (\texttt{sum1}) and with four accumulators (\texttt{sum4}), gcc 15.2 \texttt{-O2} (\texttt{fpsum.c}):
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+sum1 = 600.85083800778193
+sum4 = 600.85083800779159
+relative difference = -1.61e-14
+\end{lstlisting}
+  \begin{itemize}
+    \item FP addition is not associative (Class 02): a different order rounds differently. So the compiler may not turn \texttt{sum1} into \texttt{sum4} on its own; you may, knowingly.
+    \item \texttt{-ffast-math} (or \texttt{-fassociative-math}) grants permission --- and also assumes no NaNs or infinities, which can break correct code.
+    \item Neither result is ``right''; both are within rounding of the true sum. The lab reports this relative difference next to the speedup.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ OOO CORE
+\section{The out-of-order core}
 
 \begin{frame}{Inside the out-of-order core (CS:APP \S5.7)}
   \centering
@@ -171,10 +395,38 @@ void lower2(char *s) {                         /* O(n) */
   \end{tikzpicture}
   \vspace{2mm}
   \begin{itemize}
-    \item Instructions issue in order, \emph{execute} as soon as operands are ready, and retire in order. Hundreds of micro-ops can be in flight.
-    \item Two limits (CS:APP \S5.7.2--5.7.3): \textbf{latency bound} --- a chain of dependent operations runs no faster than the sum of latencies; \textbf{throughput bound} --- the number of functional units and ports.
-    \item Latencies and throughputs per instruction: CS:APP's reference-machine table in \S5.7.2, and Agner Fog's manual 4 (\emph{Instruction tables}) for real CPUs.
+    \item Instructions issue in order, \emph{execute} as soon as operands are ready, and retire in order. Many micro-ops can be in flight.
+    \item Register renaming removes false dependencies: only true data dependencies order execution.
+    \item So the time of a loop is set by its \textbf{data-flow graph}, not by its instruction count.
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Data-flow graph of a reduction (CS:APP \S5.7.3)}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, y=0.85cm]
+        \foreach \i in {0,1,2,3} {
+          \node[op, fill=gray!15] (ld\i) at (0,-\i) {ld};
+          \node[op, fill=ok!25] (add\i) at (1.6,-\i) {+};
+          \draw[arr] (ld\i) -- (add\i);
+        }
+        \foreach \i in {1,2,3} { \pgfmathtruncatemacro{\j}{\i-1} \draw[arr, warn, very thick] (add\j) -- (add\i); }
+        \node[warn, anchor=west] at (2.0,-1.5) {critical path:};
+        \node[warn, anchor=west] at (2.0,-1.9) {$n \times L_{+}$};
+        \node[anchor=east] at (-0.4,-1.5) {independent loads};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item Draw one node per operation, one edge per value. Loads of \texttt{a[i]} depend only on \texttt{i}: they can run ahead.
+        \item Each add needs the previous sum: the adds form one chain through all $n$ iterations --- the \textbf{critical path}.
+        \item Time $\ge n \cdot L_{+}$, whatever the number of adders: the latency bound.
+        \item Integer index updates form their own short chain (1 cycle each), off the critical path.
+      \end{itemize}
+    \end{column}
+  \end{columns}
 \end{frame}
 
 \begin{frame}[fragile]{Breaking the dependency chain}
@@ -205,15 +457,28 @@ double sum4(const double *a, size_t n) {
         \foreach \i in {1,...,3} { \pgfmathtruncatemacro{\j}{\i-1} \draw[->] (a\j) -- (a\i); }
         \foreach \c in {0,...,3} { \node[fill=accent!20] (b\c) at (1.2+0.6*\c,0) {+}; \node[fill=accent!20] (c\c) at (1.2+0.6*\c,-0.6) {+}; \draw[->] (b\c) -- (c\c); }
       \end{tikzpicture}
-
       \footnotesize
       \begin{itemize}
-        \item \texttt{sum1}: each add waits for the previous one: time $\approx n \times$ (FP-add latency).
-        \item \texttt{sum4}: four independent chains overlap in the pipelined adder: up to $4\times$ fewer cycles, until the throughput bound.
-        \item The compiler will not do this for floats by itself: FP addition is not associative, so the result changes. Integers it may reassociate.
+        \item \texttt{sum1}: time $\approx n \times L_{+}$.
+        \item \texttt{sum4}: four independent chains of $n/4$ adds overlap in the pipelined adder: up to $4\times$ fewer cycles, until the throughput bound.
+        \item $k$ accumulators help while $k < L \times C$ (latency $\times$ units in parallel).
       \end{itemize}
     \end{column}
   \end{columns}
+\end{frame}
+
+\begin{frame}{Proposition: how many accumulators?}
+  \textbf{Proposition} (CS:APP \S5.9.2). To reach the throughput bound for an operation with latency $L$ and capacity $C$ (fully pipelined), a reduction needs at least $k = L \cdot C$ independent accumulators.
+  \vspace{2mm}
+
+  \textbf{Derivation.}
+  \begin{enumerate}
+    \item Throughput bound: $C$ operations can start each cycle.
+    \item Each chain can start one operation every $L$ cycles (it waits for its own previous result).
+    \item $k$ chains start at most $k/L$ operations per cycle. To keep $C$ units busy: $k/L \ge C$, i.e.\ $k \ge L \cdot C$.
+  \end{enumerate}
+  \vspace{1mm}
+  \footnotesize Haswell FP add: $L = 3$, $C = 1$ $\Rightarrow$ 3 accumulators. This machine's core, FP add/FMA: $L = 4$ on 2 ports $\Rightarrow$ 8 --- which is why vector code uses several vector accumulators (worked example 5). Beyond the bound, extra accumulators only cost registers.
 \end{frame}
 
 \begin{frame}[fragile]{Branches: predict or avoid}
@@ -234,10 +499,22 @@ long sum_big_branchless(const unsigned char *a, size_t n) {
   \footnotesize
   \begin{itemize}
     \item A mispredicted branch flushes the work issued after it: a penalty of many cycles (CS:APP \S5.11.2). Predictable branches (loop exits, sorted data) are nearly free.
-    \item Experiment: time \texttt{sum\_big} on random data, then on the same data sorted. Then check whether your compiler already emitted \texttt{cmov} or SIMD for the branchy version (\texttt{-O2} vs.\ \texttt{-O3}).
     \item Branchless code always does both sides' work: a win only when the branch is unpredictable.
+    \item Check what the compiler already emitted (\texttt{cmov}, or SIMD at \texttt{-O3}) before hand-writing masks.
   \end{itemize}
 \end{frame}
+
+\begin{frame}{Conditional moves: a measured case (CS:APP PP 5.9; list L16, Q5)}
+  \begin{itemize}
+    \item The merge step of merge sort, \texttt{if (src1[i1] < src2[i2]) dest[id++] = src1[i1++]; else \ldots}, has a data-dependent branch: on random input, mispredicted about half the time.
+    \item CS:APP asks for a version whose inner step compiles to conditional moves: compute both candidate values, select with a comparison result, advance indices arithmetically.
+    \item \texttt{Listas/check/L16/pp5\_9\_merge.c} on this machine: both versions produced \texttt{identical output: yes}, and the cmov-style version took fewer TSC ticks per element than the branchy one in the run shown in the list and again for this deck.
+    \item On sorted or nearly sorted input the branch predicts well and the branchy version can win: measure on your real data distribution.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ SIMD
+\section{SIMD}
 
 \begin{frame}{SIMD: one instruction, many lanes}
   \centering
@@ -257,29 +534,101 @@ long sum_big_branchless(const unsigned char *a, size_t n) {
   \vspace{2mm}
   \begin{itemize}
     \footnotesize
-    \item x86-64: SSE (128-bit \texttt{xmm}, 4 floats), AVX/AVX2 (256-bit \texttt{ymm}, 8 floats; AVX2 adds integer ops; FMA3 adds fused multiply-add), AVX-512 (512-bit \texttt{zmm}, mask registers). AArch64: NEON (128-bit), SVE (scalable).
-    \item Lanes are independent; operations \emph{across} lanes (horizontal sums, shuffles, permutes) are separate and slower.
-    \item Data parallelism multiplies throughput only if the data arrive fast enough --- which is the roofline question.
+    \item x86-64: SSE (128-bit \texttt{xmm}, 4 floats), AVX/AVX2 (256-bit \texttt{ymm}, 8 floats; AVX2 adds integer ops; FMA3 adds fused multiply-add), AVX-512 (512-bit \texttt{zmm}, masks). AArch64: NEON (128-bit), SVE.
+    \item This machine (i7-9750H) has AVX2 and FMA, not AVX-512.
+    \item Lanes are independent; operations \emph{across} lanes (horizontal sums, shuffles) are separate and slower.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{Auto-vectorization: help the compiler}
-\begin{lstlisting}[language=C]
-/* gcc -O3 -march=native -fopt-info-vec-missed  (clang: -Rpass-missed=loop-vectorize) */
-void add(float *restrict c, const float *restrict a,
-         const float *restrict b, size_t n) {
-    for (size_t i = 0; i < n; i++) c[i] = a[i] + b[i];   /* vectorizes */
-}
-void prefix(float *a, size_t n) {
-    for (size_t i = 1; i < n; i++) a[i] += a[i-1];       /* loop-carried dependency */
-}
+\begin{frame}[fragile]{What the vectorizer reports (real gcc 15.2, \texttt{-O3 -mavx2 -mfma})}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+double sum1(const double *restrict a, long n) {                          /* line 2 */
+    double s = 0; for (long i = 0; i < n; ++i) s += a[i]; return s; }    /* line 4 */
+void saxpy(float a, const float *restrict x, float *restrict y, long n) {
+    for (long i = 0; i < n; ++i) y[i] = a * x[i] + y[i]; }               /* line 8 */
+void prefix(float *a, long n) {
+    for (long i = 1; i < n; ++i) a[i] += a[i-1]; }                       /* line 11 */
+\end{lstlisting}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+red.c:4:24: optimized: loop vectorized using 32 byte vectors
+red.c:8:24: optimized: loop vectorized using 32 byte vectors
+red.c:8:24: optimized: loop vectorized using 16 byte vectors
+red.c:11:24: missed: couldn't vectorize loop
+red.c:11:35: missed: not vectorized: no vectype for stmt: _4 = *_3;
 \end{lstlisting}
   \footnotesize
   \begin{itemize}
-    \item The vectorizer wants: a countable loop, contiguous (unit-stride) accesses, no aliasing it cannot rule out (or it adds a run-time overlap check), no dependency between iterations, no calls it cannot inline.
-    \item Float reductions (\texttt{s += a[i]}) need permission to reassociate: \texttt{-ffast-math} or \texttt{-fassociative-math}, or an OpenMP \texttt{simd reduction} pragma --- each changes rounding.
-    \item Array-of-structs layouts force strided or gather loads; struct-of-arrays layouts vectorize (Class 08's data-layout lesson again).
-    \item Read the compiler's report and the assembly (Compiler Explorer) before writing intrinsics.
+    \item \texttt{prefix}: loop-carried dependency (each element needs the previous result): not vectorized.
+    \item \texttt{sum1} is reported ``vectorized'' --- but read the assembly (next frame) before celebrating.
+    \item (Source lines condensed for the slide; the line numbers are those of the compiled file.)
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{``Vectorized'' is not ``parallel'': read the assembly}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \footnotesize \texttt{sum1}, \texttt{-O3 -mavx2 -mfma} (loop body):
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+.L4:
+  vaddsd xmm0, xmm0, QWORD PTR [rax]
+  add    rax, 32
+  vaddsd xmm0, xmm0, QWORD PTR -24[rax]
+  vaddsd xmm0, xmm0, QWORD PTR -16[rax]
+  vaddsd xmm0, xmm0, QWORD PTR -8[rax]
+  cmp    rax, rcx
+  ...
+\end{lstlisting}
+      Four \emph{scalar} adds (\texttt{sd}) into one register: the same chain.
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \footnotesize Same file, \texttt{-ffast-math} added:
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+.L4:
+  vaddpd ymm0, ymm0, YMMWORD PTR [rax]
+  add    rax, 32
+  cmp    r8, rax
+  jne    .L4
+  vextractf128 xmm1, ymm0, 0x1
+  ...
+\end{lstlisting}
+      One \emph{packed} add (\texttt{pd}) of 4 doubles: four partial sums, combined after the loop.
+    \end{column}
+  \end{columns}
+  \vspace{2mm}
+  \footnotesize
+  \begin{itemize}
+    \item Without permission to reassociate, gcc keeps the source order (an in-order, ``fold-left'' reduction): loads are batched, the critical path is unchanged.
+    \item With \texttt{-ffast-math} it keeps 4 lane-wise sums: a different rounding --- and still only one vector chain, so more accumulators would help further.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{FMA contraction depends on the language mode (real gcc 15.2)}
+  \footnotesize \texttt{saxpy} loop body, \texttt{-O3 -mavx2 -mfma}:
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+; -std=c17 (ISO mode)
+vbroadcastss ymm2, xmm0
+...
+vmulps  ymm1, ymm2, YMMWORD PTR [rdx+rax]
+vaddps  ymm1, ymm1, YMMWORD PTR [r8+rax]
+vmovups YMMWORD PTR [r8+rax], ymm1
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+; -std=gnu17 (GNU mode)
+vbroadcastss ymm2, xmm0
+...
+vmovups ymm1, YMMWORD PTR [rdx+rax]
+vfmadd213ps ymm1, ymm2, YMMWORD PTR [r8+rax]
+vmovups YMMWORD PTR [r8+rax], ymm1
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  \begin{itemize}
+    \item ISO C mode does not fuse \texttt{a*x + y} into one FMA (it would round once instead of twice and change results); GNU mode does by default. The flag behind it is \texttt{-ffp-contract} (\texttt{off} vs.\ \texttt{fast}).
+    \item Same source, same \texttt{-O3}, different instructions and possibly different last bits: always record the language mode with the flags.
   \end{itemize}
 \end{frame}
 
@@ -287,23 +636,35 @@ void prefix(float *a, size_t n) {
 \begin{lstlisting}[language=C]
 #include <immintrin.h>
 /* y = a*x + y.   Build: -O2 -mavx2 -mfma ; check the CPU before calling. */
-void saxpy_avx2(float a, const float *x, float *y, size_t n) {
+void saxpy_avx2(float a, const float *x, float *y, long n) {
     __m256 va = _mm256_set1_ps(a);                   /* broadcast a to 8 lanes */
-    size_t i = 0;
+    long i = 0;
     for (; i + 8 <= n; i += 8) {
-        __m256 vx = _mm256_loadu_ps(x + i);          /* unaligned load is fine */
-        __m256 vy = _mm256_loadu_ps(y + i);
-        _mm256_storeu_ps(y + i, _mm256_fmadd_ps(va, vx, vy));
+        __m256 vy = _mm256_fmadd_ps(va, _mm256_loadu_ps(x + i), _mm256_loadu_ps(y + i));
+        _mm256_storeu_ps(y + i, vy);
     }
-    for (; i < n; i++) y[i] = a * x[i] + y[i];       /* scalar tail */
+    for (; i < n; ++i) y[i] = a * x[i] + y[i];       /* scalar tail */
 }
-/* dispatch: if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) */
 \end{lstlisting}
-  \footnotesize
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+.L3:                                      ; gcc 15.2 -std=c17 -O2 -mavx2 -mfma (vector loop)
+  vmovups     ymm1, YMMWORD PTR [rcx+rax]
+  vfmadd213ps ymm1, ymm2, YMMWORD PTR [r8+rax]
+  vmovups     YMMWORD PTR [r8+rax], ymm1
+  add rax, 32
+  cmp r10, rax
+  jne .L3
+\end{lstlisting}
+  \footnotesize Each intrinsic is one instruction; the FMA is explicit, so it does not depend on \texttt{-ffp-contract}.
+\end{frame}
+
+\begin{frame}{Using intrinsics safely}
   \begin{itemize}
-    \item The tail handles $n \bmod 8$ elements; forgetting it is the classic SIMD bug.
-    \item FMA rounds once, \texttt{a*x + y} in scalar code may round twice: results can differ in the last bit. Compare with a tolerance.
-    \item Intrinsics tie code to an ISA: keep a scalar version, dispatch at run time, and port to NEON (\texttt{<arm\_neon.h>}) separately.
+    \item \textbf{The tail:} the vector loop handles $\lfloor n/8 \rfloor \cdot 8$ elements; the scalar loop finishes the rest. Forgetting it is the classic SIMD bug --- test $n = 0, 1, 7, 8, 9$.
+    \item \textbf{Alignment:} \texttt{\_mm256\_load\_ps} requires 32-byte alignment (else a fault); \texttt{loadu} accepts any address. Use \texttt{alignas(32)} or \texttt{loadu}.
+    \item \textbf{ISA dispatch:} \texttt{-mavx2} code crashes (illegal instruction) on CPUs without AVX2. Check at run time: \texttt{\_\_builtin\_cpu\_supports("avx2") \&\& \_\_builtin\_cpu\_supports("fma")}, or compile only one function with \texttt{\_\_attribute\_\_((target("avx2,fma")))}.
+    \item \textbf{Rounding:} FMA rounds once; scalar \texttt{a*x + y} may round twice: compare results with a tolerance.
+    \item \textbf{Portability:} intrinsics tie code to an ISA; keep a scalar version and port to NEON separately.
   \end{itemize}
 \end{frame}
 
@@ -325,10 +686,10 @@ void saxpy_avx2(float a, const float *x, float *y, size_t n) {
     \begin{column}{0.48\textwidth}
       \footnotesize
       \begin{itemize}
-        \item Attainable performance $P = \min(\pi,\ \beta \cdot I)$, with $\pi$ the peak compute rate, $\beta$ the memory bandwidth, $I$ the flops per byte moved to or from memory.
+        \item $P = \min(\pi,\ \beta \cdot I)$.
         \item Left of the ridge $I^{*}$: \textbf{memory-bound}. Faster arithmetic (SIMD, FMA) cannot help; reduce bytes (reuse, blocking, smaller types).
         \item Right of the ridge: \textbf{compute-bound}. Vectorize, use FMA, break dependency chains.
-        \item Measure $\beta$ (a streaming benchmark) and compute $\pi$ from cores $\times$ frequency $\times$ flops per cycle; draw the roofline of \emph{your} machine. H\&P 6e ch.~4 presents the model.
+        \item Measure $\beta$ (a streaming benchmark) and compute $\pi$; draw the roofline of \emph{your} machine. (Points schematic.)
       \end{itemize}
     \end{column}
   \end{columns}
@@ -339,12 +700,15 @@ void saxpy_avx2(float a, const float *x, float *y, size_t n) {
   \begin{itemize}
     \item \textbf{saxpy} ($y \leftarrow a x + y$, \texttt{float}): per element 2 flops; read $x_i$, read and write $y_i$: 12 bytes.
       \[ I = \tfrac{2}{12} = \tfrac{1}{6}\ \text{flop/byte} \;\Rightarrow\; P \le \beta/6 . \]
-      For any current machine this is far left of the ridge: the AVX2 version above is limited by memory once the arrays exceed the caches.
+      Far left of the ridge on any current machine: the AVX2 version is limited by memory once the arrays exceed the caches.
     \item \textbf{Dot product} (\texttt{float}): 2 flops per 8 bytes read: $I = 1/4$. Also memory-bound for large $n$.
-    \item \textbf{Matrix multiply} $C \mathrel{+}= AB$, $n \times n$ doubles: $2n^3$ flops. Naively each inner step reloads from memory; with $b \times b$ blocks that fit in cache, each loaded element is reused about $b$ times, so $I$ grows with $b$ until the kernel becomes compute-bound.
+    \item \textbf{Matrix multiply} $C \mathrel{+}= AB$, $n \times n$ doubles: $2n^3$ flops. With $b \times b$ blocks that fit in cache, each loaded element is reused about $b$ times, so $I$ grows with $b$ until the kernel becomes compute-bound.
   \end{itemize}
   \keyidea{Compute $I$ for your kernel \emph{before} optimizing. If it sits under the memory slope, SIMD instructions alone will not move it; data reuse will.}
 \end{frame}
+
+% ============================================================ MATMUL, BENTLEY, CAPSTONE
+\section{Matrix multiply, Bentley's rules, the capstone}
 
 \begin{frame}{Matrix multiply: the MIT 6.172 L1 progression}
   \begin{columns}[T]
@@ -354,7 +718,7 @@ void saxpy_avx2(float a, const float *x, float *y, size_t n) {
         \item Naive triple loop \texttt{i, j, k}: $B$ walked by column, stride $n$.
         \item Interchange to \texttt{i, k, j}: all inner accesses stride 1 (CS:APP \S6.6.2 compares all six orders).
         \item Compiler flags: \texttt{-O3 -march=native}.
-        \item Parallel outer loop (Class 14--15).
+        \item Parallel outer loop (Classes 14--15).
         \item Tiling for the caches (Class 08).
         \item Vectorize the micro-kernel (this class).
       \end{enumerate}
@@ -372,8 +736,7 @@ void saxpy_avx2(float a, const float *x, float *y, size_t n) {
         \node[ok!60!black, anchor=west] at (2.1,0.6) {tile: reused in cache};
       \end{tikzpicture}
       \vspace{1mm}
-
-      \footnotesize The lecture reports the speedup of each step on its machine. Reproduce the steps and record your own ratios; do not reuse theirs.
+      \footnotesize The lecture reports each step's speedup on its machine. Reproduce the steps and record your own ratios (lab task 1).
     \end{column}
   \end{columns}
 \end{frame}
@@ -414,7 +777,7 @@ int ones = __builtin_popcount(x);
     \begin{column}{0.5\textwidth}
       \textbf{Allocator (Class 09)}
       \begin{itemize}
-        \item \texttt{perf record} on the Malloc Lab traces: is time in \texttt{find\_fit}? That is a search problem (segregated lists).
+        \item Is time in \texttt{find\_fit}? That is a search problem (segregated lists).
         \item Count cache misses per operation: free-list walks are pointer chases.
         \item Throughput vs.\ utilization, before and after each change.
       \end{itemize}
@@ -422,80 +785,524 @@ int ones = __builtin_popcount(x);
     \begin{column}{0.48\textwidth}
       \textbf{\texttt{io61} (Class 12)}
       \begin{itemize}
-        \item \texttt{strace -c}: how many system calls per test? That is the $s$ term of the I/O cost model.
-        \item \texttt{perf stat}: is the remaining time copy (memory-bound) or per-byte logic?
-        \item Does a larger slot, \texttt{mmap}, or \texttt{memcpy}-based block reads move the ratio to \texttt{stdio}?
+        \item \texttt{strace -c}: how many system calls per test?
+        \item \texttt{perf stat}: is the remaining time copying (memory-bound) or per-byte logic?
+        \item Do larger slots or \texttt{mmap} move the ratio to \texttt{stdio}?
       \end{itemize}
     \end{column}
   \end{columns}
   \vspace{2mm}
-  For each: state the bottleneck with evidence (counter, profile line, roofline position), make one change, re-measure, and keep a table of ratios against the baseline.
+  For each: state the bottleneck with evidence (counter, profile line, roofline position), make one change, re-measure, keep a table of ratios against the baseline.
   \keyidea{The loop: measure $\to$ find the bottleneck $\to$ change one thing $\to$ measure again. Optimizing without the first step is guessing.}
 \end{frame}
 
-\begin{frame}{Pitfalls}
+% ============================================================ WORKED EXAMPLES
+\section{Worked examples}
+
+\begin{frame}{Worked example 1: which version is fastest? --- problem}
+  \footnotesize\textbf{Source:} CS:APP 3e, Practice Problem 5.2, p.~540 (list L16, Q1); answer p.~609.
+  \vspace{2mm}
+
+  \normalsize
+  ``Later in this chapter we will start with a single function and generate many different variants that preserve the function's behavior, but with different performance characteristics. For three of these variants, we found that the run times (in clock cycles) can be approximated by the following functions:
+  \begin{center}
+    Version 1: $60 + 35n$ \qquad Version 2: $136 + 4n$ \qquad Version 3: $157 + 1.25n$
+  \end{center}
+  For what values of $n$ would each version be the fastest of the three? Remember that $n$ will always be an integer.''
+\end{frame}
+
+\begin{frame}{Worked example 1: steps and answer}
+  \begin{enumerate}
+    \item \textbf{Pairwise crossings.} $T_1 < T_2 \iff 31n < 76 \iff n < 2.45$; \ $T_1 < T_3 \iff 33.75n < 97 \iff n < 2.87$; \ $T_2 < T_3 \iff 2.75n < 21 \iff n < 7.64$.
+    \item \textbf{Integers.} Version 1 wins for $n \le 2$; for $3 \le n \le 7$ version 2 beats both; for $n \ge 8$ version 3.
+    \item \textbf{Spot checks.} $T_1(2) = 130 < T_2(2) = 144$; $T_2(7) = 164 < T_3(7) = 165.75$; $T_3(8) = 167 < T_2(8) = 168$.
+  \end{enumerate}
+  \vspace{2mm}
+  \textbf{Answer.} V1 for $n \le 2$, V2 for $3 \le n \le 7$, V3 for $n \ge 8$ (agrees with the book; \texttt{L16-check.py} checks every $n < 10\,000$).
+  \vspace{1mm}
+
+  \textbf{Interpretation.} For large $n$ only the slope --- the CPE --- matters: that is why CS:APP ch.~5 optimizes CPE.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2: direct evaluation vs.\ Horner --- problem}
+  \footnotesize\textbf{Source:} CS:APP 3e, Practice Problems 5.5 and 5.6, pp.~566--567 (list L16, Q3); answers p.~611.
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+double poly(double a[], double x, long degree)
+{
+    long i;
+    double result = a[0];
+    double xpwr = x; /* Equals x^i at start of loop */
+    for (i = 1; i <= degree; i++) {
+        result += a[i] * xpwr;
+        xpwr = x * xpwr;
+    }
+    return result;
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+/* Apply Horner's method */
+double polyh(double a[], double x, long degree)
+{
+    long i;
+    double result = a[degree];
+    for (i = degree-1; i >= 0; i--)
+        result = a[i] + x*result;
+    return result;
+}
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  ``For degree $n$, how many additions and how many multiplications does this code perform?'' ``On our reference machine, with arithmetic operations having the latencies shown in Figure 5.12, we measure the CPE for this function to be 5.00'' (\texttt{poly}) / ``8.00'' (\texttt{polyh}). ``Explain how this CPE arises based on the data dependencies [\ldots]'' and ``Explain how the function shown in Practice Problem 5.5 can run faster, even though it requires more operations.''
+\end{frame}
+
+\begin{frame}{Worked example 2: the two data-flow graphs}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, y=0.9cm]
+        \node[anchor=south] at (0.9,0.4) {\texttt{poly}: two chains};
+        \foreach \i in {0,1,2} {
+          \node[op, fill=warn!25] (m\i) at (0,-\i) {$\times$};
+          \node[op, fill=gray!15] (p\i) at (0.9,-\i-0.4) {$\times$};
+          \node[op, fill=ok!25] (s\i) at (1.8,-\i) {$+$};
+          \draw[arr] (m\i) -- (p\i); \draw[arr] (p\i) -- (s\i);
+        }
+        \foreach \i in {1,2} { \pgfmathtruncatemacro{\j}{\i-1} \draw[arr, warn, very thick] (m\j) -- (m\i); \draw[arr, ok!60!black, thick] (s\j) -- (s\i); }
+        \node[anchor=north] at (0.9,-2.6) {\texttt{xpwr} chain: $L_\times$ per iter.};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, y=0.9cm]
+        \node[anchor=south] at (0.5,0.4) {\texttt{polyh}: one chain};
+        \foreach \i in {0,1,2} {
+          \node[op, fill=warn!25] (m\i) at (0,-\i) {$\times$};
+          \node[op, fill=warn!25] (s\i) at (1,-\i-0.45) {$+$};
+          \draw[arr, warn, very thick] (m\i) -- (s\i);
+        }
+        \foreach \i in {1,2} { \pgfmathtruncatemacro{\j}{\i-1} \draw[arr, warn, very thick] (s\j) -- (m\i); }
+        \node[anchor=north] at (0.5,-2.6) {$L_\times + L_+$ per iter.};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \vspace{2mm}
+  \footnotesize In \texttt{poly}, \texttt{a[i]*xpwr} (grey) hangs off the \texttt{xpwr} chain but feeds no later \texttt{xpwr}; the \texttt{result} chain (green) has one add per iteration. In \texttt{polyh}, the multiply needs the previous \texttt{result} and the add needs the product: both on one chain.
+\end{frame}
+
+\begin{frame}{Worked example 2: answer and interpretation}
+  \begin{enumerate}
+    \item \textbf{5.5 A:} $2n$ multiplications, $n$ additions. \textbf{5.6 A:} $n$ of each.
+    \item \textbf{5.5 B:} two loop-carried chains: \texttt{xpwr} ($L_\times = 5$) and \texttt{result} ($L_+ = 3$); the slower sets CPE $= \max(5, 3) = 5$.
+    \item \textbf{5.6 B:} one chain through a multiply and an add: CPE $= 5 + 3 = 8$.
+    \item \textbf{5.6 C:} \texttt{poly} has only one operation per iteration on its critical path; its other work overlaps on pipelined units.
+  \end{enumerate}
+  \vspace{1mm}
+  \textbf{On this machine} (FP add and multiply latency 4): bounds 4 and 8. \texttt{cpe\_bounds.c} measured \texttt{poly} close to 4 and \texttt{polyh} close to 8 core cycles per element (list L16, Q3, two runs; numbers vary run to run): the 2:1 ratio holds.
+  \vspace{1mm}
+
+  \footnotesize\textbf{Interpretation.} Operation count is not the cost; the critical path is.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 3: five associations of one product --- problem}
+  \footnotesize\textbf{Source:} CS:APP 3e, Practice Problem 5.8, pp.~581--582 (list L16, Q4); answer p.~612.
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+double aprod(double a[], long n)
+{
+    long i;
+    double x, y, z;
+    double r = 1;
+    for (i = 0; i < n-2; i+= 3) {
+        x = a[i]; y = a[i+1]; z = a[i+2];
+        r = r * x * y * z; /* Product computation */
+    }
+    for (; i < n; i++)
+        r *= a[i];
+    return r;
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+r = ((r * x) * y) * z; /* A1 */
+r = (r * (x * y)) * z; /* A2 */
+r = r * ((x * y) * z); /* A3 */
+r = r * (x * (y * z)); /* A4 */
+r = (r * x) * (y * z); /* A5 */
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  ``Assume we run these functions on a machine where floating-point multiplication has a latency of 5 clock cycles. Determine the lower bound on the CPE set by the data dependencies of the multiplication. (Hint: It helps to draw a data-flow representation of how \texttt{r} is computed on every iteration.)''
+\end{frame}
+
+\begin{frame}{Worked example 3: method and steps}
+  \textbf{Method.} Let $P$ = number of multiplications on the path from the old \texttt{r} to the new \texttt{r}. Products not involving \texttt{r} start as soon as \texttt{x}, \texttt{y}, \texttt{z} are loaded, overlapping the previous iteration. Bound: $5P$ cycles per iteration of 3 elements $\Rightarrow$ CPE $\ge 5P/3$.
+  \vspace{2mm}
+
+  \centering
+  \begin{tabular}{@{}llcc@{}}
+    \toprule
+    Assoc. & expression & $P$ & CPE bound \\
+    \midrule
+    A1 & $((r x) y) z$ & 3 & 5.00 \\
+    A2 & $(r (x y)) z$ & 2 & 3.33 \\
+    A3 & $r ((x y) z)$ & 1 & 1.67 \\
+    A4 & $r (x (y z))$ & 1 & 1.67 \\
+    A5 & $(r x)(y z)$ & 2 & 3.33 \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Worked example 3: answer and interpretation}
+  \begin{itemize}
+    \item \textbf{Answer:} 5.00, 3.33, 1.67, 1.67, 3.33 (agrees with the book).
+    \item \textbf{On this machine} (latency 4: bounds 4, 2.67, 1.33, 1.33, 2.67): \texttt{cpe\_bounds.c} (\texttt{-O1}) measured the same grouping --- A3 and A4 fastest, A2 and A5 in the middle, A1 slowest --- in the list's runs and again for this deck.
+    \item gcc did not re-associate any of them: without \texttt{-ffast-math} it may not. The parentheses alone set the speed.
+    \item In one of the list's runs A1 came out slightly \emph{below} its bound, because that run's TSC-to-core calibration was off: one timing is not a measurement.
+  \end{itemize}
+  \keyidea{Reassociation (CS:APP \S5.9.2) shortens the critical path without adding accumulators --- and, for floating point, changes the rounding.}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 4: roofline for an FDTD kernel --- problem}
+  \footnotesize\textbf{Source:} Hennessy \& Patterson 6e, Exercise 4.12, pp.~362--363 (list L16, Q10); solution in the manual.
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+for (int x=0; x<NX-1; x++) {
+  for (int y=0; y<NY-1; y++) {
+    for (int z=0; z<NZ-1; z++) {
+      int index = x*NY*NZ + y*NZ + z;
+      if (y>0 && x >0) {
+        material = IDx[index];
+        dH1 = (Hz[index] - Hz[index-incrementY])/dy[y];
+        dH2 = (Hy[index] - Hy[index-incrementZ])/dz[z];
+        Ex[index] = Ca[material]*Ex[index]+Cb[material]*
+          (dH2-dH1);
+}}}}
+\end{lstlisting}
+  ``Assume that \texttt{dH1}, \texttt{dH2}, \texttt{Hy}, \texttt{Hz}, \texttt{dy}, \texttt{dz}, \texttt{Ca}, \texttt{Cb}, and \texttt{Ex} are all single-precision floating-point arrays. Assume \texttt{IDx} is an array of unsigned int. a. What is the arithmetic intensity of this kernel? b. Is this kernel amenable to vector or SIMD execution? Why or why not? c. Assume this kernel is to be executed on a processor that has 30 GB/s of memory bandwidth. Will this kernel be memory bound or compute bound? d. Develop a roofline model for this processor, assuming it has a peak computational throughput of 85 GFLOP/s.''
+\end{frame}
+
+\begin{frame}{Worked example 4: steps}
+  \begin{enumerate}
+    \item[a.] Per inner iteration (no cache reuse assumed): 10 four-byte loads (\texttt{IDx}, 2$\times$\texttt{Hz}, \texttt{dy}, 2$\times$\texttt{Hy}, \texttt{dz}, \texttt{Ca}, \texttt{Cb}, \texttt{Ex}) $+$ 1 store $=$ 44 bytes. FLOPs: 2 subtractions $+$ 2 divisions, 1 subtraction, 2 multiplications, 1 addition $= 8$. $I = 8/44 \approx 0.18$ flop/byte.
+    \item[b.] Yes, along \texttt{z}: unit stride for \texttt{Hz}, \texttt{Hy}, \texttt{Ex}, \texttt{IDx}, \texttt{dz}; \texttt{dy[y]} and the \texttt{if} are invariant in \texttt{z}; no loop-carried dependence. \texttt{Ca[material]}, \texttt{Cb[material]} need gathers.
+    \item[c.] $P \le 30 \times 8/44 \approx 5.45$ GFLOP/s: memory-bound.
+    \item[d.] $P = \min(85,\ 30\,I)$ GFLOP/s; ridge $I^{*} = 85/30 \approx 2.83$ flop/byte.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 4: the roofline and interpretation}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, x=1.1cm, y=0.9cm]
+        % log10 axes: x from -1 (0.1) to 1.3 (20); y from 0 (1) to 2 (100)
+        \draw[->] (-1,0) -- (1.5,0) node[right]{$I$};
+        \draw[->] (-1,0) -- (-1,2.4) node[above]{GFLOP/s};
+        \foreach \v/\l in {-1/0.1,0/1,1/10} { \draw (\v,0.08) -- (\v,-0.08) node[below]{\l}; }
+        \foreach \v/\l in {0/1,1/10,2/100} { \draw (-0.95,\v) -- (-1.05,\v) node[left]{\l}; }
+        % slope: log P = log 30 + log I ; at I=0.1 -> 3 (0.477), ridge I=2.83 (0.452) -> 85 (1.929)
+        \draw[very thick, accent] (-1,0.477) -- (0.452,1.929);
+        \draw[very thick, warn] (0.452,1.929) -- (1.4,1.929);
+        \draw[dashed] (0.452,1.929) -- (0.452,0);
+        \node[above] at (0.452,1.95) {ridge 2.83};
+        \fill[ok!60!black] (-0.740,0.736) circle (2.5pt);
+        \node[ok!60!black, anchor=west] at (-0.62,0.50) {FDTD};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item Log--log axes; points computed from the problem's numbers. FDTD sits at $I \approx 0.18$, $P \approx 5.45$ GFLOP/s.
+        \item The kernel reaches at most about 6\% of peak: SIMD alone cannot help; reusing \texttt{Hz}/\texttt{Hy} across neighbouring \texttt{y}/\texttt{x} (tiling) raises $I$.
+        \item The manual agrees on a--c but gives the ridge as $85/4 = 21.25$, dividing by the word size instead of the bandwidth. The ridge is peak / bandwidth (list L16, Q10).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 5: a dot product against its bounds --- problem}
+  \footnotesize\textbf{Origin:} original exercise (list L16, Q12) built on \texttt{rules/16}, CS:APP \S5.9, and Fog manual 3 (Table 11.1). Target: Intel Core i7-9750H (Skylake family): FP add, multiply and FMA latency 4, on two ports; two load ports.
+  \vspace{2mm}
+
+  \normalsize
+  \texttt{dot\_scalar(x, y, n)} returns $\sum_{i<n} x_i y_i$ with one accumulator \texttt{s += x[i] * y[i]}.
+  \begin{enumerate}
+    \item[(a)] Write \texttt{dot\_avx2} with four \texttt{\_\_m256} accumulators updated by \texttt{\_mm256\_fmadd\_ps}, 32 elements per iteration, a lane reduction and a scalar tail.
+    \item[(b)] Lower bound in cycles per element for (i) \texttt{dot\_scalar}, (ii) four scalar accumulators, (iii) \texttt{dot\_avx2}. Which resource sets each?
+    \item[(c)] gcc~15 reports ``loop vectorized using 32 byte vectors'' for \texttt{dot\_scalar}. Is it as fast as \texttt{dot\_avx2}?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 5: the bounds}
+  \small
+  \begin{enumerate}
+    \item[(i)] \textbf{One accumulator:} every add waits for the previous: latency bound $4$ CPE.
+    \item[(ii)] \textbf{Four scalar accumulators:} per element 2 loads, 1 multiply, 1 add. Loads: 2 on 2 ports $= 1$ cycle; FP ops: 2 on 2 ports $= 1$ cycle; latency: $4/4 = 1$. Bound $1$ CPE.
+    \item[(iii)] \textbf{\texttt{dot\_avx2}:} per 32 elements, 8 vector loads (2 ports: 4 cycles), 4 FMAs (2 ports: 2 cycles), each chain one FMA of latency 4 (4 cycles). Bound $4/32 = 0.125$ CPE, set by the loads and equally by the FMA latency.
+  \end{enumerate}
+  \vspace{1mm}
+  (c) No. Without permission to reassociate, the reduction stays in source order --- the same ``fold-left'' pattern as \texttt{sum1} above: products vectorized, adds still one chain, about 4 CPE.
+\end{frame}
+
+\begin{frame}{Worked example 5: measured here and interpreted}
+  \begin{itemize}
+    \item \texttt{Listas/check/L16/dot\_avx2.c} (\texttt{-O2 -fno-tree-vectorize -mavx2 -mfma}, $n = 4099$, best of 20\,001 runs) on this machine:
+      \begin{itemize}
+        \item all three results within $10^{-3}$ of a \texttt{long double} reference, each slightly different (different summation order);
+        \item core cycles per element: the scalar version sat on its bound of 4; four accumulators and the AVX2 version came within about $1.5\times$ of theirs. This held in the list's run and in the run for this deck.
+      \end{itemize}
+    \item The gap to the bound: loop overhead, the final lane reduction and the tails are not in the bound.
+    \item \textbf{Interpretation:} the large factor between scalar and AVX2 comes from two separate effects multiplied: 8 lanes per instruction \emph{and} a broken dependency chain. Vectorizing without breaking the chain gets only part of it.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ EMPIRICAL
+\section{Threats to valid measurements}
+
+\begin{frame}{Threats, and how to control each}
   \footnotesize
+  \centering
+  \begin{tabular}{@{}p{0.3\textwidth}p{0.62\textwidth}@{}}
+    \toprule
+    Threat & Control \\
+    \midrule
+    Dead-code elimination & use every result (\texttt{do\_not\_optimize}, print a checksum) \\
+    Frequency scaling, turbo, thermal & fixed governor where possible; calibrate TSC to core cycles; report cycles, not only seconds \\
+    Cache and page state & warm-up run; state cold vs.\ warm; size inputs like the real workload \\
+    Interrupts, other processes & quiet machine; pin the thread; many repetitions; median or best \\
+    Code/data alignment & vary alignment or input sizes; distrust single-digit-percent differences \\
+    Debug builds & benchmark at the optimization level you ship (\texttt{-O2}/\texttt{-O3}) \\
+    Language mode, ISA flags & record \texttt{-std}, \texttt{-march}/\texttt{-mavx2}, \texttt{-ffast-math}, \texttt{-ffp-contract} \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Verifying an optimization: correctness first}
+  \begin{itemize}
+    \item \textbf{Same answer:} compare every optimized version with the baseline on many inputs --- exactly for integers, with a stated tolerance for floating point (reassociation, FMA).
+    \item \textbf{Edge sizes:} $n = 0, 1$, one less and one more than the vector width and the unroll factor (the tails).
+    \item \textbf{Sanitizers on the slow build:} ASan/UBSan catch out-of-bounds tails and misaligned loads (Linux; on this machine only \texttt{-fsanitize=undefined -fsanitize-trap=all} builds).
+    \item \textbf{Then} measure: speedup ratio, spread, conditions --- and the counter that explains it (IPC, branch misses, cache misses).
+  \end{itemize}
+  \keyidea{A faster wrong answer is not an optimization. The L16 programs print a correctness line (``identical output: yes'', ``failures: 0'', ``all within 1e-3'') before any timing.}
+\end{frame}
+
+% ============================================================ PITFALLS
+\section{Pitfalls}
+
+\begin{frame}{Pitfalls: measuring}
   \begin{itemize}
     \item \textbf{Benchmarking at \texttt{-O0}}, or letting the optimizer delete the benchmarked work.
     \item \textbf{One run, no spread, no conditions.}
-    \item \textbf{Optimizing the wrong thing:} code that takes 2\% of the profile can give at most 2\%.
     \item \textbf{Micro-benchmarks that fit in L1} while the real input does not (or the reverse).
-    \item \textbf{\texttt{-ffast-math} everywhere:} it also assumes no NaNs or infinities, which can break correct code.
-    \item \textbf{Missing SIMD tails and unchecked ISA support} (illegal-instruction crash on older CPUs).
+    \item \textbf{Trusting the TSC as core cycles} without calibration.
+    \item \textbf{Optimizing the wrong thing:} code that takes 2\% of the profile can give at most 2\%.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls: compiling}
+  \begin{itemize}
+    \item \textbf{Assuming \texttt{-O3} vectorized a loop} without reading the report --- and believing the report without reading the assembly (\texttt{sum1}).
+    \item \textbf{\texttt{-ffast-math} everywhere:} it also assumes no NaNs or infinities.
+    \item \textbf{\texttt{-march=native} binaries on another machine:} illegal instruction.
+    \item \textbf{Forgetting the language mode:} \texttt{-std=c17} and \texttt{-std=gnu17} emitted different instructions for the same \texttt{saxpy}.
+    \item \textbf{\texttt{long} assumptions:} 4 bytes on Windows (the \texttt{edx} loop counters above).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls: SIMD and the roofline}
+  \begin{itemize}
+    \item \textbf{Missing SIMD tails and unchecked ISA support.}
+    \item \textbf{\texttt{\_mm256\_load\_ps} on unaligned data:} a fault; use \texttt{loadu} or \texttt{alignas(32)}.
     \item \textbf{Ignoring the roofline:} vectorizing a memory-bound loop and expecting $8\times$.
+    \item \textbf{One vector accumulator:} vectorized, but still latency-bound.
     \item \textbf{Hand-tuning what the compiler already does}, making the code harder to read for no gain.
   \end{itemize}
   \pitfall{Speedups do not transfer between machines. A ratio from a lecture, a blog or this course is a hypothesis to test on your CPU.}
 \end{frame}
 
+% ============================================================ EXERCISES
+\section{In-class exercises}
+
+\begin{frame}{Exercise 1}
+  A function takes 30\% of a program's run time. You make it 10$\times$ faster.
+  \begin{enumerate}
+    \item[(a)] What is the overall speedup?
+    \item[(b)] What if you made it infinitely fast?
+    \item[(c)] How much faster must the \emph{rest} become to reach an overall $2\times$, keeping the 10$\times$?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Exercise 1 --- answer}
+  \begin{enumerate}
+    \item[(a)] $S = 1/(0.7 + 0.3/10) = 1/0.73 \approx 1.37$.
+    \item[(b)] $1/0.7 \approx 1.43$.
+    \item[(c)] Need $0.7/k + 0.03 = 0.5 \Rightarrow 0.7/k = 0.47 \Rightarrow k \approx 1.49$: the other 70\% must become about $1.49\times$ faster.
+  \end{enumerate}
+  \vspace{2mm}
+  Profile first: the 70\% you did not touch decides the outcome.
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 2 (CS:APP Practice Problem 5.3; list L16, Q2)}
+  \footnotesize ``Consider the following functions:''
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+long min(long x, long y) { return x < y ? x : y; }
+long max(long x, long y) { return x < y ? y : x; }
+void incr(long *xp, long v) { *xp += v; }
+long square(long x) { return x*x; }
+\end{lstlisting}
+  ``The following three code fragments call these functions:''
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+A. for (i = min(x, y); i < max(x, y); incr(&i, 1))
+       t += square(i);
+B. for (i = max(x, y) - 1; i >= min(x, y); incr(&i, -1))
+       t += square(i);
+C. long low = min(x, y);
+   long high = max(x, y);
+   for (i = low; i < high; incr(&i, 1))
+       t += square(i);
+\end{lstlisting}
+  ``Assume \texttt{x} equals 10 and \texttt{y} equals 100. Fill in the following table indicating the number of times each of the four functions is called in code fragments A--C'' (columns: \texttt{min}, \texttt{max}, \texttt{incr}, \texttt{square}).
+\end{frame}
+
+\begin{frame}{Exercise 2 --- answer}
+  \centering
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    Code & \texttt{min} & \texttt{max} & \texttt{incr} & \texttt{square} \\
+    \midrule
+    A & 1 & 91 & 90 & 90 \\
+    B & 91 & 1 & 90 & 90 \\
+    C & 1 & 1 & 90 & 90 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+
+  \raggedright
+  \begin{itemize}
+    \item The loop test runs 91 times (90 true, 1 false); the initializer once. Agrees with the book.
+    \item Observed by counting calls (\texttt{pp5\_3\_calls.c}, \texttt{-O0}): \texttt{A: min=1 max=91 incr=90 square=90}, \texttt{B: min=91 max=1 \ldots}, \texttt{C: min=1 max=1 \ldots}, all with the same \texttt{t}.
+    \item C is the hand-hoisted version: what the compiler cannot do when \texttt{min}/\texttt{max} are opaque.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Exercise 3}
+  \begin{enumerate}
+    \item[(a)] How many \texttt{float}s fit in a \texttt{ymm} register? How many \texttt{double}s?
+    \item[(b)] What does \texttt{\_mm256\_fmadd\_ps(a, b, c)} compute, and how does its rounding differ from \texttt{a*b + c} written with separate instructions?
+    \item[(c)] A loop is reported ``vectorized using 32 byte vectors''. Name two things to check before claiming an $8\times$ speedup.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Exercise 3 --- answer}
+  \begin{enumerate}
+    \item[(a)] 256 bits: 8 \texttt{float}s, 4 \texttt{double}s.
+    \item[(b)] Lane-wise $a_i b_i + c_i$ with a \emph{single} rounding at the end; separate multiply and add round twice, so results can differ in the last bit.
+    \item[(c)] Whether the critical path is still scalar (a fold-left reduction, as with \texttt{sum1}); whether the loop is memory-bound (roofline) --- plus the tails and the share of run time the loop represents (Amdahl).
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 4}
+  What may the compiler do in each version, and what is the caller's obligation in the second?
+\begin{lstlisting}[language=C]
+void add_to(int *a, const int *b, int n) {
+    for (int i = 0; i < n; i++) a[i] += b[0];
+}
+void add_to_r(int *restrict a, const int *restrict b, int n) {
+    for (int i = 0; i < n; i++) a[i] += b[0];
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{Exercise 4 --- answer}
+  \begin{itemize}
+    \item \texttt{add\_to}: \texttt{b} may point into \texttt{a}, so a store to \texttt{a[i]} may change \texttt{b[0]}: the compiler must reload \texttt{b[0]} every iteration (or version the loop with a run-time overlap check, as gcc did for \texttt{scale}).
+    \item \texttt{add\_to\_r}: \texttt{restrict} promises no overlap, so \texttt{b[0]} can be loaded once, kept in a register, broadcast to a vector, and the loop vectorized without a check.
+    \item Caller's obligation: \texttt{a} and \texttt{b} must not access overlapping objects during the call. Calling \texttt{add\_to\_r(v, v + 3, n)} with $n > 3$ is undefined behaviour.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ CLOSING
+\section{Wrap-up}
+
 \begin{frame}{Lab brief}
   \labbox{
     \textbf{Lab 16 --- \texttt{Labs/lab-16-performance-simd-capstone/}}
     \begin{itemize}
-      \item MIT 6.172 \textbf{HW2 Profiling}, \textbf{HW3 Vectorization}, \textbf{Project 1 Bit Hacks}, and the L1 matrix-multiply progression (OCW Fall 2018; use Linux \texttt{perf}, GCC/Clang).
-      \item Optional: CS:APP \textbf{Performance Lab} or \textbf{Architecture Lab} (Y86-64) from \url{http://csapp.cs.cmu.edu/3e/labs.html}.
-      \item Capstone: re-profile your Class 09 allocator and Class 12 \texttt{io61}.
+      \item Matrix multiply progression on $n \times n$ doubles: naive $ijk$ $\to$ $ikj$ $\to$ \texttt{-O3} $\to$ blocking $\to$ vectorized inner loop $\to$ threads.
+      \item MIT 6.172 HW2 (profiling with \texttt{perf}), HW3 (make the missed loops vectorize), Project 1 (bit hacks).
+      \item Reductions: \texttt{sum1} vs.\ \texttt{sum4} vs.\ AVX2; CPE against the latency/throughput bounds.
+      \item Capstone: re-profile your Lab 09 allocator and Lab 12 \texttt{io61}.
     \end{itemize}
-    Measurable output: for each optimization step, the median speedup ratio against the naive baseline (with spread), plus each kernel's measured arithmetic intensity and its position on your machine's roofline. State CPU model, compiler version and flags.
+    Measurable output: speedup of every matmul version over the naive baseline at a stated $n$ (median of 10) and GFLOP/s $= 2n^3/t$; HW3 loops reported vectorized; Project 1 tests pass; measured CPE vs.\ bound and the relative difference of \texttt{sum1}/\texttt{sum4}. Record CPU, ISA, compiler, frequency policy. Deliverable: code, \texttt{perf} outputs, \texttt{RESULTS.md}.
   }
 \end{frame}
 
 \begin{frame}{Readings}
   \footnotesize
   \begin{itemize}
-    \reading{CS:APP 3e ch.~5 \emph{Optimizing Program Performance} (\S5.1--5.14)}{main}
-    \reading{Hennessy \& Patterson 6e ch.~3 (instruction-level parallelism), ch.~4 (data-level parallelism: vector, SIMD, GPU; roofline)}{architecture}
-    \reading{Agner Fog, manuals 1 \emph{Optimizing software in C++}, 2 \emph{Optimizing subroutines in assembly}, 3 \emph{Microarchitecture} (on disk), 4 \emph{Instruction tables} (online)}{\url{https://www.agner.org/optimize/}}
-    \reading{Kusswurm, \emph{Modern X86 Assembly Language Programming} (2019) ch.~4--16 (AVX, AVX2, AVX-512, optimization)}{SIMD; MASM syntax}
-    \reading{Guntheroth, \emph{Optimized C++} ch.~1 \emph{An Overview of Optimization}, 3 \emph{Measure Performance}, 7 \emph{Optimize Hot Statements}}{C++}
-    \reading{Andrist \& Sehr, \emph{C++ High Performance} 2e ch.~3 \emph{Analyzing and Measuring Performance}, ch.~14 \emph{Parallel Algorithms}}{C++}
-    \reading{Zhirkov, \emph{Low-Level Programming} ch.~16 \emph{Performance}}{x86-64}
-    \reading{Stallings, \emph{Computer Organization and Architecture} 8e ch.~14 \emph{Instruction-Level Parallelism and Superscalar Processors}}{architecture}
-    \reading{Bakhvalov, \emph{Performance Analysis and Tuning on Modern CPUs} 2e (free); Warren, \emph{Hacker's Delight} 2e}{gap books}
+    \reading{CS:APP 3e ch.~5 \emph{Optimizing Program Performance} (\S5.1--5.15)}{main}
+    \reading{Agner Fog, manuals 1--3 (on disk); manual 4 \emph{Instruction tables} (online)}{latencies, ports}
+    \reading{Hennessy \& Patterson 6e ch.~3 (ILP), ch.~4 (data-level parallelism, roofline)}{architecture}
+    \reading{Stallings, COA 8e ch.~14, 17--18}{superscalar, parallel}
+    \reading{Kusswurm, \emph{Modern X86 Assembly Language Programming} ch.~4--16}{AVX, AVX2, AVX-512}
+    \reading{Guntheroth, \emph{Optimized C++} ch.~1, 3, 7}{measure, hot statements}
+    \reading{Andrist \& Sehr, \emph{C++ High Performance} 2e ch.~3, 14}{measuring; parallel algorithms}
+    \reading{Zhirkov, \emph{Low-Level Programming} ch.~16; Bakhvalov 2e (free)}{performance analysis}
+    \reading{MIT 6.172 L1--L4, L9--L10; Intel Intrinsics Guide}{lectures, reference}
   \end{itemize}
 \end{frame}
 
 \begin{frame}{Self-check questions}
   \begin{enumerate}
-    \item List four conditions you must state with a timing, and one way each can distort it.
-    \item Why can the compiler not merge the two statements of \texttt{twiddle1}? What would \texttt{restrict} change?
-    \item \texttt{sum1} runs at one add per FP-add latency. Predict \texttt{sum4}'s bound, and say what limits unrolling further.
-    \item When does a branchless rewrite make code slower?
-    \item Why does \texttt{prefix} not vectorize, while \texttt{add} does?
-    \item Compute the arithmetic intensity of $c_i = a_i \cdot b_i$ on \texttt{double}s. Memory- or compute-bound on your machine?
-    \item Your profile says 70\% of cycles are \emph{backend bound, memory}. Which optimizations from this course apply?
+    \item Define the latency bound and the throughput bound of a loop. Which one does \texttt{sum1} hit, and which can \texttt{sum4} approach?
+    \item Why does gcc not turn \texttt{sum1} into a parallel vector reduction at \texttt{-O3} without \texttt{-ffast-math}?
+    \item What can \texttt{restrict} let the compiler do in \texttt{void f(int *a, int *b, int n)}?
+    \item When does replacing a branch with a \texttt{cmov} help, and when does it hurt?
+    \item How many \texttt{float}s fit in a \texttt{ymm} register, and what does \texttt{\_mm256\_fmadd\_ps} compute?
+    \item A function is 30\% of run time and you make it 10$\times$ faster. What is the overall speedup?
+    \item List four sources of measurement noise and how you control each.
   \end{enumerate}
 \end{frame}
 
 \begin{frame}{Summary}
   \begin{itemize}
-    \item Measure with stated conditions, repetitions and medians; profile before changing code.
-    \item Aliasing and opaque calls block the compiler; \texttt{restrict}, inlining and hoisting unblock it.
-    \item The out-of-order core is bounded by latency chains and by throughput; independent accumulators trade one for the other.
-    \item Unpredictable branches cost a pipeline flush; masks and \texttt{cmov} avoid them.
-    \item SIMD multiplies arithmetic throughput; auto-vectorize first, intrinsics with tails and dispatch second.
-    \item The roofline says whether arithmetic or memory is the limit --- and therefore which optimization can work.
+    \item Measure first, with repetitions, spread and conditions; profile to find what dominates; Amdahl bounds the gain.
+    \item Compilers cannot assume no aliasing, cannot reassociate floating point, cannot see through opaque calls: \texttt{restrict}, hoisting, accumulators, \texttt{-ffast-math} knowingly.
+    \item A loop runs at the larger of its latency, throughput and bandwidth bounds; data-flow graphs find the critical path; $L \cdot C$ accumulators reach throughput.
+    \item SIMD multiplies width; reports and assembly tell you what you actually got; intrinsics need tails, alignment and dispatch.
+    \item The roofline says whether arithmetic or memory is the ceiling.
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Course wrap-up: from the machine up}
+  \footnotesize
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \begin{enumerate}
+        \item[01--03] toolchain, bits, memory and UB
+        \item[04] C++ object model and RAII
+        \item[05--07] x86-64, procedures, linking
+        \item[08--09] caches; writing a \texttt{malloc}
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{enumerate}
+        \item[10--12] kernel, VM, processes, I/O
+        \item[13] templates, the STL cost model
+        \item[14--15] threads, memory model, atomics
+        \item[16] performance engineering, SIMD
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+  \vspace{3mm}
+  \normalsize
+  \keyidea{Every class added a layer to one model of the machine. The capstone uses all of them on your own code: measure, explain with the model, change one thing, measure again.}
 \end{frame}
 
 \end{document}

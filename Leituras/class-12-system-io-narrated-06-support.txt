@@ -1,0 +1,255 @@
+Class 12. System-Level I O and Caching I O. File 6 of 6: the support parts: pitfalls, fact sheet, routines, reading route, self-test, glossary and the topic in five lines.
+
+Math is spoken, code and shell commands are described as the order of operations and never read, and hexadecimal values are spelled in words. This deck quotes no timings, only exact system-call counts; programs were run on this course's Windows machine with MSYS2 mingw64 GCC 15.2 and are quoted exactly as printed, while fsync, O direct, mmap, the Linux page cache and strace are described from CS APP, Kerrisk and APUE.
+
+Support part one. Pitfalls, as error and correction.
+
+The error is treating a short count as end of file or as an error. The correction is: only zero is end of file and only minus one is an error; loop until all the bytes are moved, as rio read n and rio write n do.
+
+The error is ignoring EINTR. The correction is to retry the call when errno is EINTR, or to install handlers with the SA restart flag.
+
+The error is storing getchar's result in a char. The correction is an int, which can hold all 256 byte values and EOF.
+
+The error is looping while not feof. The correction is to test the return value of the read itself, because feof becomes true only after a read has failed.
+
+The error is ignoring the results of close and fclose. The correction is to check them, because some file systems report a write error there first.
+
+The error is using int for sizes and offsets. The correction is size t, s size t and off t, and on this machine the file offset bits macro set to 64, because off t is 4 bytes by default.
+
+The error is mixing printf with a direct write on descriptor 1, or fread with read on one file. The correction is one layer per descriptor, or an fflush at every switch.
+
+The error is losing the tail of an output file. The correction is to flush in io 61 close before calling close, and never to call underscore exit with standard I O data pending.
+
+The error is a stale slot after a seek. The correction is to refill or empty the slot on a seek outside it, and in write mode to flush before moving.
+
+The error is mixing rio read line b with rio read n on one descriptor. The correction is to use only the buffered RIO functions once a rio t is bound to the descriptor.
+
+The error is using scanf or rio read line b on binary data. The correction is a byte-counted reader such as rio read n b or fread, because bytes of value hex zero A in binary data are not line ends.
+
+The error is text mode on Windows. The correction is the "rb" and "wb" fopen modes and the O binary flag, defined as zero on POSIX.
+
+The error is believing that a returned write is on disk. The correction is fsync or fdatasync, and fsync on the directory for a new file.
+
+The error is believing fsync is enough. The correction is fflush first, then fsync, because fsync cannot see the standard I O buffer.
+
+The error is believing O direct is faster. The correction is to leave the kernel's cache on unless you run your own cache, as databases do; O direct loses readahead and sharing.
+
+The error is believing mmap always beats read. The correction is to measure, because mmap trades copies for page faults and TLB work.
+
+The error is believing bigger buffers are always better. The correction is the cost model: past a few pages the per-byte term dominates and the extra memory is wasted.
+
+The error is a warm-cache benchmark reported as disk speed, or io 61 warm against standard I O cold. The correction is to state the cache state and give both builds the same one.
+
+The error is mmap of an empty file, or of a file that shrinks. The correction is to check the size with fstat first; length zero fails with EINVAL, and a shrinking file raises SIGBUS.
+
+The error is an invariant you never check. The correction is to assert that tag is at most pos tag, which is at most end tag, which is at most tag plus the buffer size, at the top of every io 61 function while debugging.
+
+Support part two. A spoken fact sheet.
+
+For each item, pause after the name, say the fact, then hear the answer.
+
+The short count. A read or write of n bytes that returns r, with r at least zero and less than n. It is not an error.
+
+The lowest-descriptor rule. open returns the smallest descriptor not currently open in the process.
+
+The permissions of a new file. The mode with the umask's bits cleared: the mode, bitwise and, the complement of the umask.
+
+The size of a file through lseek. An lseek to offset zero from the end returns it.
+
+The cost model. Time is approximately the number of calls times the per-call overhead, plus the number of bytes times the per-byte cost.
+
+The copy loop. The ceiling of n over b, plus one, reads; the ceiling of n over b writes.
+
+The check on TLPI's numbers. 10 to the 8 bytes with b equal to 4096 gives 24,415 calls of each kind; TLPI says around 24,000.
+
+The RIO line reader. A whole file of m bytes costs the ceiling of m over 8192, plus one, reads; for 151,390 bytes that is 20.
+
+The one-byte reader. A file of m bytes costs m plus one reads; for 151,390 bytes that is 151,391.
+
+The forward slot. S bytes read forward through a 4096-byte slot cost the ceiling of S over 4096, plus one, reads; for 10,000 bytes that is 4.
+
+The write slot. 10,000 bytes written through a 4096-byte slot cost 3 writes: two full slots, then the flush before close.
+
+The aligned tag. t equals pos minus the remainder of pos divided by the buffer size, which is the floor of pos over the buffer size, times the buffer size.
+
+The slot invariant. tag at most pos tag, at most end tag, at most tag plus the buffer size; and the slot's valid bytes equal the file's bytes from tag up to end tag.
+
+The backward-reading policies on 10,000 bytes with a 4096-byte slot. Policy A: 10,000 refills, 32,573,440 bytes, 18,190 pages. Policy B: 3 refills, 12,288 bytes, 5 pages. Policy C: 3 refills, 10,000 bytes, 3 pages.
+
+The buffer sweep on 1,000,000 bytes. At b equal to 1: 1,000,001 reads. At b equal to 4096: 246 reads and 245 writes. At b equal to 65,536: 17 reads and 16 writes.
+
+The default buffers here. The file buffer is 4096 bytes; BUFSIZ is 512; glibc's BUFSIZ is 8192.
+
+The sizes here. long 4, size t 8, s size t 8, off t 4, and off t 8 with the file offset bits macro set to 64.
+
+The text-mode result here. 4 bytes written became 6 in text mode, with fopen or plain open, and stayed 4 in binary mode.
+
+What each call guarantees. After fprintf, the bytes are in the standard I O buffer. After fflush or write, they are in the page cache. After fsync, they are on the device or its cache.
+
+File integrity versus data integrity. fsync and O sync give file integrity, data and all metadata. fdatasync and O dsync give data integrity, skipping metadata such as timestamps, but not a changed size.
+
+O direct's restrictions. The buffer address, the file offset and the length must be multiples of the block size, typically 512 bytes; otherwise EINVAL.
+
+Readahead. In TLPI's description of Linux, the default window is 128 kilobytes, doubled by the sequential hint, and disabled by the random hint.
+
+Write-back by age. In TLPI's description of kernel 2.6, buffers dirty for more than 30 seconds are flushed by a kernel thread.
+
+Worked example 1's final file. "Giddayworld" and a NUL, 12 bytes.
+
+The in-class answers. fd2 equals 3 and fd2 equals 4; c equals o; c must be an int; and with O append, "efg", offset 12, and "abcdefghijXY".
+
+Support part three. The routines, described.
+
+Routine one, read n. It takes a descriptor, a buffer and n. Keep the bytes left and a pointer; loop while bytes are left; call read for the bytes left; on minus one, retry if EINTR, else return minus one; on zero, stop; otherwise subtract and advance. Return n minus the bytes left. The trap: treating a short count as the end.
+
+Routine two, rio write n. The same loop for writing, treating a return of zero or less as failure unless errno is EINTR, and returning n. The trap: assuming a single write moves everything to a pipe or socket.
+
+Routine three, rio read. It takes a rio t, a user buffer and n. While the buffer is empty, refill it with one read of the buffer's size, returning minus one on a real error, zero on end of file, and resetting the buffer pointer otherwise. Then copy the smaller of n and the unread count with memcpy, advance the pointer and decrease the count. The trap: keeping the buffer in a static variable, which breaks with threads and with several descriptors.
+
+Routine four, rio read line b. Ask rio read for one byte at a time, store it, stop after a newline or at the maximum length minus one; on end of file with nothing read, return zero; terminate with a NUL; return the number of bytes stored. The trap: using it on binary data.
+
+Routine five, the copy loop. Read up to b bytes; while the count is positive, write that many bytes, looping over short writes; stop on zero. Predict the counts with the ceiling of n over b, plus one, and the ceiling of n over b. The trap: writing b bytes instead of the count read.
+
+Routine six, io 61 read c. On a miss, where pos tag equals end tag, set tag to pos tag, refill with one read retried on EINTR, return EOF on zero or minus one, and set end tag to tag plus the count. Then return the byte at pos tag minus tag and increment pos tag. The trap: a block read that loops on read c instead of copying whole runs.
+
+Routine seven, io 61 flush and write c. Flush writes the slot's pending bytes in a loop that accepts short writes and retries EINTR, then empties the slot by setting tag and end tag to pos tag. write c flushes if the slot is full, stores the byte, and advances pos tag and end tag together. The trap: a close that does not flush.
+
+Routine eight, io 61 seek in read mode. If the target is inside the slot, just move pos tag. Otherwise compute the aligned block start, lseek there, read a whole buffer, check that the target lies within what was read, and set tag, end tag and pos tag. In write mode, flush first. The trap: placing the slot at the target, which makes backward reading refill on every byte.
+
+Routine nine, tail. Get the size with an lseek to the end. Scan backwards in aligned blocks, counting newlines but never the file's last byte, until the n-th newline, whose offset plus one is the start; reaching zero means the whole file. Then lseek to the start and copy forwards in blocks, looping over short counts and EINTR. The trap: counting a final newline as a separator.
+
+Routine ten, the durable save. Write the data; fflush the stream; fsync the descriptor; for a new file, fsync its directory. For atomic replacement: write a temporary file, fsync it, rename it over the real name, fsync the directory. The trap: fsync before fflush.
+
+Routine eleven, the honest timing sweep. For b from 1 to 2 to the 20, doubling, copy a large file; time with the monotonic clock; take the median of at least 5 runs; report elapsed, user and system time; state the machine, file system, file size, buffer size, cache state and run count. The trap: comparing a warm-cache run with a cold one.
+
+Support part four. Reading route and exercises.
+
+The reading route, from the deck. The main reading is CS APP third edition, chapter 10, System-Level I O, sections 10.1 to 10.12, especially section 10.5 on Rio and section 10.10 on standard I O. For the caching view, CS APP section 9.3, VM as a Tool for Caching, and sections 1.5 and 1.6 and 6.1 on storage. As reference, Kerrisk, TLPI, chapter 4, File I O: The Universal I O Model, and chapter 5, File I O: Further Details. For buffering, TLPI chapter 13, File I O Buffering, and chapter 14, File Systems. As reference, Stevens and Rago, APUE third edition, chapter 3, File I O, chapter 5, Standard I O Library, and chapter 14, Advanced I O. For the operating-system view, Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 4, File Systems, and chapter 5, Input and Output. For the kernel view, Love, Linux Kernel Development, third edition, chapter 16, The Page Cache and Page Writeback. For C plus plus streams, Guntheroth, Optimized C plus plus, chapter 11, Optimize I O. Optional: CS APP chapter 11, Network Programming.
+
+The rules file adds two references that the deck's reading list does not name: Arpaci-Dusseau, Operating Systems: Three Easy Pieces, chapter 36, I O Devices, chapter 39, Interlude: Files and Directories, and chapter 40, File System Implementation; and Gregg, Systems Performance, second edition, chapter 8, File Systems.
+
+The exercises, by address only, all from list L12 as the deck numbers them.
+
+Question 1: CS APP Practice Problem 10.1, page 931, and Homework Problem 10.6, page 950; the answer to 10.1 is on page 951. In-class exercise 1.
+
+Question 3: CS APP Practice Problem 10.5, page 946; answer on page 952. In-class exercise 2. Related: Practice Problem 10.2.
+
+Question 4: TLPI chapter 5, Exercise 5-6, page 111; answer in Appendix F, page 1426. Worked example 1.
+
+Question 5: APUE chapter 3, Exercise 3.6, page 91; answer in Appendix C, page 908. In-class exercise 4. Related: TLPI Exercise 5-3.
+
+Question 6: APUE chapter 5, Exercise 5.4, page 175; answer in Appendix C, page 913. In-class exercise 3.
+
+Question 8: TLPI chapter 13, Exercise 13-4, page 250; answer in Appendix F, page 1428. Worked example 2.
+
+Question 9: TLPI chapter 13, Exercise 13-3, page 250; answer in Appendix F, page 1428. Worked example 4.
+
+Question 10: CS APP Practice Problem 9.5, mmapcopy, extended by the list with the empty-file case and a short-write loop; Linux only.
+
+Question 11: the list's original exercise on reading a file backwards through a single slot. Worked example 3.
+
+Question 12: TLPI chapter 13, Exercise 13-5, page 250; Appendix F gives no answer. Worked example 5.
+
+For the lab and measuring: TLPI Exercise 13-1, the buffer-size sweep, and its part b, the O sync version; and the CS 61 Problem Set 5 handout, Stdio.
+
+Support part five. Self-test.
+
+Each question is followed by a pause. Answer aloud, then listen.
+
+Question one. Name three situations in which read returns a short count in a correct program. Pause here and answer before you go on. End of file, with fewer bytes left than asked; a terminal, which returns one line per read; a pipe or socket, which returns what it holds now; and a signal handler interrupting a slow call.
+
+Question two. How many read calls does copying an n-byte file with a b-byte buffer make, and why the plus one? Pause here and answer before you go on. The ceiling of n over b, plus one. The ceiling counts the reads that carry data, the last one possibly partial; the plus one is the read that returns zero and ends the loop.
+
+Question three. Why can rio read line b and rio read n b be mixed on one descriptor, but not rio read line b and rio read n? Pause here and answer before you go on. The first two both draw from the same rio t buffer. rio read n calls read directly on the descriptor, so it skips the bytes already pulled into the rio t buffer.
+
+Question four. Which calls share a file position: two opens, dup, fork? Pause here and answer before you go on. dup and fork share it, because they share one open-file entry; two opens make two entries and two positions.
+
+Question five. Why does redirecting output to a file reorder printf and write output, and what changes on this machine's C runtime with line buffering? Pause here and answer before you go on. To a file, stdout is fully buffered, so the printf text waits until exit while write goes to the kernel at once. On this machine's runtime, line buffering behaves exactly like full buffering, so even a line-buffered stream does not flush at newlines; portable code calls fflush.
+
+Question six. State the invariants of a single-slot cache, and say how the tag should be aligned for backward reading. Pause here and answer before you go on. tag at most pos tag, at most end tag, at most tag plus the slot size; and the slot's valid bytes equal the file's bytes from tag up to end tag. For backward reading, align tag to a multiple of the slot size: the floor of the position over the slot size, times the slot size.
+
+Question seven. What does a successful write guarantee about durability, and what do fflush, fsync and fdatasync add? Pause here and answer before you go on. Nothing about durability: the data are in the page cache, safe from a process crash but not from a power loss. fflush moves standard I O's buffer into the page cache. fsync writes the file's data and all its metadata to the device or its cache and waits. fdatasync does the same for the data and only the metadata needed to read it back.
+
+Question eight. When would you expect mmap to lose to read, and when is O direct appropriate? Pause here and answer before you go on. mmap loses when its setup and teardown, its page fault per page first touched, and its page-table and TLB work cost more than the copies it saves; which wins depends on the file size, the access pattern and the cache state, so it is an experiment, not a rule. It cannot be used at all on pipes, sockets or terminals, and it fails on an empty file. O direct is appropriate for a database that runs its own cache and does not want the kernel to cache the same data twice.
+
+Question nine. In worked example 1, what is in the file after the write through fd3, and why? Pause here and answer before you go on. "Giddayworld" and a NUL, 12 bytes: fd3 has its own entry, still at offset zero, so it overwrites bytes 0 to 5.
+
+Question ten. For 10,000 bytes read backwards with a 4096-byte slot, how many refills and bytes under the naive policy and under the aligned one? Pause here and answer before you go on. Naive, policy A: 10,000 refills and 32,573,440 bytes. Aligned, policy C: 3 refills and 10,000 bytes.
+
+Question eleven. In the buffer sweep with 1,000,000 bytes and b equal to 256, how many reads and writes? Pause here and answer before you go on. 10 to the 6 over 256 is 3906.25, whose ceiling is 3907: so 3907 writes and 3908 reads.
+
+Question twelve. Why must a block io 61 read not loop on read c, and why must io 61 close flush? Pause here and answer before you go on. A block read should copy whole runs from the slot with memcpy; looping on read c does per-byte work for every byte. Without the flush, the bytes still in the slot never reach the kernel, and every output file loses its tail.
+
+Support part six. Glossary.
+
+Unix I O: the small set of system calls, open, read, write, lseek, stat and close, through which every device is used as a file.
+
+Descriptor: the small nonnegative integer that names an open file in a process.
+
+File position: the offset of the next byte to read or write, kept in the open-file entry.
+
+End of file: the condition a read reports by returning zero when the position is at or past the file's size; not a character.
+
+Short count: a return from read or write smaller than the count asked for, and at least zero; not an error.
+
+EINTR: the error a slow system call returns when a signal handler interrupts it.
+
+Open-file table: the kernel table, shared by all processes, whose entries hold a position, flags and a reference count.
+
+V-node: the kernel's per-file record of type, size and access information, shared by every open of the file.
+
+umask: the process mask whose permission bits are cleared from every new file's mode.
+
+O append: the open flag that makes each write set the position to the end, atomically with the write.
+
+RIO: CS APP's Robust I O package, with unbuffered rio read n and rio write n and a buffered reader built on rio t.
+
+rio t: the RIO read buffer structure holding a descriptor, an unread count, a pointer and an 8192-byte buffer.
+
+Stream: a FILE in C standard I O, a descriptor plus a user-space buffer.
+
+Buffering mode: unbuffered, line buffered or fully buffered, chosen with setvbuf.
+
+Flush: passing a user-space buffer's bytes down to the kernel with write.
+
+Page cache: the kernel's cache of file pages in DRAM, which serves reads and absorbs writes.
+
+Dirty page: a cached page modified by a write and not yet written back to the device.
+
+Write-back: the kernel's later writing of dirty pages to the device, under memory pressure or by age.
+
+fsync: the call that writes a file's data and metadata to the device or its cache and waits.
+
+fdatasync: the call that writes the data and only the metadata needed to read it back.
+
+O sync: the open flag that makes every write behave like a write followed by fsync.
+
+Readahead: the kernel's reading of pages ahead of a sequential reader's requests.
+
+posix fadvise: a hint to the kernel about how a file range will be accessed; it never changes semantics.
+
+O direct: the Linux open flag that bypasses the page cache, with alignment restrictions.
+
+mmap: the call that maps a file's pages into the address space, so that accesses become page faults instead of read calls.
+
+Single-slot cache: a user-level cache with one buffer holding one contiguous, offset-tagged range of the file.
+
+Tag: the file offset of the slot's first byte.
+
+Aligned refill: a refill whose tag is a multiple of the slot size, so that the slot also covers bytes before the target.
+
+Text mode: the Windows C runtime's translation of newline into carriage return and newline, avoided with binary mode.
+
+Atomic replace: write a temporary file, fsync it, rename it over the real name, and fsync the directory.
+
+Support part seven. The whole topic in five lines.
+
+One. Unix I O is open, read, write, lseek and close on descriptors; every call pays a fixed cost and may return a short count, so robust code loops, retries EINTR, and treats only zero as end of file.
+
+Two. The number of calls is exact, the ceiling of n over b plus one reads, and every buffer, RIO, standard I O or your own slot, divides it by its size.
+
+Three. The position lives in the open-file entry, shared by dup and fork but not by a second open, and O append makes each write land at the end atomically.
+
+Four. Standard I O's flush rules decide when bytes reach the kernel, the page cache decides when they reach the device, and only fflush then fsync makes them durable.
+
+Five. A single-slot cache is a tag, a position and an end under one invariant, and aligning the tag to the slot size makes backward and strided access as cheap as forward.

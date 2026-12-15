@@ -62,7 +62,7 @@ On Windows, put `D:\Programas\msys64\mingw64\bin;D:\Programas\msys64\usr\bin` fi
      4. `-fcommon -DUSE_EXTRA` with `libextra.a`.
    - Then run `make puzzle`. Explain every result with the rules of CS:APP §7.6.1, the `-fno-common` default of GCC 10, local `static` symbols and the archive algorithm.
 4. **Lazy versus eager binding** (Linux).
-   - `make bind N=5000` generates `libmany.so`, which has 5,000 functions. It links two programs against it, each twice: `-Wl,-z,lazy` and `-Wl,-z,now`. `call_all` calls every function once; `call_one` calls only `f0`.
+   - `make bind N=5000` generates `libmany.so`, which has 5,000 functions. It links two programs against it, each twice: `-Wl,-z,lazy` and `-Wl,-z,now`. `call_all` calls every function once; `call_one` references every function but, run without arguments, calls only `f0` (the other calls sit behind an `argc` test, so they stay in the binary).
    - Confirm with `readelf -d` that only the `_now` binaries carry `BIND_NOW`. Some distributions link with `-z now` by default, which is why the Makefile states the flag explicitly.
    - Measure:
      - (a) `LD_DEBUG=statistics ./build/bind/call_one_lazy`, and the same for the other three binaries. Record the number of relocations and the relocation time.
@@ -94,7 +94,7 @@ On Windows, put `D:\Programas\msys64\mingw64\bin;D:\Programas\msys64\usr\bin` fi
 - **Task 3:** your predictions match all 4 configurations. For any miss, write a one-line explanation of what you got wrong.
 - **Task 4:**
   - a table with 4 rows (the four binaries) and three columns: relocations processed, relocation time, and median wall time with its spread over at least 200 runs;
-  - the ratio `call_one_now / call_one_lazy` of the median times. Expect it to be above 1: eager binding resolves all 5,000 symbols at load time, while the lazy binary resolves only `f0`;
+  - the ratio `call_one_now / call_one_lazy` of the median times. Expect it to be above 1: eager binding resolves all 5,000 referenced symbols at load time, while the lazy binary resolves only `f0`, the one it calls;
   - the ratio `call_all_now / call_all_lazy`. Expect it near 1;
   - repeat at `N=500` and `N=20000` to show how the gap grows with `N`.
 - **Task 5:** one report line per method, with every count explained down to the caller that made the call.

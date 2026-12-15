@@ -1,339 +1,1319 @@
-Class 07. Compilation, linking and loading. A narrated listening version.
+Class 07. Compilation, Linking and Loading. A narrated listening version.
+
+C and C plus plus through Computer Systems.
 
 How to listen.
 
-This is the listening version of class 07 of the course C and C++ through Computer Systems. It follows the class slides and the unit rules file, with the same examples and numbers, re-voiced for the ear.
+This is the listening version of class 07. It is built from the final class 07 slide deck and the unit rules file for compilation, linking and loading. It carries every frame of the deck: the motivation, every definition and mechanism, the symbol and relocation rules with their derivations step by step, every real tool output described with the numbers that matter, all seven worked examples and all five in-class exercises. Nothing is shown; everything is said.
 
-The body has ten parts: one, where this class sits, three messages and a silent bug; two, static linking and the anatomy of a relocatable ELF object; three, symbols and symbol resolution; four, static libraries and the order rule; five, relocation entries, with a worked exercise patching a call; six, executable files and loading; seven, shared libraries, position-independent code, the GOT and the PLT; eight, library interpositioning; nine, C plus plus and the linker, the tools, and build systems; ten, a worked exercise resolving symbols. Then pitfalls, a spoken fact sheet, the routines described, the reading route, a self-test, a glossary, and the whole topic in five lines.
+Math is spoken in words. Code, assembly, shell commands, compiler flags and build files are never read. Each listing is described as the order of operations: what the routine takes, the steps in sequence, and the one trap. Tool output, from nm, objdump, readelf or the linker map, is never read line by line either: you hear what it shows and the numbers that matter.
 
-Commands and code are never read aloud; you hear what they do, in order. Section names such as dot text are spoken with the word dot. Relocation types are spoken as words, for example "R X86 64 PC32". Hex values are spoken digit by digit.
+A few spoken conventions. Hexadecimal values are spelled in words, digit by digit, after the word "hex": hex one zero is the number 16. Section names are said with the word "dot", so dot text, dot data, dot b s s, dot ro data. File names are said in words, for example "main dot o" or "the library lib vector dot a". Symbol names that begin with underscores are said with the underscores counted once, then shortened. Relocation types are said as words, for example "R x86-64 PC 32". Bytes stored in memory are said in the order they sit, lowest address first, which on this little-endian machine is the low byte first.
 
-Part one. Where this sits.
+Three scope rules from the deck. First, every output called real was produced on this course's machine, the Intel Core i7-9750H, with gcc and g plus plus 15.2 from MSYS2, targeting MinGW-w64 on Windows, with the GNU binutils: ld, nm, objdump and ar. On that machine objects and executables are in the Windows format, said "P E COFF", for portable executable and common object file format, not ELF. So the Linux-only material, which is most of CS APP chapter 7, is either quoted from CS APP with its figure number, or labelled "typical Linux output, not generated here", or labelled "simplified". CS APP is Computer Systems: A Programmer's Perspective, third edition. Second, the data model there is L L P 64: the C type long is 4 bytes, which hardly matters today. Third, a measurement is a comparison between variants in the same run on that named machine, reported as a median with its spread; the numbers will differ on yours.
 
-The previous class covered procedures and the stack at run time. This class covers how separately compiled files become one program: symbols, relocation, ELF, static and shared libraries, position-independent code, the GOT and the PLT, interposition, and what C plus plus adds, meaning mangling, inline functions, templates and the one-definition rule. The next class, 08, covers the memory hierarchy and caches.
+The body has seventeen parts, in the order of the deck. Part one, orientation. Part two, motivation. Part three, compiler drivers, static linking and object files. Part four, symbols and symbol tables, with worked examples 1 and 2. Part five, symbol resolution: strong and weak symbols, the no-common default, and worked example 3. Part six, C plus plus and the linker. Part seven, static libraries and the archive algorithm, with worked example 4. Part eight, relocation, with worked examples 5 and 6. Part nine, executable object files and loading. Part ten, shared libraries and loading them from applications. Part eleven, position-independent code, the global offset table, the procedure linkage table and lazy binding. Part twelve, library interpositioning, with worked example 7. Part thirteen, tools and build systems. Part fourteen, the empirical side. Part fifteen, pitfalls. Part sixteen, the in-class exercises. Part seventeen, the lab, readings, self-check questions, summary and next class.
 
-The model course is the CMU 15-213 Linking lecture, on CS:APP third edition chapter 7. Harvard CS 61 does not cover linking; Columbia W4995 lecture 01 covers compiling and linking C plus plus. Class 01 showed the pipeline from outside; now we open hello dot o.
+Then come the support parts: pitfalls said as error and correction, a spoken fact sheet, the routines described as order of operations, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines, which is the last thing you hear.
 
-The goals. Name the sections of a relocatable ELF object and say what each holds. Classify every symbol of a file as global, external or local, and predict how the linker resolves duplicates. Explain why library order on the command line matters for static libraries. Compute a PC-relative and an absolute relocation by hand. Explain position-independent code, the GOT and the PLT, lazy binding, and run-time interposition. Explain name mangling, extern C, COMDAT folding of inline and template code, and ODR violations. And, from the rules file, organise a multi-target CMake project with static and shared libraries.
+The whole narration runs close to three hours at an ordinary pace, so it also comes as six separate files: parts one to four; five to seven; eight and nine; ten to twelve; thirteen to sixteen; and part seventeen with the support parts.
 
-The motivation shows three messages and a silent bug.
+Questions posed by the deck come with a pause cue. When you hear "Pause here and answer before you go on", stop the player, answer aloud or on paper, then continue.
 
-First: linking main dot o, then the vector library, then vector add dot o, fails with undefined reference to addvec. Second: linking a dot o with b dot o fails with multiple definition of count. Third: running the program fails with: error while loading shared libraries, libvector dot so, cannot open shared object file.
+Part one. Orientation: the agenda, where this class sits, the learning goals and the toolchain.
 
-In every case each file compiled; the link failed, or the load failed. The first is a library placed before the object that needs it, so it is skipped; that is the order rule. The second is two strong definitions of one global. The third is the dynamic loader failing to find a shared library at run time; the fixes involve LD LIBRARY PATH, rpath, or ldconfig. And the silent bug: two C plus plus files with different bodies for the same inline function link without complaint, because the linker keeps one.
+The agenda has twelve items. One, motivation: link errors, a silent overwrite, and one call with three fates. Two, compiler drivers and static linking, CS APP sections 7.1 and 7.2. Three, object files and the relocatable ELF layout, sections 7.3 and 7.4. Four, symbols and symbol tables, section 7.5. Five, symbol resolution: strong and weak symbols, the no-common switch, C plus plus names, static libraries and the left-to-right scan, section 7.6. Six, relocation: entries, and the PC-relative and absolute algorithms, section 7.7.
 
-Checklist for part one. You should be able to name the cause of each of the three messages, and explain why the inline bug is silent.
+Seven, executable object files and loading, sections 7.8 and 7.9. Eight, shared libraries and d l open, sections 7.10 and 7.11. Nine, position-independent code, the global offset table, the procedure linkage table and lazy binding, section 7.12. Ten, library interpositioning at compile, link and run time, section 7.13. Eleven, tools, section 7.14, and build systems; then the empirical side: inspection, link maps, the dynamic linker's debug output, and measuring the cost of binding. Twelve, pitfalls, in-class exercises, the lab and the readings.
 
-Part two. Static linking.
+Where this sits. The previous class, class 06, covered procedures and the stack at run time. We wrote "call g" many times. Today's question is: who fills in the address of g?
 
-The picture. main dot c and sum dot c each pass through the preprocessor, the compiler proper and the assembler, giving main dot o and sum dot o. Those two objects, together with libc dot a, an archive of object files, go into the linker, ld, which produces prog, a fully linked executable.
+This class is about how separately compiled files become one program: symbols, relocation, ELF, static and shared libraries, position-independent code, the global offset table and the procedure linkage table, interposition, and what C plus plus adds, which is name mangling, inline functions, templates and the one-definition rule. The next class, class 08, covers the memory hierarchy and caches.
 
-The linker does two jobs, CS:APP section 7.2. First, symbol resolution: bind each symbol reference to exactly one symbol definition. Second, relocation: merge sections with the same name, assign run-time addresses, and patch every reference to use them, following the relocation entries left by the assembler. The linker knows nothing about C types: only names, sections, sizes and bytes.
+The model course is the CMU 15-213 lecture on linking, which follows CS APP chapter 7. Harvard's CS 61 does not cover linking; Columbia's W4995, lecture 01, covers compiling and linking C plus plus. And a back-reference: class 01 showed the compilation pipeline from the outside. Now we open hello dot o.
 
-Two point one. Anatomy of a relocatable ELF object.
+The learning goals. Seven of them.
 
-From the start of the file: the ELF header; dot text; dot rodata; dot data; dot bss; dot symtab; dot rela dot text; dot rela dot data; the debug sections such as dot debug and dot line, present with the debug option; dot strtab; and at the end, the section header table.
+One. Name the sections of a relocatable ELF object and say what each holds.
 
-What each holds. Dot text holds machine code. Dot rodata holds string literals, const data and jump tables. Dot data holds initialised globals and static locals. Dot bss holds the zero or uninitialised ones; it records only a size, with no bytes in the file. Dot symtab holds the symbols defined and referenced, but not locals on the stack. The rela sections hold the places to patch, each with a symbol, a type and an addend. Dot strtab holds symbol and section names.
+Two. Classify every symbol of a file as global, external or local, and predict how the linker resolves duplicates, under the book's rules and under the no-common default.
 
-CS:APP writes dot rel dot text; x86-64 uses rela sections, which store the addend explicitly. Inspect with readelf and its options for sections, symbols and relocations.
+Three. Run the archive algorithm, with its three sets called E, U and D, by hand, and explain why library order on the command line matters.
 
-The rules file lists the three kinds of object file: relocatable, which is a dot o; executable; and shared object, a dot so.
+Four. Compute a PC-relative and an absolute relocation by hand, and check it against real bytes.
 
-Checklist for part two. You should be able to name the linker's two jobs and list the sections of a relocatable object with their contents.
+Five. Explain loading, shared libraries, position-independent code, the global offset table and the procedure linkage table, and lazy against eager binding.
 
-Part three. Symbols.
+Six. Interpose on a library function at compile, link and run time.
 
-The slide's file m dot c includes the standard input-output header and declares six things. An int array buf of two elements initialised to 1 and 2: a global, in dot data. A static int calls: a local symbol, in dot bss. A const char pointer msg pointing to hi: a global, in dot data, because the pointer itself is initialised. A declaration of a function swap: external. Then main, which contains a static int once equal to 1: a local symbol, in dot data. And an automatic int i equal to 0: not a symbol at all. main calls swap, increments calls, and prints buf of 0 plus i plus once.
+Seven. Explain name mangling, extern C, COMDAT folding of inline and template code, and violations of the one-definition rule.
 
-Running nm on m dot o lists: buf, capital D, at offset 0; calls, lower-case b, at offset 0; main, capital T, at offset 0; msg, capital D, at offset 8; once dot 0, lower-case d, at offset 0; printf, capital U; and swap, capital U.
+The rules file adds one more goal, which the deck covers in its build-systems frame: organise a multi-target CMake project with static and shared libraries.
 
-Three rules. Upper case means global and lower case means local, that is, static. T, D, B and R mean text, data, bss and rodata. U means undefined here. Automatic locals live on the stack, so the linker never sees them. Static locals get a decorated name, such as once dot 0, to stay unique. The exact nm output, the offsets and the dot 0 suffix, varies with the gcc version and flags.
+The toolchain behind every listing. Six facts.
 
-Three point one. Symbol resolution and duplicate names.
+First, the compiler is gcc and g plus plus 15.2 from MSYS2, targeting MinGW-w64, which is 64-bit Windows, with the GNU binutils: the linker ld, nm, objdump and the archiver ar, on the Intel Core i7-9750H. Every output marked real was produced there.
 
-Local symbols are easy: they are unique within their object. A reference to a global with no definition in this file is left as U, and the linker must find exactly one definition among the other inputs.
+Second, objects and executables on that machine are P E COFF, not ELF. Relocation types are named IMAGE REL AMD64 and a suffix; string literals go to a section called dot r data; DLLs replace shared objects; import tables replace the procedure linkage table. There is no readelf, no L D PRELOAD and no L D DEBUG.
 
-Strong symbols are functions and initialised globals. Weak symbols are those marked with the weak attribute and, historically, uninitialised globals, called COMMON.
+Third, the ELF-only material is either quoted from CS APP third edition with the figure number, or labelled typical Linux output, not generated here, or labelled simplified.
 
-The rules, CS:APP section 7.6.1. Two strong definitions: an error. One strong plus weak ones: the strong one wins. Only weak ones: any one of them.
+Fourth, the same ideas show up in both formats: symbols, sections, relocation entries, archives, and an indirection table for imported addresses.
 
-The danger of the old rule: int x in one file and double x in another silently shared 8 bytes of storage. Since GCC 10, the default is no-common: uninitialised globals are strong definitions in dot bss, so that bug is now a multiple-definition error. Put extern int x in the header and define it in one dot c file.
+Fifth, the data model is L L P 64, where the size of long is 4 bytes. That is irrelevant to most of today.
 
-Checklist for part three. You should be able to read nm output, classify each symbol of m dot c, and apply the strong and weak rules, including the GCC 10 change.
+Sixth, the programs, their outputs and the arithmetic-checking script live in the folder c 07 of the course build files; the lab was built there from the lab folder for lab 07, linking and loading.
 
-Part four. Static libraries and the order rule.
+Checklist for part one. You should be able to say what question this class answers that class 06 left open, name the two object formats in play today and which one the real outputs use, and recite the seven learning goals.
 
-The slide's sequence. Compile addvec dot c and multvec dot c to objects. Bundle them into the archive libvector dot a with ar, using the options r, c and s. Compile main dot c. Then link main dot o, adding the current directory to the library path and naming the vector library: this works. Linking with the library named before main dot o fails.
+Part two. Motivation: three messages, a silent overwrite, and one call with three fates.
 
-An archive is a bundle of object files with an index. The linker copies in only the members that define a currently unresolved symbol.
+Motivation one: three messages and a silent bug. The slide shows three abridged terminal sessions.
 
-The algorithm, CS:APP section 7.6.3. Scan the command line left to right, keeping three sets: E, the objects to merge; U, the unresolved references; and D, the defined symbols. For an object file, add it to E and update U and D. For an archive, add each member that defines something currently in U, and repeat until nothing changes. At the end, if U is not empty, report undefined reference.
+The first links main dot o, then the vector library given as a library switch, then the object vector add dot o, and the linker answers: undefined reference to addvec. The second links a dot o with b dot o and gets: multiple definition of count. The third runs the program and the Linux loader answers: error while loading shared libraries, lib vector dot s o, cannot open shared object file.
 
-The consequences. Put libraries after the objects that use them. Mutual dependencies need repetition, naming x, then y, then x again, or the start-group option.
+In each case every file compiled. What failed was the link, or the load.
 
-Checklist for part four. You should be able to run the E, U, D algorithm by hand and explain why naming the math library before prog dot o fails to find sqrt.
+Message one: a library placed before the object that needs it is skipped. That is the order rule, part seven.
 
-Part five. Relocation entries.
+Message two: two strong definitions of one global. That is rule one of symbol resolution, part five.
 
-Disassembling main dot o with relocations, abridged, shows at offset hex one two the byte E eight, the call opcode, followed by four zero bytes; and below it, the relocation entry at offset hex one three, of type R X86 64 PLT32, for the symbol sum, with addend minus 4.
+Message three: the dynamic loader cannot find a shared library at run time. The fixes live in the library search path variable, L D LIBRARY PATH, in the r path recorded in the executable, or in the system cache maintained by ldconfig.
 
-So the assembler emitted a call with a 4-byte placeholder at offset hex one three and a relocation entry naming the symbol sum, the type, and an addend of minus 4. CS:APP shows the type R X86 64 PC32; current binutils emit PLT32 for calls, which is resolved the same way when sum is in the executable.
+And the silent bug: two C plus plus files with different bodies for the same inline function link without any complaint, because the linker keeps one copy. Part six shows it.
 
-The two formulas, CS:APP section 7.7.2.
+Motivation two: the linker used to overwrite your variables. This is CS APP section 7.6.1, pages 718 to 719.
 
-PC-relative, type PC32: the CPU adds the field to the address of the next instruction. The reference address is the run-time address of the section plus the relocation's offset. The value written is the address of the symbol, plus the addend, minus the reference address.
+The program has two files. The first, foo 5 dot c, declares a function f, defines an int y equal to 15212 and an int x equal to 15213, and its main calls f, then prints x and y in hexadecimal. The second, bar 5 dot c, declares a double called x with no initialiser, and its f stores minus zero point zero into x.
 
-Absolute, types R X86 64 32 and 64: the value written is the address of the symbol plus the addend.
+The real run, on this course's machine with gcc 15.2. Compiled with light optimisation and the old switch f common, the program prints x equals hex zero and y equals hex eight followed by seven zeros. nm on the executable shows x defined in the data section at address hex one four zero zero zero nine zero zero zero, and y at hex one four zero zero zero nine zero zero four, four bytes higher.
 
-The addend of minus 4 compensates for the program counter already pointing past the 4-byte field.
+Compiled with today's default, which is gcc 10 and later, the same two files fail to link: ld reports multiple definition of x, found in bar 5 dot c's b s s section at offset zero, first defined in foo 5 dot c's data section at offset zero.
 
-Five point one. Worked exercise: patch the call.
+So both files compile cleanly. Linked the old way, bar 5 dot c's 8-byte store lands on x and on y. Today's default turns it into a link error. Why both happen is the symbol resolution part of today.
 
-After merging, the linker placed main's dot text at hex four zero one zero zero zero, and sum at hex four zero one zero four zero. The relocation is at offset hex one three, with addend minus 4. A second entry patches an instruction that moves the address of array into edi, with type R X86 64 32 and addend 0, and array lands at hex four zero four zero two zero. Three questions; think before each answer.
+Motivation three: one call, three fates. The slide shows three real objdump excerpts from lab 07.
 
-Question one: what 4 bytes does the linker write into the call?
+In main 2 dot o, the relocatable object, the call to addvec at offset hex two four is the call opcode followed by four zero bytes, a hole, and under it a relocation note: at offset hex two five, type IMAGE REL AMD64 REL 32, symbol addvec.
 
-Answer: the reference address is hex four zero one zero zero zero plus hex one three, which is hex four zero one zero one three. The value is hex four zero one zero four zero, minus 4, minus hex four zero one zero one three, which is hex two nine. Stored little-endian, the four bytes are two nine, zero zero, zero zero, zero zero.
+In the executable prog s, linked with the static archive lib vector dot a, the same call is filled in: the four bytes are hex one seven, eight c, f f, f f, and the call goes to addvec at hex one four zero zero zero one four six zero.
 
-Question two: check it the way the CPU will use it.
+In the executable prog d, linked with the DLL lib vector dot d l l, the call goes instead to a nearby stub, at hex one four zero zero zero eight seven e zero, and the stub is a single indirect jump through a memory cell named imp addvec, with two leading underscores.
 
-Answer: the call instruction ends at hex four zero one zero one seven. The next program counter plus hex two nine is hex four zero one zero four zero, which is sum. Correct.
+Four points. The compiler cannot know where addvec will be, so it emits a placeholder and a relocation entry. In a static link, the linker writes the final displacement; we will compute the bytes hex one seven, eight c, f f, f f by hand in worked example 6. In a dynamic link, the call goes to a stub that jumps through a table the loader fills in; on Linux that is the procedure linkage table and the global offset table. And by the end of the class you can explain every byte of these three excerpts.
 
-Question three: what bytes does it write for the address of array?
+Checklist for part two. You should be able to name the cause of each of the three messages; explain, at least in outline, why bar 5's store changes y; and say what the compiler leaves in place of an unknown call target.
 
-Answer: hex four zero four zero two zero plus 0, stored as two zero, four zero, four zero, zero zero. An absolute 32-bit address only works if the program is linked below 4 gibibytes, which is one reason position-independent executables use RIP-relative addressing instead.
+Part three. Compiler drivers, static linking and object files, CS APP sections 7.1 to 7.4.
 
-Checklist for part five. You should be able to state both relocation formulas, explain the addend of minus 4, and redo the worked exercise.
+Compiler drivers, section 7.1, figures 7.1 and 7.2. The running example has two files. main dot c declares a function sum taking a pointer to int and a count, defines a global array of two ints holding 1 and 2, and its main calls sum on the array with count 2 and returns the result. sum dot c defines sum: it starts an accumulator at zero, loops over the n elements adding each one, and returns the total.
 
-Part six. Executable object files and loading.
+The real verbose run of gcc, building prog from both files at light optimisation, shows the steps the driver takes. It runs c c 1, the compiler proper, on main dot c; then the assembler, as, which writes a temporary object file; then c c 1 on sum dot c; then as again, to a second temporary object; and finally collect 2, which runs ld once. With the save-temps switch, compiling main dot c leaves three files behind: main dot i, the preprocessed source; main dot s, the assembly; and main dot o, the object.
 
-An executable, from the start: the ELF header; the program header table; dot init and dot text; dot rodata; dot data; dot bss; then dot symtab, the debug sections and others; and the section header table. The first group, from the ELF header through dot rodata, forms the read-only code segment, readable and executable. Dot data and dot bss form the data segment, readable and writable. The symbol table, the debug sections and the section header table are not loaded.
+So the driver, gcc, runs the preprocessor, which lives inside c c 1, the compiler c c 1, and the assembler once per source file, then the linker once. Each dot c file becomes a relocatable object file independently. That is separate compilation. Only the linker sees all of them.
 
-Four points. Sections are for the linker; segments, listed by the program headers, are for the loader: contiguous chunks mapped with one set of permissions. execve maps the segments, with pages loaded on demand, as class 10 shows; it zero-fills dot bss, sets up the stack, and jumps to the entry point. The entry point, start, from crt1 dot o, calls libc start main, which runs the initialisers, including C plus plus global constructors, and then main; main's return value goes to exit. A dynamically linked program first runs the dynamic loader named in its PT INTERP header, ld-linux x86 64 dot so dot 2.
+Static linking, section 7.2. The picture: main dot c and sum dot c each pass through the preprocessor, the compiler and the assembler, giving main dot o and sum dot o. Those two objects, together with lib c dot a, an archive of object files, go into the linker, ld, which writes prog, a fully linked executable.
 
-The rules file adds that the loader sets up the stack with argc, argv and envp before jumping to start.
+The linker does two jobs. First, symbol resolution: bind each symbol reference to exactly one symbol definition. Second, relocation: merge same-named sections, assign run-time addresses, and patch every reference to use them, following the relocation entries left by the assembler.
 
-Checklist for part six. You should be able to distinguish sections from segments, and list the steps from execve to main.
+The key idea: the linker knows nothing about C types. It sees only names, sections, sizes and bytes.
 
-Part seven. Shared libraries and dynamic linking.
+Object files, section 7.3: three kinds, several formats.
 
-The picture. main dot o, together with libvector dot so and libc dot so, goes into the linker, which produces prog, partially linked: it carries relocation and symbol information, but no library code. At run time, the loader, execve plus the dynamic linker ld-linux dot so, combines prog with the code and data of libvector dot so and libc dot so, giving a program fully linked in memory.
+The definitions. A relocatable object file, a dot o, holds code and data in a form that can be combined with other relocatable files at link time. An executable object file holds code and data that can be copied into memory and run. A shared object file, a dot s o on Linux or a dot d l l on Windows, is a relocatable file of a special kind that can be loaded and linked dynamically, at load time or at run time.
 
-Three points. At link time, only symbol and relocation information is taken from the dot so; the code is mapped at load time, or later, through dlopen. One copy of a library's code pages is shared in physical memory by every process that uses it, while each process gets private copies of its writable data. And if you update the library, every program uses the new version without relinking, and without being retested; that is why versioning and sonames exist, Stevanovic chapter 10.
+The formats, system by system. Linux and BSD use ELF. Windows uses P E COFF. macOS uses Mach-O.
 
-Seven point one. Position-independent code and the GOT.
+An object module is a sequence of bytes; an object file is a module stored on disk. On this machine, objdump's file-format line says pei x86-64 for prog dot exe and pe x86-64 for a dot o. Real output.
 
-The C: an extern int g, and a function get that returns g.
+Anatomy of a relocatable ELF object, section 7.4, figure 7.3. The layout, from the start of the file to the end. First the ELF header. Then the sections: dot text, dot ro data, dot data, dot b s s, dot sym tab, dot rela dot text, dot rela dot data, the debug sections dot debug and dot line, present only when compiling with debug information, and dot str tab. Last, the section header table, which describes every section.
 
-In an executable, typically not PIC, get is one move from g, addressed relative to rip, into eax, then return. In a shared library compiled at level two with the PIC option, get is two loads: first load the address of g from its GOT entry, addressed relative to rip, into rax; then load the int at that address into eax; then return.
+What each holds. Dot text holds the machine code. Dot ro data holds string literals, const data and jump tables. Dot data holds initialised globals and static locals. Dot b s s holds the zero-initialised and uninitialised ones: it records a size only and has no bytes in the file. Dot sym tab holds the symbols defined and referenced, and not the locals on the stack. The dot rela sections hold the places to patch, each with a symbol, a type and an addend. Dot str tab holds the symbol and section names.
 
-Four points. A shared library can be mapped at any address, and its code pages must stay read-only and shared, so there is no load-time patching of dot text. The key fact is that the distance between the library's code and its data segment is fixed at link time, so code reaches its own data with RIP-relative addressing. For symbols that may live in another module, the code reads the address from the Global Offset Table, a table in the data segment that the dynamic linker fills in. The cost is one extra load per access to an external global.
+Two notes. CS APP writes dot rel dot text; x86-64 actually uses dot rela sections, which store the addend explicitly. The rules file lists the section as dot rel dot text, after the book; the deck's form, dot rela, is the one you will see on a real x86-64 system. On Linux you inspect them with readelf: one option for sections, one for symbols, one for relocations. And the ELF header, which starts the file, holds a 16-byte magic number, the word size, the byte order, the file type and the machine.
 
-Seven point two. Function calls through the PLT.
+The same idea on this machine: the sections of a P E COFF object. The real output is objdump's section-header listing for m dot o, compiled at optimisation level two. Seven sections, with sizes in hex.
 
-The picture, following a call to addvec. The caller calls addvec at plt, which is the stub PLT entry 2. That stub first jumps indirectly through GOT entry 4. Next in the stub, it pushes the constant 1, an index identifying addvec, and jumps to PLT entry 0. PLT entry 0 pushes GOT entry 1 and jumps indirectly through GOT entry 2, which is the resolver in the dynamic linker.
+Dot text has size zero. Dot data has size hex one zero, sits at file offset hex one five four, and is flagged as having contents, being allocated and loaded, having relocations, and holding data. Dot b s s has size hex one zero but file offset zero and only the flag "allocate". Dot r data has size hex one zero at file offset hex one six four, flagged read-only data. Dot text dot startup has size hex four zero at file offset hex one seven four, flagged with relocations, read-only, code. Then two small sections: dot x data dot startup of 8 bytes and dot p data dot startup of hex c bytes. Most sections are aligned to 2 to the 4, the last two to 2 to the 2.
 
-Each external function gets a PLT stub, which is code, and a GOT slot, which is data.
+Four readings. Same roles, other names: dot r data is P E's dot ro data, and dot p data and dot x data hold unwind tables. Dot b s s has a size, hex one zero, but only the allocate flag: no contents, file offset zero. It occupies no bytes in the file. The relocations flag means the section has relocation entries. And at optimisation level two gcc puts main in dot text dot startup, so plain dot text is empty.
 
-Lazy binding works like this. Initially the GOT slot points back into the stub, at the push. So the first call jumps through the slot right back into the stub, pushes the index, and goes to the resolver. The resolver finds addvec, writes its real address into GOT entry 4, and jumps there. Every later call jumps through the slot straight to addvec: one indirect jump.
+Checklist for part three. You should be able to list the four programs the driver runs and say which run once per file; state the linker's two jobs; define the three kinds of object file and match each operating system to its format; name the sections of a relocatable ELF object in order with what each holds; and explain why dot b s s has a size but no file bytes.
 
-This is the classic layout from CS:APP section 7.12. Hardened distributions often bind everything at load time, with the z now linker option, and make the GOT read-only afterwards, which is called full RELRO.
+Part four. Symbols and symbol tables, CS APP section 7.5, with worked examples 1 and 2.
 
-Checklist for part seven. You should be able to explain why shared code must be position-independent, how code reaches its own data and external data, and trace the first and second calls through the PLT.
+The definitions. Each relocatable module m has a symbol table with three kinds of symbols. Global symbols are defined by m and can be referenced by other modules: non-static functions and globals. External symbols are referenced by m and defined elsewhere. Local symbols are defined and referenced only in m: static functions and static variables.
 
-Part eight. Library interpositioning at run time.
+The pitfall on the slide: local linker symbols are not local program variables. Automatic variables live on the stack and have no symbol at all.
 
-The slide's file mymalloc dot c defines its own malloc, taking a size. It keeps a static function pointer called real, and a thread-local flag called busy, because fprintf may itself call malloc. In order: if real is not yet set, look up the next malloc in search order with dlsym and RTLD NEXT, and store it. Call the real malloc with the size, and keep the pointer. If not busy, set busy, print the size and the returned pointer to standard error, and clear busy. Return the pointer.
+The symbol-table entry, CS APP figure 7.4, is a structure with seven fields. A name, which is an offset into the string table. A type, 4 bits, saying function or data. A binding, 4 bits, saying local or global. A reserved byte, unused. A section, a short integer that indexes the section header table. A value, which is the offset within the section, or an absolute address. And a size, the object's size in bytes.
 
-Build it as a shared object with the PIC option, linking the dl library, then run any program with LD PRELOAD set to that shared object.
+Three pseudosections. A B S means the symbol is not relocated. UNDEF means referenced here, defined elsewhere. COMMON means uninitialised data not yet allocated. They exist only in relocatable files, and they have no entry in the section header table.
 
-Four points. Libraries named in LD PRELOAD are searched first, so their malloc interposes on the C library's for every call site in the process. RTLD NEXT finds the next definition in search order, which is the real one. Compile-time interposition, with macros, and link-time interposition, with the wrap option, are in CS:APP section 7.13. And the same mechanism is behind profilers and leak checkers.
+Symbols in one file. The example file m dot c does seven things. It defines a global array buf of two ints, 1 and 2, which is global and goes in dot data. It defines a static int calls, which is local and goes in dot b s s. It defines a pointer msg to const char initialised with the string "hi", which the next frame studies. It declares swap, an external. Its main defines a static int once equal to 1, which is local and goes in dot data, and an ordinary int i equal to zero, which is not a symbol at all. Main calls swap, increments calls, prints buf element zero plus i plus once, and msg, then returns calls.
 
-The rules file spells out the three times. Compile time: a macro defines malloc as mymalloc. Link time: the linker's wrap option for malloc sends calls to wrap malloc, which can call real malloc. Run time: LD PRELOAD with dlsym and RTLD NEXT. Its simpler version records the pointer and size without calling malloc again, for example with a raw write system call to file descriptor 2. The trap: a malloc wrapper that calls printf, which calls malloc, recurses forever.
+The real nm listing of m dot o, compiled without optimisation, section symbols removed. buf: data, uppercase D, at offset zero. calls: lowercase b, at offset zero. main: uppercase T, at offset zero. msg: uppercase D, at offset 8. once dot zero: lowercase d, at offset hex one zero. Then three undefined symbols, marked U: main with two leading underscores, mingw printf with two leading underscores, and swap.
 
-Checklist for part eight. You should be able to name the three interposition times with one use each, and describe the recursion trap and its fix.
+How to read nm. Upper case means global, lower case means local. T, D, B and R mean text, data, b s s and read-only; U means undefined. Static locals get a unique name: once became once dot zero. And MinGW adds two references of its own: the start-up hook main with two underscores, and its own printf.
 
-Part nine. C plus plus and the linker.
+Where does msg live? Dot data against dot data dot rel dot local.
 
-The slide declares sum taking an int pointer and an int, which mangles to underscore Z 3 sum P i i; a second sum taking a double pointer and an int, which mangles to underscore Z 3 sum P d i; an extern C function csum, whose symbol is plain csum; a template maxv of T returning the larger of a and b; and an inline function twice returning 2 times x. Listing a dot o with demangling and filtering for maxv shows the instantiation maxv of int, taking two ints, marked W, at offset 0.
+The declaration of msg, a pointer to const char initialised with "hi", defines two objects. The string "hi" is read-only, and goes in dot ro data, which on P E is dot r data. The pointer msg is writable, and is initialised with an address.
 
-Four points. Mangling puts parameter types into the symbol, so overloads get distinct names; extern C turns it off, to call C or be called from C. Inline functions and template instantiations are emitted in every translation unit that uses them, as weak symbols in COMDAT groups; the linker keeps one copy and discards the rest; nm shows them as W. The one-definition rule requires all those copies to be identical; if two files define different bodies for twice, the linker silently keeps one, which is undefined behaviour with no diagnostic required. And global constructors run before main in an unspecified order across files: the static initialisation order fiasco.
+In a non-position-independent build, the pointer goes in dot data, with a relocation entry that the static linker resolves. In a position-independent build on ELF, either a position-independent executable or a shared library, gcc puts the pointer in a section called dot data dot rel dot local. Its value depends on the load address, so it needs a dynamic relocation: the loader patches it, and then, with RELRO, which stands for relocation read-only, the page can be made read-only. nm still prints uppercase D for msg in both cases.
 
-The rules file shows the header pattern shared by C and C plus plus: when compiled as C plus plus, the declarations, here vec sum taking a const int pointer and a count, are wrapped in an extern C block, using a preprocessor test on the C plus plus macro so C compilers never see it.
+The evidence. On this machine, the real relocation listing for m dot o's data section has one entry: at offset 8, type IMAGE REL AMD64 ADDR 64, against the section dot r data. P E has no dot data dot rel dot local, so msg stays in dot data, at offset 8, relocated against dot r data. And the typical Linux output, not generated here: compiled position-independent, the symbol table places msg, a global object of size 8, in dot data dot rel dot local at offset zero, and that section's one relocation, at offset zero, has type R x86-64 64, against dot ro data.
 
-Nine point one. Tools.
+The nm letters, and where each kind of definition goes. Ten cases, each given as the declaration, the symbol kind, the section and the nm letter. All are at file scope unless noted.
 
-readelf with the header option shows the ELF type, EXEC or DYN, and the entry point. Its section, segment, symbol and relocation options show those tables. Its dynamic option shows the dynamic section: the NEEDED libraries, RPATH, and BIND NOW. objdump with disassembly and relocations shows code with its relocation entries. nm with demangling lists symbols with C plus plus names decoded. c plus plus filt turns underscore Z 3 sum P i i into sum of int pointer and int. ldd shows which shared objects the loader would use. And setting LD DEBUG to bindings traces symbol binding at run time, on glibc.
+A function with a body, not static: global, dot text, uppercase T.
 
-When a link fails, ask: which object references the symbol, found by filtering nm for U; which one defines it; and is the defining file on the command line after the user? A PIE executable shows as type DYN in the ELF header.
+A static function: local, dot text, lowercase t.
 
-Nine point two. Build systems and physical design.
+An int initialised to 3: global, dot data, uppercase D.
 
-The slide's CMake file does five things in order: require version 3.20; declare a C project called vec; add a static library vector from addvec dot c and multvec dot c; give it a public include directory, include; add an executable prog from main dot c; and link prog privately against vector.
+An int with no initialiser, or explicitly initialised to zero, under the default of gcc 10 and later: global, dot b s s, uppercase B.
 
-Four points. A target carries its sources, include paths and link dependencies; public, private and interface decide what propagates to its users. CMake computes the link order from the dependency graph, so the order rule is handled for you. Shared libraries are built with PIC automatically. And Lakos's physical design: components are a header and source pair; dependencies must be acyclic, which he calls levelisation; and insulation of headers, through pimpl or opaque pointers, cuts rebuild and link times.
+An int with no initialiser, compiled with f common: global and weak, in COMMON, uppercase C.
 
-Checklist for part nine. You should be able to explain mangling, extern C, COMDAT folding and the ODR, name the tool for each question about a binary, and say what CMake does about link order.
+A static int with no initialiser: local, dot b s s, lowercase b.
 
-Part ten. Worked exercise: resolve the symbols.
+A static int initialised to 5, at file scope or inside a function: local, dot data, lowercase d.
 
-File a dot c defines an int x equal to 7, a static int count, declares a function f, and defines main returning f plus count. File b dot c declares extern int x, defines an int count equal to 3, a static function helper returning x, and a function f returning helper plus count. List each file's symbols, then predict the exit status of compiling both and running the program.
+A const int initialised to 1: global, dot ro data, or dot r data on P E, uppercase R.
 
-The answer, file by file. In a dot o: x is global, in dot data; count is local, in dot bss; f is external, marked U; main is global, in dot text. In b dot o: x is external, marked U; count is global, in dot data; helper is local, in dot text; f is global, in dot text.
+An extern int that is used, or a call to an undefined function: external, UNDEF, uppercase U.
 
-There is no conflict, because a dot c's count is static. f returns 7 plus 3, which is 10, and main adds its own count, which is 0. The exit status is 10. Remove static in a dot c, and the link fails with multiple definition of count under GCC 10 and later, since both definitions are now strong.
+An int declared inside a function: no symbol, it lives on the stack.
 
-Checklist for part ten. You should be able to produce the symbol table for both files and the exit status, and say what happens without static.
+Every row except the const int was observed in today's real nm runs, on m dot o, swap dot o, swap 6 dot o, a dot o and b dot o. And the split between dot b s s and COMMON is the CS APP convention of section 7.5: COMMON for uninitialised globals, dot b s s for uninitialised statics and for zero-initialised data.
 
-Pitfalls.
+Worked example 1: the symbol table of swap dot o. Source: CS APP third edition, Practice Problem 7.1, page 714, figure 7.5; list L 07, question 1.
 
-The error is defining, not declaring, variables or non-inline functions in headers, or forgetting static on file-private helpers. The correction is extern declarations in headers, one definition in one source file, and static for private helpers.
+The two files. File a, m dot c, declares swap, defines the global array buf of two ints, 1 and 2, and its main calls swap and returns zero. File b, swap dot c, declares buf as an extern array; defines a pointer bufp 0 initialised with the address of buf element zero; defines a pointer bufp 1 with no initialiser; and defines swap, which declares a local temp, sets bufp 1 to the address of buf element one, then swaps the two ints that bufp 0 and bufp 1 point to, through temp.
 
-The error is mismatched declarations across files, such as extern int pointer a against int a of 10. The correction: the linker matches names only, so keep one declaration in a shared header.
+The question: for each symbol defined or referenced in swap dot o, does it have an entry in dot sym tab? If so, which module defines it, is it local, global or extern, and which section holds it: dot text, dot data, dot b s s or COMMON?
 
-The error is placing libraries before objects on the link line, or circular library dependencies. The correction is libraries after their users, and repetition or link groups for cycles.
+The method, in three questions per symbol. Is it a function or a variable, and is it defined here or only declared? Is it static, or automatic? Is it initialised to something non-zero? Then apply the section 7.5 convention for COMMON and dot b s s.
 
-The error is calling C from C plus plus without extern C. The correction is the extern C header pattern; otherwise you get an undefined reference to a mangled underscore Z name.
+Pause here and answer before you go on.
 
-The error is an ODR violation: different inline or template definitions, or the same class defined differently under different macros, linked silently. The correction is one definition in one header, compiled the same way everywhere.
+The answer, symbol by symbol. buf: has an entry; extern; defined in m dot o; in dot data. bufp 0: has an entry; global; defined in swap dot o; in dot data, because it is initialised. bufp 1: has an entry; global; defined in swap dot o; in COMMON, because it is an uninitialised global under the book's convention. swap: has an entry; global; defined in swap dot o; in dot text. temp: no entry at all.
 
-The error is depending on the initialisation order of globals in different files. The correction is to avoid cross-file dependencies between global constructors.
+This agrees with the book's solution on page 754 and with list L 07, question 1. The interpretation: temp is a stack slot; and bufp 1 is COMMON only under the book's convention, which predates gcc 10.
 
-The error is shipping a binary that finds a different dot so at run time than at link time. The correction is to control the search path and use versioned sonames.
+The check on real files. nm on swap dot o compiled at optimisation level two, abridged, shows five lines: a read-only symbol called refptr dot buf, with a leading dot; buf undefined, U; bufp 0 as uppercase D; bufp 1 as uppercase B, b s s; and swap as uppercase T. Compiled again with f common, bufp 1 becomes uppercase C, with value 8, and the rest is the same.
 
-The error is an LD PRELOAD malloc wrapper that calls printf. The correction is a recursion guard or raw write calls.
+Two notes. For a COMMON symbol, nm's value field is the alignment, here 8. And refptr dot buf is a MinGW pointer cell for the external buf: a global-offset-table-like cell, which part eleven explains.
 
-The error is expecting readelf and LD PRELOAD to work on Windows or MinGW. The correction: those use PE and COFF with DLLs and import libraries; use Linux, for example under WSL2.
+Worked example 2: static changes the table. Source: CS APP third edition, Homework 7.6, pages 750 to 751; list L 07, question 2.
 
-Spoken fact sheet. Pause after each prompt, answer, then listen.
+The file is a variant of swap dot c. buf is still an extern array, and bufp 0 is still initialised with buf element zero's address. But bufp 1 is now static. There is a new static function incr, whose body holds a static int count, initialised to zero, and increments it. And swap now declares temp, calls incr, then does the same swap as before.
 
-Prompt: the linker's two jobs. Answer: symbol resolution and relocation.
+The question is the same: for each symbol, entry or not, kind, defining module and section.
 
-Prompt: what dot bss stores in the file. Answer: only its size.
+Pause here and answer before you go on.
 
-Prompt: strong symbols. Answer: functions and initialised globals.
+The answer, seven symbols. buf: entry, extern, defined in m dot o, dot data. bufp 0: entry, global, swap dot o, dot data. bufp 1: entry, local, swap dot o, dot b s s. swap: entry, global, swap dot o, dot text. temp: no entry. incr: entry, local, swap dot o, dot text. count: entry, local, swap dot o, dot b s s.
 
-Prompt: the three resolution rules. Answer: two strong is an error, strong beats weak, among weak pick any.
+The real check, nm on swap 6 dot o without optimisation, abridged: buf is U; bufp 0 is uppercase D; bufp 1 is lowercase b; count dot zero is lowercase b; incr is lowercase t; swap is uppercase T.
 
-Prompt: the GCC 10 change. Answer: no-common by default, so uninitialised duplicates are errors.
+One trap. count is initialised to zero, so it goes in dot b s s, as the list notes. The second-edition solutions manual says dot data, which contradicts the third edition's convention.
 
-Prompt: the archive scan sets. Answer: E, U and D, left to right.
+Checklist for part four. You should be able to define global, external and local symbols; explain why an automatic variable has no symbol; list the fields of a symbol-table entry and the three pseudosections; decode nm's letters, upper and lower case; say where a string literal and a pointer to it go, in a plain build and in a position-independent ELF build; and fill in the symbol tables of worked examples 1 and 2 from memory.
 
-Prompt: PC-relative relocation. Answer: symbol address plus addend minus reference address.
+Part five. Symbol resolution, CS APP section 7.6: strong and weak symbols, the no-common default, and worked example 3.
 
-Prompt: absolute relocation. Answer: symbol address plus addend.
+The problem. Five points.
 
-Prompt: why the addend is minus 4. Answer: the program counter already points past the 4-byte field.
+Local symbols are easy. The compiler guarantees one definition per module, and renames static locals, as once became once dot zero.
 
-Prompt: the worked call value. Answer: hex two nine.
+Global references with no definition in the module are left as U, undefined. The compiler assumes the definition is somewhere else.
 
-Prompt: the GOT. Answer: a data table of addresses filled by the dynamic linker.
+The linker must find exactly one definition for each of them, among all its inputs. None gives "undefined reference". Several are handled by the rules that follow.
 
-Prompt: lazy binding. Answer: the first call goes to the resolver, which fills the GOT slot; later calls jump straight through it.
+The input is the command line, read left to right: objects, archives and shared libraries, in that order, and the order matters for archives.
 
-Prompt: the exit status of the worked exercise. Answer: 10.
+And C plus plus overloads complicate the names. The compiler mangles the parameter types into the symbol, so that sum taking a pointer to int and an int differs from sum taking a pointer to double and an int.
 
-Implementation routines, described.
+The key idea: resolution is a pure name-matching step. It never compares types. An int x in one file can be bound to a double x in another.
 
-Routine one, diagnosing a failed link. Find which object references the symbol, by listing undefined symbols with nm. Find which object or library defines it. Check that the definer comes after the user on the link line, and that C plus plus code sees an extern C declaration for C functions. The trap: reading a linker error as a compiler error.
+Strong and weak symbols: the three rules of section 7.6.1.
 
-Routine two, patching a relocation by hand. Compute the reference address as section address plus offset. For PC-relative, subtract it from the symbol address plus the addend; for absolute, take the symbol address plus the addend. Write the result little-endian. Check by adding it to the address of the next instruction. The trap: forgetting the addend.
+The definition. At compile time each global symbol is exported as strong or weak. Strong: functions and initialised globals. Weak: uninitialised globals, in the book's world, which means COMMON symbols; and anything explicitly marked with the weak attribute.
 
-Routine three, run-time interposition of malloc. Define malloc in a shared object, look up the real one with dlsym and RTLD NEXT on first use, call it, record the result without allocating, and return. Build with PIC and run with LD PRELOAD. The trap: recursion through printf.
+The rules, for a name with several definitions. Rule one: multiple strong symbols are not allowed; that is a link error. Rule two: given one strong symbol and several weak ones, choose the strong one. Rule three: given several weak symbols, choose any of them.
 
-Routine four, a CMake library project. Add a static or shared library with a public include directory, add the executable, and link it privately against the library. The trap: hand-written link lines that get the order wrong.
+The slide draws this as a decision. Ask how many strong definitions there are. Two or more: error, by rule one. Exactly one: take it, by rule two. Zero: any weak one, by rule three.
 
-Reading route and exercises.
+Rules two and three are silent: no warning by default. That is where the overwrite of motivation two comes from.
 
-Main book: CS:APP third edition, chapter 7, Linking, sections 7.1 to 7.15, including section 7.12, Position-Independent Code, and section 7.13, Library Interpositioning. The CS:APP chapter 7 homework problems are the practice for this class, with solutions in the instructor's manual, whose numbering may differ.
+Since gcc 10, no-common is the default. Four points.
 
-Stevanovic, Advanced C and C plus plus Compiling, chapters 2 to 11, among them chapter 2, Simple Program Lifetime Stages, chapter 5, Working with Static Libraries, chapters 6 and 8, Designing Dynamic Libraries, chapter 7, Locating the Libraries, chapter 9, Handling Duplicate Symbols When Linking In Dynamic Libraries, and chapter 10, Dynamic Libraries Versioning.
+With the no-common switch, an int x with no initialiser at file scope is an ordinary strong definition in dot b s s, nm letter uppercase B, not COMMON, letter C.
 
-Zhirkov, Low-Level Programming, chapter 5, Compilation Pipeline, and chapter 15, Shared Objects and Code Models.
+So two files that each say int x now hit rule one: multiple definition. Rules two and three apply only to symbols explicitly marked with the weak attribute.
 
-van der Linden, Expert C Programming, chapter 5, Thinking of Linking.
+The CS APP problems assume the old default, and the course's list answers them both ways.
 
-Kerrisk, The Linux Programming Interface, chapters 41 to 42, Shared Libraries.
+The fix is the same in both worlds: declare the variable extern in the header, put exactly one definition in one dot c file, and make file-private names static.
 
-Lakos, Large-Scale C plus plus Software Design, chapter 3, Components, chapter 4, Physical Hierarchy, chapter 5, Levelization, and chapter 6, Insulation.
+Two real link failures on this machine. First, a 2 dot c defines an uninitialised int count and b dot c defines count equal to 3; linking them at optimisation level two, ld reports multiple definition of count, in b dot c's data section at offset zero, first defined in a 2 dot c's b s s section at offset zero, and collect 2 reports that ld returned exit status 1. Second, foo 6 dot c defines main as a function, and bar 6 dot c declares a char called main; ld reports multiple definition of main, in bar 6's b s s section, first defined in foo 6's text section.
 
-Scott, Professional CMake, chapter 16, Target Types, chapter 20, Libraries, and chapter 25, Installing.
+And one helper: the linker option warn common, passed through the driver, warns whenever COMMON symbols are merged. Use it for code that still needs f common.
 
-Lab 07, in the Labs folder under lab 07 linking loading, has no public lab: none of the verified model courses has a dedicated linking lab, and an original lab is pending your decision. Until then, practise with the CS:APP chapter 7 homework problems. The library-interpositioning build of section 7.13 is a worked example, not a graded lab, and would be a natural basis for an original lab if you want one.
+The double x overwrite, byte by byte.
 
-Self-test. Pause after each question and answer it before moving on.
+The picture shows eight bytes in memory, lowest address first. Before f runs, x holds 15213, which is hex three b six d, stored as the bytes six d, three b, zero zero, zero zero; and y, right after it, holds 15212, hex three b six c, stored as six c, three b, zero zero, zero zero. x is at hex one four zero zero zero nine zero zero zero, and y at hex one four zero zero zero nine zero zero four. Those addresses are from the real nm listing of the f common build.
 
-Question one. Which section holds a static array of 100 doubles with no initialiser? How many bytes does it take in the object file? Pause.
+After the 8-byte store of minus zero point zero, the eight bytes read: seven zero bytes, then hex eight zero in the last, highest byte.
 
-Question two. Why does naming the math library before prog dot o fail to find sqrt, while naming it after works? Pause.
+Four points. With f common, bar 5 dot c's double x is weak, and foo 5 dot c's int x equal to 15213 is strong. Rule two binds bar 5 dot c's references to the 4-byte int.
 
-Question three. Compute the call displacement for a call at section offset hex two zero, with the field at hex two one, the section at hex four zero one one zero zero, and the target at hex four zero one zero zero zero. Pause.
+Minus zero point zero, as a double, is hex eight followed by fifteen zeros: only the sign bit is set. Its low 4 bytes, all zero, land on x. Its high 4 bytes, hex eight followed by seven zeros, land on y, which follows x in memory.
 
-Question four. Why can't a shared library's code be patched at load time like a static executable? Pause.
+The program printed x equals hex zero and y equals hex eight followed by seven zeros: exactly the book's output.
 
-Question five. Trace the first and the second call to puts through the PLT with lazy binding. Pause.
+The fix, CS APP Homework 7.7, list L 07 question 5: make bar 5 dot c's x a static double. Now it is a separate, local object. The real run prints x equals hex three b six d and y equals hex three b six c: both untouched.
 
-Question six. What symbol name does a function f taking a long and a char pointer get? Why does extern C matter for dlsym? Pause.
+Worked example 3: multiply-defined symbols. Source: CS APP third edition, Practice Problem 7.2, page 720, list L 07 question 3; and Homework 7.8, pages 751 to 752, list L 07 question 4.
 
-Question seven. Which section holds a static int x, an int y equal to 3, a const char pointer s to hi, and the string literal itself? Pause.
+The task: for the references in each module, write which definition each binds to, as "reference to x in module i binds to the definition in module k"; or "error", by rule one; or "unknown", by rule three.
 
-Question eight. Two translation units instantiate push back of a vector of int. Why is there no duplicate-symbol error? Pause.
+Six cases, each with two modules.
 
-Question nine. Give one ODR violation the linker cannot detect. Pause.
+Case 7.2 A. Module 1 defines the function main, with an empty body. Module 2 declares an int called main with no initialiser, and defines a function p 2.
 
-Glossary.
+Case 7.2 B. Module 1 defines the function main, returning void. Module 2 defines an int main equal to 1, and a function p 2.
 
-Relocatable object: a dot o file with code, data, symbols and relocation entries.
+Case 7.2 C. Module 1 declares an int x with no initialiser and defines main. Module 2 defines a double x equal to 1.0, and a function p 2.
 
-Symbol resolution: binding each reference to exactly one definition.
+Case 7.8 A. Module 1 defines the function main. Module 2 defines a static int main equal to 1, and a function p 2. This is the case as printed in the second edition; the Global Edition misprints it, as the list notes.
 
-Relocation: assigning addresses and patching references to them.
+Case 7.8 B. Module 1 declares an int x with no initialiser and defines main. Module 2 declares a double x with no initialiser, and defines p 2.
 
-Relocation entry: a record of a place to patch, with a symbol, a type and an addend.
+Case 7.8 C. Module 1 defines an int x equal to 1, and main. Module 2 defines a double x equal to 1.0, and p 2.
 
-Addend: a constant added during relocation, minus 4 for a 32-bit PC-relative call field.
+The method: classify every definition. A function or an initialised variable is strong; an uninitialised variable is weak; a static is local, and out of the contest. Then apply rules one to three. Then ask what today's gcc does.
 
-Strong and weak symbols: definitions that must be unique, and ones that may be overridden.
+Pause here and answer before you go on.
 
-COMMON: the old treatment of uninitialised globals as weak, off by default since GCC 10.
+The answers, case by case, with the book's answer and then the real link with gcc 15.2 on this machine.
 
-Archive: a dot a bundle of object files with an index.
+7.2 A: the function main is strong, the int main is weak. Book: both references to main bind to the definition in module 1. gcc 15.2: an error by default; it links with f common.
 
-Segment: a contiguous chunk of the executable mapped with one set of permissions.
+7.2 B: two strong definitions. Book: error. gcc: error either way.
 
-Entry point: the address execve jumps to, the start symbol.
+7.2 C: the int x is weak, the double x is strong. Book: both references to x bind to the definition in module 2. gcc: an error by default; it links with f common.
 
-Shared object: a dot so library mapped at load time and shared between processes.
+7.8 A: the main in module 2 is static, so it is local and does not compete. Book: module 1's reference binds to module 1's main, and module 2's to module 2's own. gcc: it links.
 
-PIC: position-independent code that works at any load address.
+7.8 B: two weak definitions. Book: unknown, by rule three. gcc: an error by default; with f common, one COMMON block.
 
-GOT: the Global Offset Table, a data table of addresses filled by the dynamic linker.
+7.8 C: two strong definitions. Book: error. gcc: error either way.
 
-PLT: the Procedure Linkage Table, the stubs through which external functions are called.
+The answers are the book's, on page 754, and those of list L 07, questions 3 and 4; the gcc column is the list's observed result on this machine.
 
-Lazy binding: resolving a function's address on its first call.
+The interpretation. Under no-common, only explicitly weak symbols can lose silently. Case 7.2 C is the foo 5 and bar 5 bug in miniature: in the book's world, module 1 reads the low 4 bytes of a double as an int.
 
-RELRO: making the GOT read-only after relocation.
+A variable called main: CS APP Homework 7.9, list L 07 question 6.
 
-Interposition: replacing a library function at compile, link or run time.
+The program. foo 6 dot c declares p 2, and its main calls p 2 and returns zero. bar 6 dot c declares a char called main, with no initialiser, and its p 2 prints the value of main in hexadecimal.
 
-Name mangling: encoding scope and parameter types into a symbol name.
+The real run, with f common: the program prints hex four eight. Then objdump disassembles the executable's main. Its first instruction, at hex one four zero zero zero one four five zero, is a subtract of hex two eight from the stack pointer, encoded as the bytes four eight, eight three, e c, two eight. Next comes a call to the MinGW hook main with two underscores, and then the call to p 2.
 
-COMDAT: a group of duplicate inline or template code from which the linker keeps one copy.
+Three points. The char main is weak and the function main is strong, so rule two binds the "variable" to the first byte of main's code. Hex four eight is the REX dot W prefix of that subtract instruction, the byte that marks a 64-bit operand. The book's Linux output is also hex four eight; nothing initialised it. And under the default flags the link fails with multiple definition of main.
 
-ODR: the one-definition rule, requiring all copies of an entity to be identical.
+Checklist for part five. You should be able to state that resolution matches names only; define strong and weak; state the three rules and which are silent; explain what no-common changed and which rules still apply; walk the double x overwrite byte by byte and give its fix; solve the six cases of worked example 3 both in the book's world and under today's gcc; and explain why the char main prints hex four eight.
 
-Levelisation: Lakos's requirement that component dependencies be acyclic.
+Part six. C plus plus and the linker: mangled names, COMDAT and the one-definition rule, and calling C from C plus plus.
 
-The whole topic in five lines.
+C plus plus and the linker, one: mangled names.
 
-One: the linker resolves symbol references to unique definitions and relocates code and data to final addresses; it sees names and bytes, never types.
+The source file c x x dot c p p, said in words, defines seven things. A sum over a pointer to int and a count. A second sum, overloaded, over a pointer to double and a count. A function csum declared extern C, which simply calls the int version of sum. A function template maxv that returns the larger of two values of type T. An inline function twice that doubles its int argument. A function use that returns maxv of its two ints plus twice the first. And a function f taking a long and a pointer to char, with an empty body.
 
-Two: a relocatable ELF object holds dot text, dot rodata, dot data, dot bss, a symbol table and relocation entries, and static archives are scanned left to right, so order matters.
+The real nm listing, compiled with g plus plus without optimisation, abridged: all seven are uppercase T, in text. Their names are the mangled ones. The pointer-to-int sum is underscore capital Z, 3, s u m, capital P, i, i. The pointer-to-double sum is underscore Z, 3, s u m, P, d, i. f is underscore Z, 1, f, l, P, c. use is underscore Z, 3, u s e, i, i. The template instance is underscore Z, 4, m a x v, then the code for "instantiated with int", then the return and parameter types. twice is underscore Z, 5, t w i c e, i. And csum is plain csum, unmangled.
 
-Three: PC-relative relocation is target plus addend minus place, and absolute relocation is target plus addend.
+Two demangling checks. The tool c plus plus filt turns the pointer-to-int sum's name back into sum of pointer to int and int, and f's name into f of long and pointer to char. And nm with its demangling option shows the template instance as int maxv of int, taking int and int.
 
-Four: shared libraries use PIC with the GOT for data and the PLT with the GOT for calls, the dynamic linker binds lazily or at load time, and LD PRELOAD interposes.
+The scheme is the Itanium C plus plus A B I. Every name starts with underscore Z, then the length-prefixed name, then the parameter codes: i for int, d for double, l for long, P c for pointer to char.
 
-Five: C plus plus adds mangling, extern C, COMDAT-folded inline and template code, and a one-definition rule the linker cannot check.
+Extern C switches mangling off. csum keeps its C name, so it is callable from C, and findable by name with d l sym on Linux or Get Proc Address on Windows.
+
+C plus plus and the linker, two: COMDAT, inline functions and the one-definition rule.
+
+The experiment, list L 07 question 11. File a dot c p p defines an inline function version that returns 1, and a function version a that returns version. File b dot c p p defines an inline function with the same name, version, that returns 2, and a function version b that returns version. main dot c p p prints version a and version b.
+
+The real results, three builds. Without optimisation, linking main, then a, then b: a equals 1 and b equals 1. Without optimisation, linking main, then b, then a: a equals 2 and b equals 2. At optimisation level two, where each translation unit inlines its own version: a equals 1 and b equals 2. nm on a dot o shows a local section symbol whose name is dot text dollar, followed by the mangled name of version, and the global symbol underscore Z, 7, v e r s i o n, v, as uppercase T.
+
+Four points. Inline functions and template instantiations are emitted in every translation unit that uses them, each in a COMDAT section, COMDAT meaning "keep one". The linker keeps one copy and discards the rest, so there is no duplicate-symbol error.
+
+P E shows the COMDAT section, dot text dollar and the mangled name, with an uppercase T symbol. On ELF the same thing is a COMDAT group, and nm prints uppercase W, for weak.
+
+The one-definition rule, the O D R, says all those copies must be identical. Here they differ. That is undefined behaviour, with no diagnostic required, and the result depends on link order and on the optimisation level, as the three builds showed.
+
+And a related trap: global constructors run before main in an unspecified order across files. That is called the static initialisation order fiasco.
+
+C plus plus and the linker, three: calling C from C plus plus.
+
+The header add dot h, shipped without C plus plus support, simply declares an int add of two ints. The real experiment, observed on this machine, list L 07 question 11 part a. Compile add dot c with gcc and main dot c p p with g plus plus. nm on main dot o shows an undefined reference to underscore Z, 3, a d d, i, i: the mangled name. nm on add dot o shows a defined symbol, uppercase T, with the plain name add. Linking them with g plus plus fails with "undefined reference to add of int, int"; ld demangles the name in its message.
+
+The fixed header wraps the declaration in a guard: if the compiler is a C plus plus compiler, open an extern C block; declare add; and if C plus plus, close the block. A C compiler sees only the plain declaration.
+
+Now main dot o references plain add; the program links and prints 5. The lab's vector dot h uses exactly this guard.
+
+Checklist for part six. You should be able to decode a simple Itanium mangled name, including underscore Z, 1, f, l, P, c; say what extern C changes in the object file; explain why inline functions and templates do not cause duplicate-symbol errors; say what the one-definition rule requires and why its violation is silent; give the three results of the version experiment; and write, in words, the header guard that makes a C header usable from C plus plus.
+
+Part seven. Static libraries and the archive algorithm, CS APP sections 7.6.2 and 7.6.3, with worked example 4.
+
+Static libraries, figures 7.6 to 7.8. The build, in order. Compile addvec dot c and multvec dot c to objects. Bundle the two objects into lib vector dot a with ar, using the options that replace members, create the archive and write the index. Compile main 2 dot c. Then link main 2 dot o, followed by the library search directory and the vector library: that works. Link with the library first and main 2 dot o after it: that fails.
+
+An archive is a bundle of dot o files with an index. Listing it with ar's t option shows the members; the s option builds the index. The linker copies in only the members that define a currently unresolved symbol. The unit is the member, not the function.
+
+The real evidence, from lab 07. ar lists two members: addvec dot o and multvec dot o. nm on the static executable, filtered for the four names addvec, multvec, addcnt and multcnt, finds only two: addcnt, uppercase B, at hex one four zero zero zero e zero four zero, and addvec, uppercase T, at hex one four zero zero zero one four six zero. The program prints z equals 4 and 6, and addcnt equals 1.
+
+So main 2 dot c calls only addvec: multvec dot o is not in the executable, and neither is multcnt. Why archives at all? One file to ship, and only what is used gets linked.
+
+The archive algorithm, section 7.6.3. The linker keeps three sets, initially empty. E is the set of object files to merge. U is the set of unresolved symbols. D is the set of symbols defined so far. For each input file f, left to right, it does the following.
+
+Step one. If f is an object file: add f to E, and update U and D with its definitions and references.
+
+Step two. If f is an archive: for each member m that defines a symbol in U, add m to E and update U and D. Iterate over the members until U and D stop changing, a fixed point. Then discard the members not in E.
+
+Step three. After the last input: if U is not empty, the result is an error, "undefined reference". Otherwise, merge and relocate the files in E.
+
+Three consequences. A library must come after every object or library that references it. Mutual dependencies between archives need repetition, for example x, then y, then x again, or the linker's start-group and end-group options around them. And shared libraries are not scanned this way for members, but GNU ld still processes them in command-line order.
+
+A worked trace: linking main 2 dot o with lib vector dot a.
+
+At the start, E, U and D are all empty.
+
+After main 2 dot o, an object: E holds main 2 dot o. U holds addvec, addcnt and printf. D holds main, x, y and z.
+
+After lib vector dot a, an archive: addvec dot o defines addvec and addcnt, both in U, so it goes in. multvec dot o defines nothing in U, so it stays out. Now U holds only printf, and D gains addvec and addcnt.
+
+Then the implicit libraries the driver adds, here lib m s v c r t dot a, lib mingw e x dot a and others: printf is resolved, U is empty, so the linker merges E and the link succeeds.
+
+The reverse order, the library first and main 2 dot o after it: when the archive is scanned, U is empty, so nothing is pulled. Then main 2 dot o adds addvec and addcnt to U. At the end U is not empty: undefined reference.
+
+One honest simplification: the real main 2 dot o also references the MinGW hook main with two underscores, and calls mingw printf rather than printf, as its nm output shows. The logic is identical.
+
+The order rule, observed. The real bad link puts the library first and main 2 dot o last. ld reports two errors. First: in main 2 dot o, in section dot text dot startup at offset hex two five, undefined reference to addvec. Second: in main 2 dot o, in the pointer-cell section for refptr dot addcnt at offset zero, undefined reference to addcnt. Then collect 2 reports ld's exit status 1. The good link, main 2 dot o first and the library after it, prints nothing: success.
+
+Three readings. The message names the referencing place: section dot text dot startup, offset hex two five, which is exactly the relocation entry for the call to addvec. addcnt is referenced from a pointer cell, refptr dot addcnt, not from code: MinGW reaches external data through such cells. And the debug recipe: find who references the symbol, with nm filtered for U; find who defines it; and check that the definer comes after the user on the command line.
+
+Worked example 4: minimal command lines. Source: CS APP third edition, Homework 7.10, pages 752 to 753; list L 07 question 7; twin of Practice Problem 7.3, page 725.
+
+The problem, in the book's words. Let a and b denote object modules or static libraries in the current directory, and let "a arrow b" denote that a depends on b, in the sense that b defines a symbol that is referenced by a. For each of the following scenarios, show the minimal command line, that is, one with the least number of object file and library arguments, that will allow the static linker to resolve all symbol references.
+
+Scenario A: p dot o depends on lib x dot a, which depends on p dot o.
+
+Scenario B: p dot o depends on lib x dot a, which depends on lib y dot a; and lib y dot a depends on lib x dot a.
+
+Scenario C: p dot o depends on lib x dot a, which depends on lib y dot a, which depends on lib z dot a; and lib y dot a depends on lib x dot a, which depends on lib z dot a.
+
+The method: run E, U and D forward. Whenever an archive member adds a reference to a library already passed, that library must appear again later. Assume, as the problem intends, that the symbol needed later lives in a member not yet pulled in.
+
+Pause here and answer before you go on.
+
+The answers.
+
+A. p dot o is an object: all its definitions are in D before lib x dot a is scanned, so the back-reference resolves at once. The command line is p dot o, then lib x dot a. Two arguments.
+
+B. After p dot o, lib x dot a and lib y dot a, a member of lib y dot a references a lib x dot a symbol that was not pulled the first time, so U is not empty. Repeat lib x: p dot o, lib x dot a, lib y dot a, lib x dot a. Four arguments.
+
+C. The same cycle, and both lib x and lib y need lib z dot a, which must follow the last scan that can add a reference to it: p dot o, lib x dot a, lib y dot a, lib x dot a, lib z dot a. Five arguments.
+
+The check, list L 07 question 7. A script built every scenario as real archives and tried every command line in order of increasing length, with MinGW's gcc and GNU ld. The minimal lengths were 2, 4 and 5, as above. In scenario C, the line p dot o, lib x, lib y, lib z, lib x also worked, but only because the two symbols needed from lib z sat in one member that was already pulled in.
+
+The interpretation: minimality is at the granularity of archive members. When in doubt, the start-group and end-group options make ld rescan a group until nothing changes, at some cost in link time.
+
+Checklist for part seven. You should be able to say what an archive is and what unit the linker copies from it; run the E, U, D algorithm by hand on main 2 dot o and lib vector dot a, in both orders; read an undefined-reference message for the place that references the symbol; give the minimal command lines of worked example 4, with lengths 2, 4 and 5; and name the two ways to handle circular archive dependencies.
+
+Part eight. Relocation, CS APP section 7.7, with worked examples 5 and 6.
+
+Relocation has two steps.
+
+Step one: relocating sections and symbol definitions. The linker merges all sections of the same type, all the dot data sections into one dot data, all the dot text sections into one dot text, and so on. It assigns run-time addresses to the merged sections and to every symbol they define. Now every instruction and every global has a unique address.
+
+Step two: relocating symbol references within sections. The linker patches every reference in code and data so that it points to the right run-time address, guided by the relocation entries.
+
+The picture shows main dot o's text and sum dot o's text flowing into one merged text section, and main dot o's data and sum dot o's data flowing into one merged data section, each merged section receiving its address.
+
+The key idea: after step one, the linker knows the address of every section, written ADDR of s, and the address of every symbol, ADDR of the symbol. Step two is arithmetic on those numbers.
+
+Relocation entries, section 7.7.1, figure 7.9. An entry is a structure with four fields. The offset: where, within the section, the reference to relocate sits. The type: 32 bits, the relocation type. The symbol: 32 bits, an index into the symbol table. And the addend: the constant part of the relocation expression.
+
+Five points. There is one entry per reference whose final address the assembler cannot know: references in code go in dot rela dot text, references in data in dot rela dot data. ELF defines 32 relocation types for x86-64; the two basic ones are R x86-64 PC 32, a 32-bit PC-relative reference, and R x86-64 32, a 32-bit absolute reference. Both serve the small code model, where code and data total under 2 gigabytes. Current binutils emit a type called R x86-64 PLT 32 for calls; for a symbol in the same executable it is resolved exactly like PC 32. And on P E COFF, here, the types are IMAGE REL AMD64 REL 32, which is PC-relative, and ADDR 64, which is absolute; the addend is stored in the field itself.
+
+The relocation algorithm, CS APP figure 7.10, as the order of operations. For each section s, and for each relocation entry r in it: first, compute the pointer to the reference, which is the start of s plus r's offset. Then, if the type is PC 32, compute refaddr, the run-time address of the reference, as ADDR of s plus r's offset; and write into the field the address of r's symbol, plus r's addend, minus refaddr, truncated to an unsigned 32-bit value. If instead the type is the absolute 32, write into the field the address of the symbol plus the addend, again as an unsigned 32-bit value.
+
+The two formulas, spoken. PC-relative: refaddr equals ADDR of s plus r dot offset; and the field equals ADDR of r dot symbol, plus r dot addend, minus refaddr. Absolute: the field equals ADDR of r dot symbol plus r dot addend.
+
+Why is the addend minus 4? Because the CPU adds the 32-bit field to the address of the next instruction, and when the CPU uses the field, the program counter already points 4 bytes past the field's start: the field is the last part of the instruction. So the next PC equals refaddr plus 4, and the field must equal the target minus, in brackets, refaddr plus 4. That is the target, plus minus 4, minus refaddr.
+
+CS APP's example: main dot o before relocation, figure 7.11, quoted from CS APP, Linux x86-64, not generated here.
+
+The disassembly of main has six instructions. Subtract 8 from the stack pointer. Move the constant 2 into the second-argument register. Move a 32-bit constant into the first-argument register, with four zero bytes as the constant; this is meant to load the address of array, and the relocation note under it says: at offset hex a, type R x86-64 32, symbol array. Then the call, at offset hex e, opcode e eight followed by four zero bytes; the note says: at offset hex f, type PC 32, symbol sum, minus 4. Then add 8 back to the stack pointer, and return.
+
+So there are two relocation entries. The call to sum: offset hex f, symbol sum, type PC 32, addend minus 4. The move of the address of array: offset hex a, symbol array, type R x86-64 32, addend zero.
+
+And the linker has decided, as section 7.7.2 states: ADDR of dot text is hex four zero zero four d zero; ADDR of sum is hex four zero zero four e eight; ADDR of array is hex six zero one zero one eight.
+
+Computing both references, section 7.7.2, figure 7.12.
+
+The PC-relative call to sum. refaddr equals hex four zero zero four d zero plus hex f, which is hex four zero zero four d f. The field equals hex four zero zero four e eight, plus minus 4, minus hex four zero zero four d f, which is hex five.
+
+The check: the call instruction starts at hex four zero zero four d e, so the next PC is hex four zero zero four e three. And hex four zero zero four e three plus hex five is hex four zero zero four e eight, which is sum. Correct.
+
+The absolute reference to array: the field equals hex six zero one zero one eight plus zero, which is hex six zero one zero one eight, stored little-endian as the bytes one eight, one zero, six zero, zero zero.
+
+The relocated listing, CS APP figure 7.12 part a, shows main now at hex four zero zero four d zero: the move into the first-argument register carries the bytes one eight, one zero, six zero, zero zero, and the call at hex four zero zero four d e carries the bytes zero five, zero zero, zero zero, zero zero, and targets sum at hex four zero zero four e eight.
+
+These are also the answers to Practice Problem 7.4: the address hex four zero zero four d f, and the value hex five. The loader can now copy these bytes into memory unchanged.
+
+The same program on this machine: objdump with disassembly and relocations on main dot o, compiled at light optimisation. Real output.
+
+Main has seven instructions. Subtract hex two eight from the stack pointer. Call, with four zero bytes, and a relocation at offset five, type IMAGE REL AMD64 REL 32, against the MinGW hook main with two underscores. Move 2 into the second-argument register, which in the Windows x64 calling convention is r d x. A load effective address, RIP-relative, into r c x, the first-argument register in the Windows convention, with four zero bytes, and a relocation at offset hex one one, type REL 32, against the section dot data. Call, four zero bytes, relocation at offset hex one six, type REL 32, against sum. Add hex two eight back. Return.
+
+Three readings. Same shape as the book: placeholder bytes, four zeros, plus an entry naming offset, type and symbol. The address of array is not an absolute move: it is a RIP-relative load effective address against dot data, where array sits at offset zero. Windows images are based at hex one four followed by seven zeros, that is hex one four zero zero zero zero zero zero zero, above 4 gibibytes, so a 32-bit absolute address could not hold it. And the extra call to the main hook runs MinGW's global constructors.
+
+Checking the linker's arithmetic on real bytes. The real nm listing of prog dot exe gives three addresses: array at hex one four zero zero zero three zero zero zero, in data; main at hex one four zero zero zero one four five zero; sum at hex one four zero zero zero one four seven zero. The real disassembly of main in the executable shows the hook call at hex one four zero zero zero one four five four, the move of 2, the load effective address at hex one four zero zero zero one four five e with displacement bytes nine b, one b, zero zero, zero zero, and the call to sum at hex one four zero zero zero one four six five with bytes zero six, zero zero, zero zero, zero zero.
+
+The call to sum, whose entry is at offset hex one six. refaddr equals hex one four zero zero zero one four five zero plus hex one six, which is hex one four zero zero zero one four six six. The value equals hex one four zero zero zero one four seven zero, minus 4, minus hex one four zero zero zero one four six six, which is hex six.
+
+The load of array, whose entry is at offset hex one one. refaddr is hex one four zero zero zero one four six one. The value equals hex one four zero zero zero three zero zero zero, minus 4, minus hex one four zero zero zero one four six one, which is hex one b nine b.
+
+Both match the bytes in the executable: zero six, zero zero, zero zero, zero zero, and nine b, one b, zero zero, zero zero. The course's script check dot p y, in the c 07 source folder, asserts both.
+
+Worked example 5: relocating a PC-relative call. Source: CS APP third edition, Homework 7.12, page 753; list L 07 question 8; twin of Practice Problem 7.5.
+
+The problem, in the book's words. Consider the call to function swap in object file m dot o, from Problem 7.6. The call instruction sits at offset 9: opcode e eight, then four zero bytes, a call to swap. It has the following relocation entry: r dot offset equals hex a; r dot symbol equals swap; r dot type equals R x86-64 PC 32; r dot addend equals minus 4.
+
+Part A. Suppose that the linker relocates dot text in m dot o to address hex four zero zero four e zero and swap to address hex four zero zero four f eight. Then what is the value of the relocated reference to swap in the call instruction?
+
+Part B. Suppose that the linker relocates dot text in m dot o to address hex four zero zero four d zero and swap to address hex four zero zero five zero zero. Then what is the value of the relocated reference to swap in the call instruction?
+
+The method: refaddr equals ADDR of s plus r dot offset; the value equals ADDR of swap, plus the addend, minus refaddr; verify that the next PC plus the value equals the target.
+
+Pause here and answer before you go on.
+
+Part A. refaddr equals hex four zero zero four e zero plus hex a, which is hex four zero zero four e a. The value equals hex four zero zero four f eight, minus 4, minus hex four zero zero four e a, which is hex a. The instruction's bytes become e eight, zero a, zero zero, zero zero, zero zero. Check: the next PC is hex four zero zero four e e, and hex four zero zero four e e plus hex a is hex four zero zero four f eight. Correct.
+
+The slide's picture: the opcode byte e eight at hex four zero zero four e nine; the field zero a, zero zero, zero zero, zero zero starting at refaddr, hex four zero zero four e a; and an arrow of plus hex a from the next PC, hex four zero zero four e e, to swap at hex four zero zero four f eight.
+
+Part B. refaddr equals hex four zero zero four d zero plus hex a, which is hex four zero zero four d a. The value equals hex four zero zero five zero zero, minus 4, minus hex four zero zero four d a, which is hex two two. The bytes become e eight, two two, zero zero, zero zero, zero zero. Check: hex four zero zero four d e plus hex two two is hex four zero zero five zero zero. Correct.
+
+The answer: A is hex a, B is hex two two. Both are asserted in the list's check script and in the course's check dot p y.
+
+The interpretation: the value depends only on the distance between the call and its target. Moving both by the same amount changes nothing. That is why PC-relative code can be loaded anywhere.
+
+Worked example 6: the lab's call to addvec, a negative displacement. Real output, lab 07, task 2 part b.
+
+In main 2 dot o, the call at offset hex two four has four zero bytes and a relocation at offset hex two five, type REL 32, against addvec. In the static executable prog s, main starts at hex one four zero zero zero eight eight two zero; the call at hex one four zero zero zero eight eight four four carries the bytes one seven, eight c, f f, f f and goes to addvec. The next instruction loads, RIP-relative, from the pointer cell refptr dot addcnt. And addvec itself starts at hex one four zero zero zero one four six zero.
+
+The problem: from the entry, at offset hex two five in main's section, and from the addresses, compute the 4 bytes and compare.
+
+Pause here and answer before you go on.
+
+The steps. refaddr equals hex one four zero zero zero eight eight two zero plus hex two five, which is hex one four zero zero zero eight eight four five. The value equals hex one four zero zero zero one four six zero, minus 4, minus hex one four zero zero zero eight eight four five, which is minus hex seven three e nine.
+
+As a 32-bit two's-complement word, minus hex seven three e nine is hex f f f f eight c one seven, which little-endian is the bytes one seven, eight c, f f, f f. That matches the executable. Correct.
+
+The interpretation. addvec came from the archive, which the linker placed before main in dot text, so the displacement is negative. The field is signed: it reaches plus or minus 2 gibibytes, the small code model's limit.
+
+Checklist for part eight. You should be able to state the two steps of relocation; list the four fields of a relocation entry; state the PC-relative and absolute formulas and explain the addend of minus 4; reproduce CS APP's hex five and hex six zero one zero one eight; recompute the real hex six and hex one b nine b on this machine; solve worked example 5, hex a and hex two two; and explain why worked example 6's displacement is negative and how it is encoded.
+
+Part nine. Executable object files and loading, CS APP sections 7.8 and 7.9.
+
+Executable object files, section 7.8, figure 7.13. The layout, from the start of the file. The ELF header. The segment header table. Then dot init and dot text, then dot ro data: together these form the read-only code segment, with permissions read and execute. Then dot data and dot b s s: the data segment, read and write. Then dot sym tab, dot debug and the like, and finally the section header table: these are not loaded.
+
+Five points. The file is fully linked: no relocation sections are needed any more, for a static executable that is not position-independent. The ELF header also records the entry point: the address of the first instruction to run. Sections are for the linker; segments, described by the program headers, are for the loader: contiguous chunks mapped with one set of permissions. Dot init holds a function called init, with a leading underscore, which the start-up code calls. And the alignment rule: the virtual address modulo the alignment equals the file offset modulo the alignment, so file pages map straight onto memory pages.
+
+The program header table and the size of dot b s s. Quoted from CS APP figure 7.14, Linux, not generated here. Two loadable segments.
+
+The read-only code segment: file offset zero, virtual address hex four zero zero zero zero zero, the same physical address, alignment 2 to the 21; file size hex six nine c, memory size hex six nine c; flags read and execute.
+
+The read-write data segment: file offset hex d f eight, virtual address hex six zero zero d f eight, alignment 2 to the 21; file size hex two two eight, memory size hex two three zero; flags read and write.
+
+CS APP Homework 7.11, list L 07 question 9. The data segment occupies hex two three zero bytes in memory, but only the first hex two two eight come from the file. Why?
+
+Pause here and answer before you go on.
+
+The answer. The segment is dot data followed by dot b s s. Dot b s s has no file bytes; the loader zero-fills it. Hex two three zero minus hex two two eight is 8 bytes of dot b s s.
+
+The check on this machine, with a static array of chars of 2 to the 20 bytes, one mebibyte. Zero-initialised, the executable bss dot exe is 122,571 bytes, and its dot b s s has size hex one zero zero one a zero with only the allocate flag. Give it one non-zero initialiser, the first element equal to 1, and the executable bssd dot exe is 1,171,147 bytes: the mebibyte moved into dot data. Real output.
+
+Loading, section 7.9: the run-time memory image, after CS APP figure 7.15, with gaps and address randomisation not shown, not to scale.
+
+From the top of the address space down. Kernel memory, invisible to user code. The user stack, created at run time, starting just below 2 to the 48 minus 1 and growing down. A gap, with the stack growing down into it and the heap growing up into it. The memory-mapped region for shared libraries. The run-time heap, which malloc manages. The read-write segment, dot data and dot b s s. And at the bottom, at hex four zero zero zero zero zero, the read-execute segment: dot init, dot text, dot ro data. Only those last two segments come from the file.
+
+Three points. The shell calls execve. The loader maps the segments, and pages are loaded on demand, the subject of class 10; it zero-fills dot b s s; it sets up the stack with the argument count, the argument vector and the environment pointer, a r g c, a r g v and e n v p; and it jumps to the entry point.
+
+The entry point is the function start, with a leading underscore, from the start-up object c r t 1 dot o. It calls libc start main, with two leading underscores, which initialises the environment, including running C plus plus global constructors, calls main, and passes main's return value to exit.
+
+With address space layout randomisation, A S L R, the stack, the heap and the shared-library region move on every run; their relative order stays the same.
+
+Loading on this machine: P E headers and the entry point. The real objdump private-header listing of the static executable prog s, abridged. The magic is hex two zero b, meaning P E 32 plus, the 64-bit form. The address of the entry point is hex one four zero zero. The image base is hex one four zero zero zero zero zero zero zero. The section alignment is hex one zero zero zero, the file alignment hex two zero zero. The DLL characteristics value is hex one six zero, which decodes as three flags: high-entropy virtual addresses, dynamic base, and N X compatible. And nm finds mainCRTStartup, said main C R T startup, at hex one four zero zero zero one four zero zero.
+
+Three readings. The entry's relative address, hex one four zero zero, plus the image base gives hex one four zero zero zero one four zero zero, which is main C R T startup: MinGW's equivalent of start. It copies the argument vector, calls main and then exit; and main's first instruction after the prologue, the call to the main hook, runs the global constructors.
+
+The section alignment of hex one zero zero zero means each section starts on its own 4 kibibyte page: dot text at hex one four zero zero zero one zero zero zero, dot data at hex one four zero zero zero nine zero zero zero, and so on. That is the P E form of the segment alignment rule.
+
+Dynamic base means the loader may move the image, for address randomisation, and then applies the base relocations stored in the dot reloc section. N X compatible means data is not executable.
+
+Checklist for part nine. You should be able to list the parts of an executable and say which form the code segment, which the data segment and which are not loaded; distinguish sections from segments; explain the 8-byte gap between file size and memory size in CS APP's data segment; explain why one non-zero initialiser grew the file by a mebibyte; draw the run-time memory image from kernel memory down to hex four zero zero zero zero zero; give the call chain from start to main; and read the entry point off a P E header.
+
+Part ten. Shared libraries and loading them from applications, CS APP sections 7.10 and 7.11.
+
+Shared libraries and dynamic linking, section 7.10, figure 7.16. The picture, left to right. main 2 dot o, together with lib vector dot s o and lib c dot s o, goes into the linker, ld. Out comes prog 2 l, partially linked: it holds relocation and symbol information, but no library code. At load time, prog 2 l goes into the loader, execve, together with the dynamic linker, l d linux dot s o; the dynamic linker brings in the code and data of lib vector dot s o and lib c dot s o; and the result is a program fully linked in memory.
+
+Three points. First, the build: the shared library is made by compiling addvec dot c and multvec dot c as position-independent code into one shared object, and the program is built from main 2 dot c and that shared object. No library code is copied into prog 2 l.
+
+Second, at load time the loader sees the dot interp section, recorded in a program header of type P T INTERP, and runs the dynamic linker named there. The dynamic linker relocates lib c and lib vector into memory, patches prog 2 l's references to them, and then passes control to the program.
+
+Third, one copy of a library's code pages is shared by every process; each process gets private copies of its writable data. Update the library and every program uses the new version without relinking. Versioning and sonames are Stevanovic's chapter 10.
+
+Shared libraries on this machine: a DLL and its import table. Real output, with the load addresses removed from the ldd listing.
+
+The build: the two position-independent objects become lib vector dot d l l, and main 2 dot o is linked against that DLL to make prog d dot exe.
+
+objdump's private headers for prog d show an import entry for the DLL named lib vector dot d l l, listing two names: addcnt, with hint zero, at relative address hex f three five eight; and addvec, hint one, at hex f three six zero. The DLL's own export table lists four names, with ordinals 1 to 4: addcnt, addvec, multcnt and multvec. And MSYS2's ldd on prog d lists the DLLs the loader would map: ntdll dot d l l from the Windows system folder, others, and lib vector dot d l l from the lab's build folder.
+
+Four readings. The executable records which DLL and which names it needs, nothing else: the P E form of ELF's NEEDED entries and dynamic relocations. The DLL exports all four globals: unlike an archive, the whole library is mapped, whether you call multvec or not. MSYS2 ships an ldd that works on P E files, listing the DLLs the loader would map, like Linux ldd. And the Linux equivalent is readelf's dynamic-section listing, filtered for NEEDED; that is lab task 1.
+
+Loading and linking from applications, section 7.11. The program, abridged from CS APP figure 7.17, d l l dot c, Linux only, not run here, is built with the switch that exports the executable's symbols dynamically and linked with the d l library.
+
+Its order of operations. It defines two input arrays, x holding 1 and 2 and y holding 3 and 4, and an output array z of two ints. Main calls d l open on the file lib vector dot s o in the current directory, with lazy binding; if the handle is null, it prints d l error's message and exits. It calls d l sym on the handle with the name addvec, getting a function pointer; if d l error now reports an error, it exits. It calls addvec on x, y and z with length 2, prints z, then calls d l close on the handle, checking for failure, and returns zero.
+
+Three points. d l open loads and links a library while the program runs: with the flag R T L D NOW it resolves everything at once, and with R T L D LAZY on first use. d l sym looks a symbol up by name, which in C plus plus means the symbol must be extern C. And the uses: plug-ins, servers that load new handlers without restarting, and the Java native interface.
+
+The Windows version on this machine uses Load Library A, Get Proc Address and Free Library in the same three roles. The real run of dll 3 dot exe, compiled at optimisation level two, prints z equals 4 and 6. Its import list names only two DLLs, kernel 32 dot d l l and m s v c r t dot d l l. lib vector dot d l l is not imported: it is opened at run time.
+
+Checklist for part ten. You should be able to say what a partially linked executable contains; describe what the dynamic linker does at load time; explain what is shared between processes and what is private; read an import and an export table; and give the four steps of using d l open, d l sym, d l error and d l close, with their Windows counterparts.
+
+Part eleven. Position-independent code, the global offset table, the procedure linkage table and lazy binding, CS APP section 7.12.
+
+The problem. Five points.
+
+The goal: one copy of a shared library's code in memory, shared by every process, mapped at any address, because of address randomisation and because different programs load different sets of libraries.
+
+So the code must run without being modified. That is position-independent code, P I C, compiled with gcc's f pic or f P I C switch. Shared libraries must always be compiled this way; position-independent executables use f pie at compile time and pie at link time.
+
+References inside the module are easy: PC-relative addressing, fixed by the static linker.
+
+References to globals and functions that may live in another module need help: the module cannot know where that other module will be mapped.
+
+The key fact: the distance between a module's code segment and its data segment is a constant fixed at link time, wherever the module is loaded.
+
+The key idea: put the unknown addresses in a table in the data segment, which is writable and private to each process, and reach the table PC-relatively from the code.
+
+P I C data references: the global offset table, the G O T, CS APP figure 7.18, from lib vector dot s o.
+
+The picture. In the data segment, the G O T, with entries numbered from zero; entry 3 holds the address of addcnt. In the code segment, inside addvec, two instructions. First, a move from memory at the instruction pointer plus hex two zero zero eight b nine into r a x: that loads G O T entry 3, the address of addcnt. Second, add 1 to the int that r a x points to: addcnt plus plus, said as increment addcnt. And an arrow marks the fixed distance, hex two zero zero eight b nine, between that instruction and G O T entry 3, constant at run time.
+
+Four points. The G O T has one 8-byte entry per global object, variable or function, that the module references, and a relocation record for each. At load time the dynamic linker writes each entry with the absolute address of the object; each module that references globals has its own G O T. Code loads the address from the G O T entry PC-relatively, then dereferences it. And here addcnt is defined in lib vector dot s o itself, yet the compiler still used the general G O T path, because addcnt could be interposed by another module.
+
+P I C data references in real code. The C source: an extern int g, and a function get that returns g.
+
+The simplified Linux form, not compiler output. In a non-P I C executable, get is one RIP-relative load of g into the return register, then return. Compiled at optimisation level two with f P I C for a shared library, get first loads, RIP-relatively, g's G O T entry, which holds the address of g; then loads the int at that address; then returns.
+
+On this machine, real assembly from gcc 15.2 at optimisation level two, with or without f P I C, get is the same two loads: first, RIP-relatively, a pointer cell named refptr dot g; then the int it points to; then return. The pointer cell is defined in a read-only data section of its own, marked link-once discard, and it holds one 8-byte word: the address of g.
+
+Two readings. MinGW always reaches an external variable through a pointer cell, refptr dot g: the P E form of a G O T entry, merged across objects by the link-once discard marking. And f P I C changes nothing on P E: all x86-64 P E code is already RIP-relative.
+
+P I C function calls: the procedure linkage table and the G O T, CS APP figure 7.19.
+
+The picture has three pieces of code and two cells. The call site: a call to hex four zero zero five c zero, which is the call to addvec. The stub P L T entry 2, at hex four zero zero five c zero: an indirect jump through G O T entry 4; then, at hex four zero zero five c six, push the constant 1; then, at hex four zero zero five c b, jump to hex four zero zero five a zero. The stub P L T entry zero, at hex four zero zero five a zero: push the contents of G O T entry 1; then, at hex four zero zero five a six, an indirect jump through G O T entry 2, into the dynamic linker. The cells are G O T entry 4, and addvec in the shared object.
+
+The numbered arrows. One: the call goes to P L T entry 2. Two: the stub reads the slot, G O T entry 4. Three: on the first call, control goes on to P L T entry zero. Four: the resolver writes the address of addvec into G O T entry 4. And for later calls, G O T entry 4 leads straight to addvec.
+
+Three points. The P L T lives in the code segment: a 16-byte stub per called function. P L T entry zero jumps into the dynamic linker, and P L T entry 1 calls libc start main. The G O T lives in the data segment: entry zero holds the address of the dot dynamic section, entry 1 holds relocation information, entry 2 the dynamic linker's entry point; and entry 4 pairs with P L T entry 2 for addvec. Initially G O T entry 4 holds hex four zero zero five c six: the address of the second instruction of P L T entry 2.
+
+Lazy binding, step by step.
+
+The first call of addvec, in four steps.
+
+Step one. The program calls P L T entry 2 instead of addvec.
+
+Step two. The stub jumps indirectly through G O T entry 4. But G O T entry 4 still points to the next instruction of P L T entry 2, so control falls back into the stub.
+
+Step three. P L T entry 2 pushes the I D of addvec, which is 1, and jumps to P L T entry zero.
+
+Step four. P L T entry zero pushes G O T entry 1, the relocation information, and jumps through G O T entry 2 into the dynamic linker. The dynamic linker finds addvec, overwrites G O T entry 4 with its address, and jumps there.
+
+Every later call, in two steps. Control passes to P L T entry 2 as before. The indirect jump through G O T entry 4 now goes straight to addvec.
+
+The key idea. Lazy binding moves the cost of resolving a function from load time to its first call, and pays nothing for functions that are never called. After that, a call costs one extra indirect jump and memory reference.
+
+Lazy versus eager binding. Five points.
+
+Lazy binding, selected with the linker option z lazy, resolves a function at its first call, by the walk above. Startup pays only for the functions called.
+
+Eager binding resolves every jump slot at load time. It is selected with the linker option z now, which sets the flag BIND NOW in the dynamic section; or at run time with the environment variable L D BIND NOW set to 1; or with d l open's flag R T L D NOW. Startup pays for every function the module references, called or not.
+
+Why eager is common anyway. With full RELRO, which combines the linker options z relro and z now, the G O T is made read-only after loading, so an overwritten G O T entry cannot redirect a call. And errors for missing symbols appear at startup, not in the middle of a run. Some distributions link with z now by default; the lab's Makefile states both flags explicitly.
+
+The switch f no plt calls through the G O T directly, an indirect call through the function's G O T entry, with no P L T stub; it implies eager binding.
+
+And a design rule for an experiment: the gap between lazy and eager appears only when the executable references many functions it does not call.
+
+The P E contrast: the import address table, and no lazy binding. Real output, lab 07, task 2 part d, the Windows column.
+
+In prog d's main, the call at hex one four zero zero zero eight eight one four carries the bytes c seven, f f, f f, f f, and goes to hex one four zero zero zero eight seven e zero, labelled addvec. The next instruction loads, RIP-relatively, from a cell named fu 0 addcnt, with two leading underscores. And at hex one four zero zero zero eight seven e zero sits a stub generated by ld from the import library: a single indirect jump through the cell imp addvec, at hex one four zero zero zero f three six zero.
+
+Four points. Imp addvec is a slot of the import address table, the I A T, at hex one four zero zero zero f three six zero, which is the relative address hex f three six zero seen in the import listing.
+
+The I A T plays the G O T's role; the stub that jumps through imp addvec plays the P L T entry's role, without the second half that pushes an I D and jumps to P L T entry zero.
+
+The Windows loader fills every I A T slot before any code runs. That is always eager for ordinary imports, so no resolver stub is needed. Delay-loading is a separate, opt-in mechanism.
+
+And data: addcnt is reached through a pointer cell that MinGW's start-up code patches, a so-called pseudo-relocation, the cell fu 0 addcnt, because main 2 dot c was not compiled with the d l l import marking.
+
+Checklist for part eleven. You should be able to explain why shared code cannot be patched and what fact makes the G O T reachable; describe a G O T data access as two loads; say what refptr cells are on MinGW; draw P L T entries zero and 2 and G O T entries zero to 4 with their contents; walk through the first and a later call of addvec; contrast lazy and eager binding, with the ways to select each and why eager is common; and map the I A T and its stub onto the G O T and P L T.
+
+Part twelve. Library interpositioning, CS APP section 7.13, with worked example 7.
+
+Three moments. The picture is a timeline of three boxes.
+
+Compile time, done by the preprocessor. A local header named malloc dot h defines malloc of s as a macro that becomes mymalloc of s; the build adds the current directory to the include path. It sees the calls in recompiled source.
+
+Link time, done by the static linker. The linker option wrap malloc makes references to malloc resolve to a function named wrap malloc, with two leading underscores, and references to real malloc, also with two leading underscores, resolve to the real malloc. It sees every statically linked object.
+
+Run time, done by the dynamic linker. Setting L D PRELOAD to the shared object mymalloc dot s o, together with a lookup of malloc through d l sym with the handle R T L D NEXT, needs no rebuild at all. It sees every dynamic reference.
+
+Two points. The idea: intercept calls to a library function and run your own wrapper, which usually calls the real one. The uses: counting and tracing malloc or input and output, leak checkers, profilers, fault injection and sandboxing. And the later the moment, the more call sites it sees, and the less it needs from the program's build.
+
+Compile-time and link-time interpositioning, CS APP figures 7.20 and 7.21, in the form of list L 07 question 10 part a.
+
+Compile time. The local malloc dot h, found first because of the include-path switch, includes the standard library header, defines malloc and free as macros that become mymalloc and myfree, and declares those two. The file mymalloc c t dot c, compiled without the include-path switch so that it sees the real functions, defines mymalloc, which increments a malloc counter and calls the real malloc, and myfree, which increments a free counter and calls the real free. The build compiles mymalloc c t dot c, then compiles the program with the include-path switch and links it with that object.
+
+Link time. The file mymalloc l t dot c declares real malloc and real free, with the double-underscore prefix, and defines wrap malloc, which increments the malloc counter and calls real malloc, and wrap free, which increments the free counter and calls real free. The build compiles that file and the program, then links them with the wrap option for malloc and for free.
+
+The real relocation listing of prog dot o, abridged, shows two REL 32 entries: one at offset hex one three against malloc, one at offset hex four four against free.
+
+The reading. The wrap option acts on these undefined references: they resolve to wrap malloc and wrap free, while real malloc goes to the real one. It works on P E.
+
+Run-time interpositioning with L D PRELOAD, Linux only.
+
+The file mymalloc dot c defines a function named malloc itself, which wraps malloc in any program. Its order of operations. It keeps two statics: a pointer to the real malloc, and a per-thread busy flag, because fprintf may call malloc. If the real pointer is not yet set, it looks up the next malloc after itself with d l sym and R T L D NEXT. It calls the real malloc on the size. If the busy flag is clear, it sets it, prints the size and the returned pointer to standard error with fprintf, and clears it. It returns the pointer.
+
+The build compiles it at optimisation level two as a shared, position-independent object, linked with the d l library; then the program is run with L D PRELOAD set to that object.
+
+Four points. L D PRELOAD libraries are searched first, so their malloc interposes on libc's for every dynamic call site in the process: the program's and the libraries' own. R T L D NEXT finds the next definition in search order, which is the real one. The busy guard stops the recursion fprintf, malloc, fprintf, and so on; the lab instead prints from a destructor with the write system call. And this is Linux only, not run on this machine: P E has no equivalent of L D PRELOAD.
+
+Worked example 7: explain the counts. An original exercise of list L 07, question 10, since no book exercise covers interpositioning.
+
+The program, prog dot c, includes omitted. Main allocates a, room for 10 ints, with malloc; allocates b, 100 bytes, with malloc; makes c a copy of the string "hello" with strdup; frees a; allocates a again, room for 20 ints; prints c; frees a, b and c; and returns zero.
+
+The real runs, with no optimisation flag. The compile-time build prints hello, then: compile-time, malloc equals 3, free equals 4. The link-time build prints hello, then: link-time, malloc equals 5, free equals 4. The link-time build run with three arguments, a, b b and c c c, prints hello, then: link-time, malloc equals 8, free equals 4.
+
+Three questions. One: why does compile time count 3 mallocs but 4 frees? Two: where do link time's 2 extra mallocs come from, and why 3 more with three arguments? Three: what would L D PRELOAD on Linux see?
+
+Pause here and answer before you go on.
+
+The answers.
+
+One. The 3 mallocs written in main are renamed by the macro. Strdup's allocation happens inside the C runtime DLL, and is not renamed. But the free of c is written in main, so it is counted: 4 frees. Unbalanced counts are the hazard of compile-time wrapping.
+
+Two. The wrap option also rewrites MinGW's statically linked start-up code, which copies the argument vector with 1 plus argc mallocs. With no arguments argc is 1, so that is 2, and 3 plus 2 is 5. With three arguments argc is 4, so 5 start-up mallocs, and 3 plus 5 is 8. Strdup's call is still inside the DLL, so it is still not counted.
+
+Three. On Linux every dynamic reference binds to the preloaded malloc, including the one inside strdup and libc's own, for example the buffer for standard output. So expect a malloc count of at least 4. Not run here; the list marks it unverified.
+
+And the optimisation-level-two twist. Compiling prog dot c at level two to assembly and filtering for calls shows only four: the main hook, strdup, puts and free. Linking that object with the wrap options and running it prints hello, then: link-time, malloc equals 2, free equals 1. Real output.
+
+The reading: at level two gcc deletes malloc and free pairs whose memory is never used. Only the start-up mallocs and the free of c remain to be wrapped. Compile-time wrapping would survive, because mymalloc is opaque to the optimiser.
+
+Checklist for part twelve. You should be able to name the three interposition moments, the tool that does each, and what each sees; describe the compile-time macro and the link-time wrap and real names; describe an L D PRELOAD wrapper and its two traps, recursion and finding the real function; and explain every count in worked example 7, including the level-two result of 2 and 1.
+
+Part thirteen. Tools and build systems, CS APP section 7.14.
+
+Tools for manipulating object files. The slide lists commands in two blocks; here is what each one is for.
+
+The Linux block, for ELF. readelf has one option for the ELF header, which shows the file type, executable or dynamic, and the entry point; one for the sections; one for the segments; one for the symbol table; one for the relocations; and one for the dynamic section, which shows the NEEDED libraries, the run path and the BIND NOW flag. objdump has an option for the dynamic relocations, of the kinds JUMP SLOT and GLOB DAT. ldd shows which shared objects the loader would use. And L D DEBUG set to bindings traces symbol binding at run time, under glibc.
+
+The block that works in both formats, the GNU binutils. nm with demangling lists symbols with C plus plus names decoded. objdump with disassembly and relocations shows the code with its relocation entries. objdump's section-header option, and its private-header option, which on P E shows the headers and imports. Then size, strings, strip, ar's listing of members, and c plus plus filt, which turns underscore Z, 3, s u m, P, i, i back into sum of pointer to int and int.
+
+Three points. CS APP's own list of tools is ar, strings, strip, nm, size, readelf, objdump and ldd. A position-independent executable shows as type DYN in readelf's header listing. And on this machine every command in the second block was run; the first block needs Linux or WSL 2.
+
+The real size listing, in bytes, text then data then b s s then the total. main dot o: text 100, data 16, b s s zero, total 116, which is hex seven four. sum dot o: text 112, data zero, b s s zero, total 112, hex seven zero. prog dot exe: text 12,592, data 224, b s s 384, total 13,200, hex three three nine zero.
+
+Build systems and physical design. The CMake file, described: it requires CMake version 3.20 or later; declares a project called vec, in C; adds a static library target called vector built from addvec dot c and multvec dot c; gives that target the include directory, as a public property; adds an executable target prog built from main dot c; and links prog against vector, privately.
+
+Four points. A target carries its sources, its include paths and its link dependencies; the keywords PUBLIC, PRIVATE and INTERFACE decide what propagates to the targets that use it. CMake computes the link order from the dependency graph: the order rule, handled for you. SHARED libraries are built with f P I C automatically. And Lakos's physical design: components, which are pairs of a header and a source file; dependencies between them that form no cycles, called levelisation; and insulation of headers, to cut rebuild and link times. The rules file phrases a component as one header plus one C plus plus source file; the deck's example is in C, so its pairs are a header and a dot c.
+
+Checklist for part thirteen. You should be able to pick the tool for each question: sections, symbols, relocations, segments, dynamic dependencies, demangling; read a size listing; and describe the CMake targets that build a static library and link a program against it.
+
+Part fourteen. The empirical side: inspection, asking the linker, watching the dynamic linker, measuring binding cost, and testing link-level properties.
+
+Empirical one: an inspection workflow for any binary. Six questions, each with the Linux tool and the tool on this machine.
+
+What does this dot o define, and what does it need? On Linux, nm or readelf's symbol listing; here, nm or objdump's symbol table.
+
+Which places will be patched? On Linux, objdump with disassembly and relocations, or readelf's relocation listing; here, objdump in either form.
+
+Which archive member got linked, and why? Ask the linker for a map file, or for a trace; the same on both, since both use GNU ld.
+
+Which libraries at run time? On Linux, ldd or readelf's dynamic section; here, ldd or objdump's private headers.
+
+Lazy or eager, and is RELRO on? On Linux, readelf's dynamic section for the FLAGS entry, and its segment listing for the GNU RELRO segment; here, the imports are always eager.
+
+How are symbols bound at run time? On Linux, L D DEBUG set to bindings; here, no equivalent.
+
+Two points. Always confirm a prediction on the artefact itself: the deck's tables of symbols, relocations and imports were all read off real files with these tools. And a threat: output formats differ between binutils versions and between object formats. For example, nm prints W for an ELF COMDAT function and T on P E.
+
+Empirical two: ask the linker, with its trace option and link maps. Real output, paths shortened.
+
+Linking main 2 dot o with lib vector dot a and the trace option makes ld print every input file in the order it opens it: first the start-up object c r t 2 dot o, then c r t begin dot o, then main 2 dot o, then lib vector dot a, then lib mingw 32 dot a, lib g c c dot a, lib mingw e x dot a, lib m s v c r t dot a, lib kernel 32 dot a and more, 21 inputs in all.
+
+Linking with a map file produces a section titled "archive member included to satisfy reference by file", and its entry says: lib vector dot a's member addvec dot o was included because main 2 dot o referenced addvec. Further down, the map places that member's text, hex four zero bytes long, at hex one four zero zero zero one four six zero, and the symbol addvec at the same address.
+
+Four readings. The trace prints every input file in the order ld opens it, including the hidden start-up objects and the implicit libraries the driver adds. The map file answers "why is this in my binary?": each archive member pulled, the file and symbol that pulled it, and the final address and size of every input section. multvec dot o appears nowhere: the archive algorithm, observed. And use both when a link fails or a binary is unexpectedly large.
+
+Empirical three: watching the dynamic linker, Linux only. Commands only, for Linux and glibc, not run on this machine.
+
+L D DEBUG set to help lists the categories. Set to libs, it shows the library search paths tried. Set to bindings, it shows each symbol and the object that defines it. Set to statistics, it reports the relocations processed and the time spent; and it can be combined with L D BIND NOW equal to 1. readelf's dynamic section, filtered for NEEDED, RUNPATH and FLAGS, shows the dependencies, the run path and the binding flags. objdump's dynamic relocations, filtered for JUMP SLOT, list the lazily bound functions.
+
+Four points. Statistics reports, at exit, the number of relocations processed and the time spent relocating: the quantities of lab task 4 part a. Bindings shows interposition at work: which object each symbol bound to, and with L D PRELOAD, your library. Libs debugs "cannot open shared object file", the third message of motivation one. And record the glibc version, which ldd's version option prints: output and defaults change between versions.
+
+Empirical four: measuring lazy against eager startup, the method. Four parts.
+
+What to compare, lab task 4: a library with N functions; executables linked with z lazy and with z now; L D DEBUG statistics for the relocation count and time; and wall time measured with perf stat repeated 200 times, or with hyperfine without a shell and with 20 warm-up runs.
+
+What eager costs: one resolution per function the executable references. A program that references and calls only f 0 has one jump slot either way, so expect no gap there. The gap needs many references that are not called, or L D BIND NOW equal to 1, which also binds the libraries' own slots.
+
+The estimator: the median of at least 200 runs, with the spread, the interquartile range, I Q R; not the mean of a few runs. Vary N to see the trend.
+
+The threats: the page cache, so warm up; CPU frequency scaling and noise; process creation dominating the measurement; binary size differing between the variants; and distribution defaults, such as z now, silently overriding your flag. Check readelf's dynamic section for BIND NOW.
+
+Empirical five: eager import binding, measured on this machine.
+
+Windows binds every import at load time, so we can measure the cost of eager binding. The setup: a DLL, lib many dot d l l, with N functions; ref one dot exe imports f 0 only; ref all dot exe imports all N, but, run without arguments, calls only f 0.
+
+The results, four binaries, each with its imports, its median start-to-exit time in milliseconds, and its interquartile range.
+
+N equal to 5,000, ref one: 1 import, median 19.35 milliseconds, I Q R from 18.58 to 20.28.
+
+N equal to 5,000, ref all: 5,000 imports, median 19.78, I Q R from 19.03 to 20.65.
+
+N equal to 20,000, ref one: 1 import, median 19.49, I Q R from 18.73 to 20.34.
+
+N equal to 20,000, ref all: 20,000 imports, median 20.83, I Q R from 19.94 to 21.68.
+
+These are real measurements on this course's machine, the Intel Core i7-9750H, under Windows 11, with gcc 15.2 at optimisation level one: 300 interleaved runs of each binary after 20 warm-ups, timed from Python's subprocess module, with the programs in the c 07 source folder for binding.
+
+The reading. Binding 5,000 unused imports added about 0.4 milliseconds to the median start time, and 20,000 added about 1.3 milliseconds; at 5,000 the interquartile ranges overlap. A whole start and exit, timed this way, takes about 19 milliseconds: the binding cost is small next to process creation.
+
+Three threats. ref all dot exe is also larger, 1.2 megabytes and 4.1 megabytes against 0.26 megabytes, so part of the gap may be reading the bigger import tables and image, not binding alone. It is a laptop with no frequency pinning, and the interquartile ranges are about 1.7 milliseconds wide. And this is P E, not ELF lazy binding: repeat lab task 4 on Linux for the real lazy against eager comparison.
+
+Empirical six: testing link-level properties. Commands, with the ELF-only lines needing Linux. Five tests.
+
+A static-library test that nothing unexpected got linked: search nm's output on the static executable for multvec, and fail if it is found.
+
+A library that exports only its A P I, on ELF: compile with hidden visibility by default, mark the A P I functions with the visibility attribute set to default, and list the library's defined dynamic symbols with nm.
+
+A shared library with no undefined references left over: link it with the linker option no undefined, or z defs.
+
+O D R violations across translation units: compile with link-time optimisation and the warning option W odr.
+
+Old code that still needs f common: add the linker's warn common option.
+
+Four points. Treat symbol tables as testable output: a continuous-integration step can assert which symbols a library exports and which members a binary pulled. Hidden visibility shrinks the dynamic symbol table, avoids G O T and P L T indirection for internal calls, and prevents accidental interposition. No undefined turns a load-time "undefined symbol" into a link-time error. And W odr only sees what link-time optimisation sees; most O D R violations remain undiagnosed, so prevention, one definition in one header, beats detection.
+
+Checklist for part fourteen. You should be able to answer the six inspection questions with a tool on each platform; read a trace and a map entry; name the L D DEBUG categories and what each is for; design the lazy-against-eager experiment with its estimator and threats; quote this machine's four medians and the two gaps, about 0.4 and 1.3 milliseconds, with their caveats; and write, in words, five link-level tests.
+
+Part fifteen. Pitfalls, in four groups.
+
+Pitfalls one: definitions and declarations. Five of them.
+
+Defining, not declaring, variables in headers. An int count with no initialiser in a header included by two dot c files is a duplicate definition since gcc 10, and a silent shared variable before. The header should say extern int count.
+
+Defining a non-inline function in a header included twice: a duplicate symbol.
+
+Forgetting static on file-private helpers and globals: they collide with someone else's helper or count.
+
+Mismatched declarations across files, such as an extern pointer to int in one file against an array of ten ints in another, or int x against double x. The linker matches names only, never types.
+
+And "fixing" a multiple-definition error with f common: it restores the silent overwrite of motivation two.
+
+Pitfalls two: libraries and order. Five of them.
+
+Libraries before objects on the link line, for example the maths library before prog dot o: the archive is scanned while U is still empty.
+
+Circular dependencies between archives: one pass is not enough. Repeat the library, or use start group.
+
+Expecting a whole archive to be linked: only members that resolve something are pulled. A member whose only purpose is a constructor or a registration side effect is silently dropped; the linker option whole archive forces it in.
+
+Shipping a binary that finds a different shared object or DLL at run time than at link time: search paths, the r path, the DLL search order.
+
+And assuming f P I C is harmless everywhere: on ELF it adds G O T indirection for external data, so measure hot paths.
+
+Pitfalls three: C plus plus. Five of them.
+
+Calling C from C plus plus without extern C: "undefined reference to add of int, int", because the C plus plus side asked for underscore Z, 3, a d d, i, i.
+
+O D R violations: different inline or template definitions, or one class defined differently under different macros, such as N DEBUG or packing, linked silently. The behaviour changes with link order and optimisation level: in the worked example, a equals 1 and b equals 1; a equals 2 and b equals 2; and a equals 1 and b equals 2.
+
+Depending on the initialisation order of globals in different files. Use a function-local static instead: "construct on first use".
+
+d l sym with the name add on a C plus plus library without extern C: the exported name is mangled, so the lookup fails.
+
+And throwing exceptions or passing standard library objects across a shared-library boundary built with a different compiler or standard library: an A B I mismatch, not a link error.
+
+Pitfalls four: interposition and dynamic linking. Five of them.
+
+An L D PRELOAD malloc wrapper that calls printf, which calls malloc: infinite recursion. Report with the write system call, or use a re-entrancy guard.
+
+Compile-time wrapping counts only recompiled call sites: allocations inside libraries are invisible, so the malloc and free counts do not balance.
+
+Link-time wrapping and optimisation level two: the optimiser may delete the calls you meant to count.
+
+Static executables ignore L D PRELOAD: there is no dynamic linker.
+
+And reading "Linux" advice on Windows: P E has no P L T, no lazy binding of ordinary imports, and no L D PRELOAD; the chapter 7 tools need Linux or WSL 2.
+
+Checklist for part fifteen. You should be able to give, for each of the twenty pitfalls, the symptom and the fix; the support part on pitfalls repeats them as error and correction.
+
+Part sixteen. The in-class exercises. Five of them.
+
+In-class exercise 1: resolve the symbols.
+
+Two files. a dot c defines an int x equal to 7, a static int count with no initialiser, declares a function f, and its main returns f plus count. b dot c declares x as extern, defines an int count equal to 3, defines a static function helper that returns x, and defines f, which returns helper plus count.
+
+The task: list each file's symbols, global, external or local, with their section; then predict the exit status of compiling both files with gcc, running the program, and printing its exit status.
+
+Pause here and answer before you go on.
+
+The answer, file by file, with the nm letter.
+
+a dot o: x is global, in dot data, D. count is local, in dot b s s, lowercase b. f is external, U. main is global, in dot text, T.
+
+b dot o: x is external, U. count is global, in dot data, D. helper is local, in dot text, lowercase t. f is global, in dot text, T.
+
+There is no conflict, because a dot c's count is static. f returns 7 plus 3, which is 10; main adds its own count, which is zero. The exit status is 10, and the real run printed exit equals 10. Remove the static in a dot c and the link fails with multiple definition of count: real, with gcc 10 and later.
+
+In-class exercise 2: patch the call.
+
+After merging, the linker placed main's text at ADDR of s equal to hex four zero one zero zero zero, and sum at hex four zero one zero four zero. The relocation is at offset hex one three, with addend minus 4. A second entry patches a move of the address of array into the first-argument register, of type R x86-64 32 with addend zero, and array lands at hex four zero four zero two zero.
+
+Three questions. One: what 4 bytes does the linker write into the call? Two: check your answer the way the CPU will use it. Three: what bytes does it write for the address of array?
+
+Pause here and answer before you go on.
+
+The answers. One: refaddr equals hex four zero one zero zero zero plus hex one three, which is hex four zero one zero one three. The value equals hex four zero one zero four zero, minus 4, minus hex four zero one zero one three, which is hex two nine, stored little-endian as two nine, zero zero, zero zero, zero zero.
+
+Two: the call ends at hex four zero one zero one seven. The next PC plus hex two nine is hex four zero one zero four zero, which is sum. Correct.
+
+Three: hex four zero four zero two zero plus zero, stored as two zero, four zero, four zero, zero zero. An absolute 32-bit address only works if the program is linked below 4 gibibytes. That is one reason position-independent executables, and Windows images at hex one four zero zero zero zero zero zero zero, use RIP-relative addressing instead.
+
+In-class exercise 3: where does it go, and how big is the file?
+
+For each definition at file scope, give the section, the nm letter, and how many bytes it adds to the dot o file, under current gcc defaults. Part a: a static array of 100 doubles, t, with no initialiser. Part b: an int y equal to 3. Part c: a pointer to const char, s, initialised with "hi": the pointer, and the string. Part d: an int z with no initialiser.
+
+Pause here and answer before you go on.
+
+The answers. Part a: dot b s s, lowercase b, zero bytes of contents, and 800 bytes of memory at load time. Part b: dot data, uppercase D, 4 bytes. Part c: the pointer goes in dot data, uppercase D, 8 bytes plus a relocation entry, in a non-P I C build; in a position-independent ELF build it goes in dot data dot rel dot local. The string goes in dot ro data, or dot r data on P E: 3 bytes, with the terminating null. Part d: dot b s s, uppercase B, a strong definition under no-common; or C, COMMON, with f common. No file bytes either way.
+
+In-class exercise 4: order the libraries.
+
+foo dot c calls functions in lib x dot a and lib z dot a, and those call functions in lib y dot a. Otherwise each library's members are independent of each other.
+
+Part a: give a working command line. Part b: why does compiling foo dot c with lib y, then lib x, then lib z fail? Part c: now a member of lib y dot a also calls a function in lib x dot a that foo dot c does not use. What changes?
+
+Pause here and answer before you go on.
+
+The answers. Part a: foo dot c, lib x dot a, lib z dot a, lib y dot a, as in CS APP section 7.6.3, page 725. Both users come before lib y dot a; lib x and lib z can go in either order.
+
+Part b: when lib y dot a is scanned, U holds only foo dot c's references, none of them to lib y. The references added later by the members of lib x and lib z are never resolved.
+
+Part c: that function's member was not pulled when lib x dot a was scanned. Repeat it: foo dot c, lib x dot a, lib z dot a, lib y dot a, lib x dot a. Or use start group.
+
+In-class exercise 5: count the bindings.
+
+A dynamically linked Linux program references 40 functions from lib c dot s o and 3 from lib vector dot s o; one run calls only 12 of the 43, each at least once.
+
+Part a: with lazy binding, how many function resolutions does the dynamic linker perform for the executable's jump slots during that run? With z now? Part b: which G O T entries change after the first call to addvec, and what do they hold before and after? Part c: on Windows the same program imports 43 functions. How many does the loader bind?
+
+Pause here and answer before you go on.
+
+The answers. Part a: lazy, 12, one per function actually called, at its first call. Eager, all 43, at load time, before main.
+
+Part b: only addvec's slot, G O T entry 4 in figure 7.19. Before, it holds the address of the push instruction in addvec's own P L T entry. After, the address of addvec in the library.
+
+Part c: all 43, before any code runs. Ordinary P E imports are always bound eagerly.
+
+Checklist for part sixteen. You should be able to redo all five exercises without notes: the exit status 10; the bytes two nine, zero zero, zero zero, zero zero and two zero, four zero, four zero, zero zero; the four placements with their file sizes; the library orders; and the binding counts 12, 43 and 43.
+
+Part seventeen. The lab, the readings, the self-check questions, the summary and the next class.
+
+The lab brief. Lab 07, in the folder for lab 07, linking and loading. It is an original lab, because no model course has a public linking lab, built on CS APP chapter 7 and Stevanovic chapters 2, 5 to 9, and 12, with starter code and a Makefile. The rules file adds that there is no public graded lab to compare against.
+
+Tasks 1 and 2: build one source into lib vector dot a and lib vector dot s o; read the symbols and the relocations; hand-compute the patch for the call to addvec and match the bytes.
+
+Task 3: a duplicate-symbol puzzle. Predict four link lines, involving f common and archives, before running them.
+
+Task 4: lazy against eager binding, with a 5,000-function shared object, z lazy against z now, L D DEBUG statistics, and the ratio of startup times.
+
+Task 5: count malloc and free by compile-time, link-time with wrap, and run-time with L D PRELOAD interpositioning, and explain every count.
+
+Tasks 4 and 5 part c need Linux; the rest also runs under MSYS2. The exercises are in list L 07.
+
+The readings. CS APP third edition, chapter 7, Linking: sections 7.1 to 7.15, and in particular section 7.12, position-independent code, and section 7.13, interpositioning. Stevanovic, Advanced C and C plus plus Compiling, chapters 2 to 11: chapter 2, Simple Program Lifetime Stages; chapter 5, Working with Static Libraries; chapters 6 and 8, Designing Dynamic Libraries; chapter 7, Locating the Libraries; chapter 9, Handling Duplicate Symbols When Linking In Dynamic Libraries; chapter 10, Dynamic Libraries Versioning. Zhirkov, Low-Level Programming: chapter 5, Compilation Pipeline, and chapter 15, Shared Objects and Code Models. van der Linden, Expert C Programming: chapter 5, Thinking of Linking. Kerrisk, The Linux Programming Interface: chapters 41 and 42, on shared libraries. Lakos, Large-Scale C plus plus Software Design: chapter 3, Components; 4, Physical Hierarchy; 5, Levelization; 6, Insulation. Scott, Professional CMake: chapter 16, Target Types; 20, Libraries; 25, Installing.
+
+The exercises: list L 07, made of CS APP Practice Problems 7.1 and 7.2, Homework 7.6 to 7.12, and two original questions. Worked today: questions 1 to 11.
+
+The self-check questions. Twelve of them, each followed by the deck's answer.
+
+Question 1. Which section holds a static int x, an int y equal to 3, a pointer s to const char initialised with "hi", and the string literal itself?
+
+Pause here and answer before you go on.
+
+x goes in dot b s s, as a local. y goes in dot data. The pointer s goes in dot data in a non-P I C build, and in dot data dot rel dot local in a position-independent ELF build. "hi" goes in dot ro data, or dot r data on P E.
+
+Question 2. Why does putting the library before main dot o fail to resolve symbols that putting it after main dot o resolves?
+
+Pause here and answer before you go on.
+
+The archive is scanned while U is still empty, so no member is pulled; the references main dot o adds later are never resolved.
+
+Question 3. Compute the call displacement for a call at section offset hex two zero, with its field at hex two one, the section at hex four zero one one zero zero, and the target at hex four zero one zero zero zero.
+
+Pause here and answer before you go on.
+
+refaddr is hex four zero one one two one. Hex four zero one zero zero zero, minus 4, minus hex four zero one one two one, is minus hex one two five, which is hex f f f f f e d b, stored as the bytes d b, f e, f f, f f.
+
+Question 4. Why can't a shared library's code be patched at load time, like a static executable's data?
+
+Pause here and answer before you go on.
+
+The code pages are shared, read-only, by every process that maps the library, at possibly different addresses. Patching would turn them into private copies. Unknown addresses go into the per-process G O T instead.
+
+Question 5. Walk through the first and the second call to printf through the P L T with lazy binding.
+
+Pause here and answer before you go on.
+
+First call: the P L T entry; its indirect jump through G O T entry n falls through; it pushes the I D; it goes to P L T entry zero; the dynamic linker resolves printf, writes G O T entry n, and jumps there. Second call: the P L T entry; its indirect jump through G O T entry n goes straight to printf.
+
+Question 6. What does the loader do with dot b s s, and why is the memory size of the data segment larger than its file size?
+
+Pause here and answer before you go on.
+
+It maps zero-filled memory for it. Dot b s s has no bytes in the file, so the segment is larger in memory by the size of dot b s s.
+
+Question 7. What does extern C change in the object file? And what symbol name does a function f taking a long and a pointer to char get?
+
+Pause here and answer before you go on.
+
+It switches mangling off: the symbol is the plain C name. f of long and pointer to char is underscore Z, 1, f, l, P, c, as the real nm output showed.
+
+Question 8. Two translation units instantiate push back of the standard vector of int. Why is there no duplicate-symbol error?
+
+Pause here and answer before you go on.
+
+Implicit instantiations are emitted as COMDAT symbols, weak with the letter W on ELF; the linker keeps one copy and discards the rest.
+
+Question 9. Give one O D R violation the linker cannot detect.
+
+Pause here and answer before you go on.
+
+Two inline functions called version with different bodies in two translation units; or one struct defined differently under different macros.
+
+Question 10. Name the three interposition times and one use for each.
+
+Pause here and answer before you go on.
+
+Compile time, with a macro: instrument your own code. Link time, with wrap: wrap calls in all statically linked objects, for example to count allocations in a static binary. Run time, with L D PRELOAD: trace or replace malloc in an unmodified program.
+
+Question 11. Under no-common, which of CS APP's rules 1 to 3 can still apply, and to what?
+
+Pause here and answer before you go on.
+
+Only rule 1 for ordinary globals: any duplicate is an error. Rules 2 and 3 still apply to symbols marked with the weak attribute.
+
+Question 12. Why does wrap see MinGW's start-up malloc calls but not the one inside strdup?
+
+Pause here and answer before you go on.
+
+Wrap rewrites undefined references in the objects the static linker processes, including the statically linked C runtime start-up code. Strdup's call is inside the C runtime DLL, which is not being linked.
+
+The summary. Six statements.
+
+One. The linker resolves symbol references to unique definitions and relocates code and data to final addresses; it sees names and bytes, never types.
+
+Two. A relocatable ELF object has dot text, dot ro data, dot data, dot b s s, a symbol table and relocation entries; P E COFF has the same pieces under other names.
+
+Three. Resolution follows the strong and weak rules; since gcc 10, no-common makes duplicate uninitialised globals an error. Archives are scanned left to right with E, U and D, so order matters.
+
+Four. Relocation: PC-relative equals target plus addend minus place; absolute equals target plus addend. Check by hand against objdump.
+
+Five. Loading maps the segments, zero-fills dot b s s, and enters at start. Shared libraries use position-independent code together with the G O T for data, and the P L T together with the G O T for calls, with lazy or eager binding; d l open loads them at run time; and interposition happens at compile, link or run time.
+
+Six. C plus plus adds mangling, extern C, COMDAT-folded inline and template code, and the O D R, which the linker cannot check.
+
+The next class, class 08: the memory hierarchy and caches. Today the loader mapped segments "on demand": pages, and the memory below them, are the subject of the next classes. Why is a G O T load or a P L T jump cheap when hot and expensive when cold? Caches, locality, and the cost of a miss. And measuring memory performance uses the same discipline as today's startup timing: warm-up, repetitions, medians, and reading the artefact.
+
+Before next class: lab 07 tasks 1 to 3; list L 07 questions 1 to 9; and CS APP third edition chapter 6, The Memory Hierarchy, sections 6.1 to 6.7, as a preview.
+
+Checklist for part seventeen. You should be able to describe the five lab tasks and which need Linux; answer the twelve self-check questions without notes; and state the six-line summary.
+
+Support part one. Pitfalls, said as error and correction.
+
+The error is putting a definition, an int count with no initialiser, in a header included by two files. The correction is to declare it extern in the header and define it in exactly one dot c file.
+
+The error is defining a non-inline function in a header included twice. The correction is to put only the declaration in the header, or to make the function inline or static.
+
+The error is leaving file-private helpers and globals without static. The correction is to make them static, so they are local symbols that cannot collide.
+
+The error is believing the linker checks types, so that int x in one file and double x in another must be caught. The correction is to remember that resolution matches names only; keep one declaration in one shared header.
+
+The error is silencing a multiple-definition error with f common. The correction is to fix the definitions; f common brings back the silent overwrite, where an 8-byte store landed on x and y.
+
+The error is putting a library before the objects that use it on the link line. The correction is to place every archive after everything that references it, because when it is scanned U must already hold the references.
+
+The error is linking circularly dependent archives in one pass. The correction is to repeat the library, or wrap the group in start group and end group.
+
+The error is expecting every member of an archive to be linked, including one that exists only for a constructor or a registration side effect. The correction is the linker option whole archive, or a real reference to the member.
+
+The error is assuming the shared library found at run time is the one used at link time. The correction is to check the search paths, the r path and the DLL search order, with ldd and, on Linux, L D DEBUG set to libs.
+
+The error is calling a C library from C plus plus without extern C in its header. The correction is the guard that wraps the declarations in an extern C block when compiled as C plus plus.
+
+The error is two different bodies for the same inline function, or one class defined differently under different macros. The correction is one definition in one header, used everywhere; the linker keeps one copy silently, and link-time optimisation with W odr catches only some cases.
+
+The error is relying on the initialisation order of globals in different files. The correction is construct on first use, with a function-local static.
+
+The error is looking up a C plus plus function by its plain name with d l sym. The correction is to export it as extern C.
+
+The error is a preloaded malloc wrapper that calls printf. The correction is to report with the write system call, or to use a re-entrancy guard.
+
+The error is trusting compile-time wrapping counts to balance. The correction is to remember that allocations inside libraries, such as strdup's, are invisible to the macro.
+
+The error is counting calls through link-time wrapping in an optimised build. The correction is to check the assembly: at optimisation level two, gcc removed the malloc and free pairs whose memory was never used.
+
+The error is expecting L D PRELOAD to work on a static executable, or on Windows. The correction is that it needs a dynamic linker, and that P E has no equivalent.
+
+The error is computing a PC-relative displacement from the address of the field instead of the next instruction. The correction is the addend of minus 4: the field equals target, minus 4, minus refaddr.
+
+Support part two. The spoken fact sheet.
+
+Each item is framed for active recall. Pause after the name of the item, say the fact, then hear it.
+
+Item 1. The linker's two jobs. Symbol resolution, which binds each reference to exactly one definition; and relocation, which merges sections, assigns addresses and patches references.
+
+Item 2. The three kinds of object file. Relocatable, executable, and shared.
+
+Item 3. The relocatable ELF sections. Dot text for code; dot ro data for read-only data; dot data for initialised globals and statics; dot b s s for zero and uninitialised ones, size only; dot sym tab; dot rela dot text and dot rela dot data; dot str tab; framed by the ELF header and the section header table.
+
+Item 4. The three kinds of linker symbol. Global, defined here and visible; external, referenced here and defined elsewhere; local, static, defined and used only here. Automatic variables have none.
+
+Item 5. Strong and weak. Strong: functions and initialised globals. Weak: uninitialised globals under the old COMMON convention, and anything with the weak attribute.
+
+Item 6. The three rules. Two strong: error. One strong and weak ones: take the strong. Only weak: any of them.
+
+Item 7. The gcc 10 change. No-common is the default: an uninitialised global is a strong B symbol in dot b s s, so duplicates are errors.
+
+Item 8. The archive algorithm. Sets E, U and D, inputs left to right; an object always joins E; an archive member joins only if it defines something in U, repeated to a fixed point; U not empty at the end means undefined reference.
+
+Item 9. The PC-relative relocation. refaddr equals ADDR of s plus r dot offset; the field equals ADDR of r dot symbol, plus r dot addend, minus refaddr; the addend is minus 4 because the CPU adds the field to the next instruction's address.
+
+Item 10. The absolute relocation. The field equals ADDR of r dot symbol plus r dot addend.
+
+Item 11. The numbers of the worked relocations. CS APP: refaddr hex four zero zero four d f, value hex five, array bytes one eight, one zero, six zero, zero zero. This machine: hex six and hex one b nine b. Worked example 5: hex a and hex two two. Worked example 6: minus hex seven three e nine, bytes one seven, eight c, f f, f f. In-class exercise 2: hex two nine.
+
+Item 12. The data segment of CS APP figure 7.14. File size hex two two eight, memory size hex two three zero, so 8 bytes of dot b s s.
+
+Item 13. The start-up chain on Linux. start, then libc start main, then main, then exit. On MinGW, main C R T startup, then main, whose call to the main hook runs the constructors.
+
+Item 14. The G O T. A per-module table, in the writable data segment, of 8-byte absolute addresses, filled by the dynamic linker and reached PC-relatively from code.
+
+Item 15. The P L T. A 16-byte stub per called function, in the code segment. Entry zero enters the dynamic linker. The stub's G O T slot first points back into the stub, at its push instruction; after the first call, at the function.
+
+Item 16. Lazy against eager. Lazy resolves at first call and pays only for functions called; eager, with z now, resolves every referenced function at load time, and with full RELRO makes the G O T read-only.
+
+Item 17. The P E counterparts. Pointer cells named refptr for the G O T's data role; the import address table and a jump stub for the P L T; every import bound eagerly by the loader.
+
+Item 18. The three interposition moments. Compile time with a macro; link time with wrap and real names; run time with L D PRELOAD and d l sym with R T L D NEXT.
+
+Item 19. Worked example 7's counts. Compile time, 3 mallocs and 4 frees. Link time, 5 and 4; with three arguments, 8 and 4. Link time at optimisation level two, 2 and 1.
+
+Item 20. Mangling. Underscore Z, the length-prefixed name, the parameter codes: i int, d double, l long, P c pointer to char. Extern C turns it off.
+
+Item 21. The measured cost of eager import binding on this machine, the Intel Core i7-9750H with gcc 15.2 at optimisation level one. About 0.4 milliseconds for 5,000 unused imports and about 1.3 milliseconds for 20,000, against a start-and-exit of about 19 milliseconds.
+
+Support part three. The routines, described as order of operations.
+
+Routine one: inspect an object file. List its sections and check which have contents and relocations. List its symbols and classify each by letter: upper case global, lower case local, U undefined. Then list its relocations with the disassembly, and match each relocation to the placeholder bytes in the instruction it patches. The trap: on P E the names differ, dot r data and pointer cells, and nm's letters differ for COMDAT functions.
+
+Routine two: diagnose an undefined reference. Read the message for the referencing file, section and offset. Find who defines the symbol, with nm. Check that the definer comes after the user on the command line, and that the names agree, mangled against unmangled. Fix the order, add the missing library, or add the extern C guard. The trap: a circular dependency needs the library repeated.
+
+Routine three: diagnose a multiple definition. Find both definitions in the message. Decide which file should own the variable; make the header say extern; keep one definition; make private names static. The trap: f common hides the error and brings back the overwrite.
+
+Routine four: compute a PC-relative relocation. Take the section address and the entry's offset; add them to get refaddr. Take the target's address, add the addend, normally minus 4, and subtract refaddr. If the result is negative, write it as a 32-bit two's-complement word. Store it low byte first. Check: the address of the next instruction plus the value must equal the target.
+
+Routine five: run the archive algorithm. Start with E, U and D empty. Walk the inputs left to right. For an object, add it to E and move its references into U and its definitions into D. For an archive, pull any member that defines something in U, update the sets, and repeat over the members until nothing changes. At the end, U must be empty.
+
+Routine six: build and use a static and a shared library. For the static one, compile the sources, archive them with an index, and link the program with the library after the program's objects. For the shared one, compile as position-independent code, link the objects as a shared library, and link the program against it; at run time the loader must find the library. In CMake, declare a library target, static or shared, give it its public include directory, and link the executable target to it; CMake orders the link line and adds f P I C for shared libraries.
+
+Routine seven: interpose on malloc. At compile time, put a header named malloc dot h first on the include path that turns malloc into your function, and compile your function without that header. At link time, define wrap malloc calling real malloc and link with the wrap option. At run time, build a shared object that defines malloc, finds the real one with d l sym and R T L D NEXT on first use, and guards against re-entry; then run the program with L D PRELOAD. The trap: printing with printf from inside malloc recurses.
+
+Routine eight: measure the cost of binding. Build a library with N functions and two executables that reference one or all of them but call only one. On Linux, link them lazy and eager, and confirm the BIND NOW flag in the dynamic section. Warm up, then time at least 200 interleaved runs of each, and report the medians with their interquartile ranges, for several N. The trap: process creation and binary size dominate the gap.
+
+Support part four. The reading route and exercises. Addresses only.
+
+Start with CS APP third edition, chapter 7, Linking, sections 7.1 to 7.15. The deck cites these pages: section 7.6.1 with the foo 5 and bar 5 example, pages 718 to 719; Practice Problem 7.1, page 714; Practice Problem 7.2, page 720; Practice Problem 7.3, page 725, which is also where section 7.6.3 gives the ordering example of in-class exercise 4; Homework 7.6, pages 750 to 751; Homework 7.8, pages 751 to 752; Homework 7.10, pages 752 to 753; Homework 7.12, page 753; and the practice-problem solutions on page 754. Homework 7.7, 7.9 and 7.11 are also worked today, without page numbers in the deck.
+
+Then Stevanovic, Advanced C and C plus plus Compiling, chapters 2 to 11, with chapters 2, 5 to 10 named in part seventeen. Then Zhirkov, Low-Level Programming, chapters 5 and 15. van der Linden, Expert C Programming, chapter 5. Kerrisk, The Linux Programming Interface, chapters 41 and 42. Lakos, Large-Scale C plus plus Software Design, chapters 3 to 6. Scott, Professional CMake, chapters 16, 20 and 25.
+
+The exercises are list L 07: CS APP Practice Problems 7.1 and 7.2, Homework 7.6 to 7.12, and two original questions, on interpositioning and on C plus plus linkage. Today's worked examples map onto questions 1 to 11. Before next class: lab 07 tasks 1 to 3, list L 07 questions 1 to 9, and CS APP chapter 6, sections 6.1 to 6.7.
+
+Support part five. The self-test. Ten questions, each with a pause cue.
+
+Question 1. Which of the following get a symbol-table entry: a static local variable, an automatic local variable, a static function, an extern declaration that is used?
+
+Pause here and answer before you go on.
+
+All except the automatic variable. The static local and the static function are local symbols; the used extern is an undefined, external symbol.
+
+Question 2. Under the book's rules, an int x equal to 1 in one file and an uninitialised double x in another. What happens, and what happens under today's gcc?
+
+Pause here and answer before you go on.
+
+Book: rule two, the strong int wins, and the double's 8-byte stores overwrite whatever follows the int. Today: both are strong, so the link fails with multiple definition.
+
+Question 3. With two archives that depend on each other, why does one pass fail, and what are the two fixes?
+
+Pause here and answer before you go on.
+
+A member of the second archive adds a reference to the first archive after it has been scanned, and its member is never pulled. Repeat the first archive after the second, or wrap both in start group and end group.
+
+Question 4. Section at hex four zero zero four e zero, entry offset hex a, target at hex four zero zero four f eight, addend minus 4. What is the value?
+
+Pause here and answer before you go on.
+
+refaddr is hex four zero zero four e a; the value is hex a.
+
+Question 5. Why did the call to addvec in the static executable get a negative displacement?
+
+Pause here and answer before you go on.
+
+The linker placed the archive member's code before main in dot text, so the target is at a lower address than the call.
+
+Question 6. Why does one non-zero initialiser grow a 1-mebibyte static array's executable from 122,571 to 1,171,147 bytes?
+
+Pause here and answer before you go on.
+
+The array moves from dot b s s, which has no file bytes, to dot data, whose bytes are all stored in the file.
+
+Question 7. In figure 7.19, what does G O T entry 4 hold before and after the first call of addvec?
+
+Pause here and answer before you go on.
+
+Before: hex four zero zero five c six, the address of the push instruction in P L T entry 2. After: the address of addvec in the library.
+
+Question 8. Why does Windows need no resolver stub for ordinary imports?
+
+Pause here and answer before you go on.
+
+The loader fills every slot of the import address table before any code runs; binding is always eager.
+
+Question 9. In the version experiment, why does optimisation level two print a equals 1 and b equals 2?
+
+Pause here and answer before you go on.
+
+Each translation unit inlines its own body of version, so no call reaches the single copy the linker kept. Without optimisation both calls go to that one copy, and which copy survives depends on link order.
+
+Question 10. On this machine, about how much did binding 20,000 unused imports add to the median start time, and why is that not a pure binding cost?
+
+Pause here and answer before you go on.
+
+About 1.3 milliseconds, from 19.49 to 20.83. But the 20,000-import executable is also much larger, 4.1 megabytes against 0.26, so reading the bigger image and import tables is part of the gap.
+
+Support part six. The glossary. One sentence per term.
+
+Compiler driver: the program, gcc, that runs the preprocessor, the compiler, the assembler and the linker in turn.
+
+Relocatable object file: a dot o file of code and data that can be combined with others at link time.
+
+Executable object file: a file whose code and data can be copied into memory and run.
+
+Shared object: a library, dot s o or dot d l l, loaded and linked at load time or run time.
+
+ELF: the Executable and Linkable Format, used on Linux and BSD.
+
+P E COFF: the Windows object and executable format used for every real output today.
+
+Section: a named block of an object file, such as dot text or dot data, used by the linker.
+
+Segment: a contiguous chunk of an executable mapped by the loader with one set of permissions.
+
+Dot b s s: the section for zero-initialised and uninitialised data, which has a size but no file bytes.
+
+Symbol table: the list of symbols a module defines and references, with section, value and size.
+
+Global symbol: a symbol defined in a module and visible to others.
+
+External symbol: a symbol referenced in a module and defined elsewhere.
+
+Local symbol: a static function or variable, visible only in its own module.
+
+COMMON: the pseudosection for uninitialised globals not yet allocated, under the old default.
+
+Strong symbol: a function or initialised global.
+
+Weak symbol: an uninitialised global under the old default, or a symbol with the weak attribute.
+
+No-common: the gcc 10 default that makes uninitialised globals strong definitions in dot b s s.
+
+Static library: an archive of object files with an index, from which the linker pulls only needed members.
+
+Relocation entry: a record of offset, type, symbol and addend that tells the linker where and how to patch a reference.
+
+PC-relative relocation: a patch whose value is the distance from the next instruction to the target.
+
+Absolute relocation: a patch whose value is the target's address plus the addend.
+
+Addend: the constant part of a relocation expression, minus 4 for a PC-relative call field.
+
+Entry point: the address of the first instruction the loader runs, start on Linux, main C R T startup on MinGW.
+
+Loader: the operating-system code that maps an executable's segments, sets up the stack and jumps to the entry point.
+
+Dynamic linker: the program, l d linux dot s o on Linux, that loads shared libraries and resolves references to them.
+
+Position-independent code: code that runs unmodified at any address, using PC-relative addressing and the G O T.
+
+Global offset table: a per-module table of absolute addresses in the data segment, filled by the dynamic linker.
+
+Procedure linkage table: the stubs in the code segment through which calls to shared-library functions go.
+
+Lazy binding: resolving a function's address at its first call.
+
+Eager binding: resolving every referenced function at load time.
+
+RELRO: relocation read-only, which makes the G O T read-only after loading.
+
+Import address table: the P E table of imported addresses that the Windows loader fills before code runs.
+
+Interpositioning: intercepting calls to a library function with a wrapper, at compile, link or run time.
+
+Name mangling: encoding a C plus plus function's parameter types into its symbol name.
+
+Extern C: the C plus plus linkage specification that turns mangling off.
+
+COMDAT: a "keep one" section or group for inline functions and template instances, of which the linker keeps one copy.
+
+One-definition rule: the rule that all copies of an inline function, template or class must be identical across translation units.
+
+Link map: the file ld writes on request, listing each archive member pulled, who pulled it, and where every section landed.
+
+Support part seven. The whole topic in five lines.
+
+One. The compiler leaves holes and notes; the linker resolves every name to one definition and patches the holes, knowing names and bytes, never types.
+
+Two. Resolution: strong beats weak, two strong is an error, and since gcc 10 every plain global is strong; archives are scanned left to right, so libraries go after their users.
+
+Three. Relocation is arithmetic: PC-relative equals target plus addend minus place, with an addend of minus 4; absolute equals target plus addend.
+
+Four. Shared libraries run anywhere through position-independent code: data through the G O T, calls through the P L T, bound lazily or eagerly; Windows uses pointer cells and an eagerly filled import table.
+
+Five. You can intercept a library at compile, link or run time, and in C plus plus the linker keeps one copy of every inline and template function, so the one-definition rule is yours to keep.

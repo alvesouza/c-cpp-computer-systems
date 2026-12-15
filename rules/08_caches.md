@@ -2,7 +2,7 @@
 
 > **Class** - 08 (deck: Aula/class-08/class-08-caches.pdf; lab: Labs/lab-08-caches/)
 > **Main book** - CS:APP3e Ch. 6 *The Memory Hierarchy* (§6.1–6.7; §6.4 *Cache Memories*, §6.5 *Writing Cache-Friendly Code*, §6.6 *Putting It Together: The Impact of Caches on Program Performance*)
-> **Other refs** - Hennessy & Patterson 6e Ch. 2 *Memory Hierarchy Design*, App. B *Review of Memory Hierarchy*; Stallings COA 8e Ch. 4 *Cache Memory*, Ch. 5 *Internal Memory Technology*; Guntheroth *Optimized C++* Ch. 2 *Computer Behavior Affecting Optimization*; U. Drepper, "What Every Programmer Should Know About Memory" §§2–6 (free: https://people.freebsd.org/~lstewart/articles/cpumemory.pdf); Fabian *Data-oriented design* (on disk, not in the syllabus)
+> **Other refs** - Hennessy & Patterson 6e Ch. 2 *Memory Hierarchy Design*, App. B *Review of Memory Hierarchy*; Stallings COA 8e Ch. 4 *Cache Memory*, Ch. 5 *Internal Memory Technology*; Guntheroth *Optimized C++* Ch. 2 *Computer Behavior Affecting Optimization*; U. Drepper, "What Every Programmer Should Know About Memory" (on disk) §2 *Commodity Hardware Today*, §3 *CPU Caches*, §6 *What Programmers Can Do* (free: https://people.freebsd.org/~lstewart/articles/cpumemory.pdf); Bakhvalov *Performance Analysis and Tuning on Modern CPUs* 2e Ch. 3 *CPU Microarchitecture* (memory hierarchy), Ch. 8 *Optimizing Memory Accesses*; Herlihy et al. *The Art of Multiprocessor Programming* 2e App. B *Hardware basics* (caches, locality; Exercises B.3–B.4); Fabian *Data-oriented design* (on disk, not in the syllabus)
 > **Model course** - Harvard CS 61 Unit 5 (Storage: §1.5–1.6, Ch. 6); CMU 15-213 *Memory Hierarchy* (§6.1–6.3) and *Cache Memories* (§6.4–6.7) lectures; CMU Cache Lab
 
 ---

@@ -1,0 +1,139 @@
+Class 10. Exceptions, the Kernel and Virtual Memory. File 2 of 6: Part four, the translation mechanism.
+
+Math is spoken, code and assembly are described as the order of operations and never read, and hexadecimal values are spelled in words after the word hex. Observed numbers come from this course's Windows x86-64 machine with MSYS2 GCC 15.2 at optimisation level two; Linux-only programs are described, not run here.
+
+Part four. The translation mechanism.
+
+This part covers CS APP sections 9.6 and 9.7: notation and the basic split, translation with a single-level table, why a flat table is too big, multi-level tables, how many bits per level, x86-64's four levels, what one entry covers, canonical addresses, a split by hand, the page table entry format and its bits, the rule that permissions combine along the walk, the TLB, TLB reach and huge pages, context switches and stale entries, and how the cache lookup runs in parallel with translation.
+
+Notation and the basic split, CS APP section 9.6 and figure 9.11. The symbols, read as a list. N equals 2 to the n is the number of virtual addresses. M equals 2 to the m is the number of physical addresses. P equals 2 to the p is the page size in bytes. VPO and VPN are the virtual page offset and the virtual page number. PPO and PPN are the physical page offset and the physical page number. TLBI and TLBT are the TLB index and the TLB tag.
+
+The proposition. With pages of P equals 2 to the p bytes, a virtual address splits as the VPN times 2 to the p, plus the VPO. A physical address splits as the PPN times 2 to the p, plus the PPO. And translation keeps the offset: the PPO equals the VPO.
+
+The derivation, in four steps. One: pages are aligned on multiples of 2 to the p, so the byte's position inside its page is the low p bits; the VPO is the virtual address modulo 2 to the p. Two: the page's number is the rest; the VPN is the virtual address shifted right by p, and it has n minus p bits. Three: a virtual page is mapped to a whole physical page of the same size, byte for byte, so position k in the virtual page goes to position k in the physical page. Four: hence only the VPN to PPN step needs a table, and the PPN has m minus p bits.
+
+Translation with a single-level page table, CS APP figure 9.12. The virtual address is drawn as two fields: the VPN, of n minus p bits, and the VPO, of p bits. The page-table base register, C R 3 on x86, points to the start of the table. The VPN is used as an index into it, selecting one entry, which holds a valid bit, a PPN and permissions. If valid is 0, it is a page fault. Otherwise the PPN, of m minus p bits, becomes the top of the physical address, and the VPO is copied unchanged to become the PPO, of p bits.
+
+The hit, figure 9.13 a, in five hops. The CPU sends the virtual address to the MMU. The MMU requests the PTE from memory. Memory returns it. The MMU sends the physical address to memory. Memory returns the data.
+
+The fault, figure 9.13 b. The PTE is invalid, so the MMU raises an exception. The handler swaps pages. The instruction restarts, and now hits.
+
+Proposition: a flat table is far too big for 64-bit spaces. A single-level table has 2 to the n minus p PTEs; with s-byte PTEs it occupies s times 2 to the n minus p bytes, per process, whether or not the pages are used.
+
+The derivation; CS APP practice problem 9.2 asks for the PTE count. Step one: one PTE per virtual page, and there are N over P pages, which is 2 to the n over 2 to the p. Step two: the VPN indexes the table directly, so every slot must exist, even for unallocated pages. Step three, for x86-64: n equals 48, p equals 12, s equals 8. So 2 to the 36 entries times 8 bytes gives 2 to the 39 bytes, which is 512 gibibytes, per process.
+
+Small cases from practice problem 9.2, which is list L10, question 3. With n equals 12 and 1 K pages, 4 PTEs. With n equals 16 and 16 K pages, 4 PTEs. With n equals 24 and 2 M pages, 8 PTEs. With n equals 36 and 1 G pages, 64 PTEs.
+
+The key idea: real address spaces are sparse, code at the bottom, stack at the top, nothing in between. Table memory should scale with what is used, not with N.
+
+Multi-level page tables, CS APP section 9.6.3. Split the VPN into k fields. Field 1 indexes a level-1 table whose entries point to level-2 tables, and so on; the last level holds the PPN. A null entry at level 1 means no level-2 table exists for that whole chunk of address space. Only the top table must always be in memory; lower tables are created as regions are used, and could even be paged out.
+
+CS APP's example uses 4 kibibyte pages, 32-bit virtual addresses, and two levels; each level-1 entry covers a 4 mebibyte chunk.
+
+The figure shows a level-1 table of seven entries. Entries 0 and 1 point to page tables 0 and 1. Entries 2 to 5 are null. Entry 6 points to page table 6. Each of the three level-2 tables holds PTEs. A brace marks the null entries as a gap: no tables at all.
+
+Proposition: how many bits per level, and how many levels. If every table is exactly one page of 2 to the p bytes, and a PTE has s equals 2 to the e bytes, then each level resolves b equals p minus e bits of the VPN, and the number of levels k is the ceiling of n minus p, over b.
+
+The derivation, in four steps. One: a one-page table holds 2 to the p over 2 to the e entries, which is 2 to the p minus e, so its index has b equals p minus e bits. Two: the VPN has n minus p bits, and each level consumes b of them, so k is the ceiling of n minus p over b. Three, for x86-64: p equals 12 and s equals 8, so e equals 3, giving b equals 9, and 512 entries per table. Then k equals 48 minus 12, over 9, which is 4. That is where the split 9, 9, 9, 9, 12 comes from. Four, from MOS, Modern Operating Systems, problem 3.17, which is list L10, question 8: p equals 14 and s equals 4, so b equals 12. With 38-bit virtual addresses, 38 minus 14 is 24, which is 12 plus 12: two levels, each table one page.
+
+Why one page per table? The kernel allocates frames one page at a time; a table that fills a frame wastes nothing, and it can be found with a PPN alone.
+
+x86-64: a four-level page table. The 48-bit virtual address is drawn as five fields: the L4 index, 9 bits; the L3 index, 9 bits; the L2 index, 9 bits; the L1 index, 9 bits; and the offset, 12 bits. Bits 63 to 48 copy bit 47. C R 3 points to the L4 table; each table holds 512 PTEs; each points to the next; the L1 entry points to the 4 kibibyte data page.
+
+Three facts. Each table is one 4 kibibyte page holding 512 eight-byte entries: 9 index bits per level, and 4 times 9 plus 12 equals 48. Unused regions cost nothing below the first level: a null L4 entry covers 512 gibibytes of address space. And a full walk is four dependent memory loads before the data load itself; CS APP section 9.7.1 covers the Core i7 case.
+
+What one entry covers, and what each level is called. Read the levels from the top, each with its virtual address bits, the name this deck and WeensyOS use, Intel's name, Linux's name from CS APP figure 9.25, and what one entry maps.
+
+Bits 47 to 39: this deck's L4, the top. Intel calls it the PML4. Linux calls it the page global directory. One entry maps 512 gibibytes.
+
+Bits 38 to 30: L3. Intel's page directory pointer table. Linux's page upper directory. One entry maps 1 gibibyte.
+
+Bits 29 to 21: L2. Intel's page directory. Linux's page middle directory. One entry maps 2 mebibytes.
+
+Bits 20 to 12: L1, the leaf. Intel and Linux both call it the page table. One entry maps 4 kibibytes.
+
+Bits 11 to 0: the offset.
+
+The coverage per entry at a level is 2 to the 12 plus 9 j bytes, where j is the number of levels below it: 2 to the 39, 2 to the 30, 2 to the 21 and 2 to the 12. The 2 mebibyte and 1 gibibyte rows are exactly the huge-page sizes: a huge page is a walk that stops one or two levels early.
+
+The pitfall: CS APP numbers the levels the other way round. Its L1 page table is the top, indexed by VPN 1 and pointed to by C R 3, and its L4 is the leaf. Check the convention before reading any index.
+
+Canonical addresses: why the user range ends below 2 to the 47. The hardware uses 48 of the 64 bits. A virtual address is canonical if bits 63 to 48 all equal bit 47; any other address faults, with a general protection fault, not a page fault.
+
+That leaves two halves of 2 to the 47 bytes, 128 tebibytes, each. The lower half runs from zero up to hex seven f f f, f f f f, f f f f. The upper half runs from hex f f f f, eight zero zero zero, zero zero zero zero, zero zero zero zero, up to sixteen f's, the top of the space. Between them is a non-canonical hole, where every access faults.
+
+Operating systems give the lower half to user space and keep the upper half for the kernel, mapped into every process without the U bit. Observed here: Windows reports user virtual addresses up to hex seven f f f, f f f e, f f f f, inside the lower half.
+
+The split by hand: hex seven f one two, three four five six, seven a b c. Write the 48 bits in groups of 9, 9, 9, 9 and 12; the deck checked this with calc dot py in the scratch folder.
+
+The first group is zero one one one one one one one zero, which is 254. The second is zero zero one zero zero one zero zero zero, which is 72. The third is one one zero one zero zero zero one zero, which is 418. The fourth is one zero one one zero zero one one one, which is 359. The last twelve bits are one zero one zero, one zero one one, one one zero zero, which is hex a b c.
+
+The walk then has three steps. Read L4 entry 254 of the table at C R 3: it gives the L3 table's frame. Read L3 entry 72, then L2 entry 418, then L1 entry 359: that gives the data page's PPN. The physical address is the PPN times 4096, plus hex a b c. The offset never changes.
+
+In C, with the virtual address held as an unsigned 64-bit integer, the index for level l, where l runs from 1 at the leaf to 4 at the top, is the address shifted right by 12 plus 9 times l minus 1, then masked with hex one f f, which keeps 9 bits. The offset is the address masked with hex f f f, which keeps 12 bits.
+
+The pitfall on this frame: the index bits come from the virtual address; the frame numbers you follow are physical. The kernel must keep a way to reach page-table pages by a virtual address of its own. Linux maps all of physical memory; WeensyOS uses an identity map.
+
+The PTE format, Core i7, CS APP figures 9.23 and 9.24. Read the 64 bits from the top. Bit 63 is XD, execute disable. Bits 62 to 52 are unused. Bits 51 to 12 are the physical base address, 40 bits. Bits 11 to 9 are unused. Then single bits: bit 8, G, global. Bit 7, PS, page size, or zero. Bit 6, D, dirty. Bit 5, A, accessed. Bit 4, C D, cache disable. Bit 3, W T, write-through. Bit 2, U S, user or supervisor. Bit 1, R W, read or write. Bit 0, P, present.
+
+Four notes. Upper levels, L4 to L2 here, point to a 4 kibibyte child table; the leaf points to a 4 kibibyte page. Both store a 40-bit PPN, so tables and pages are 4 kibibyte-aligned. Bit 7 is PS, page size, in upper levels; D, dirty, and G, global, are meaningful in the leaf. With P equals 0, the other 63 bits are free for the kernel; CS APP says they are available for the operating system, for example the page table location on disk.
+
+And the rules file's macros, described: present is the value hex one; writable is hex two; user is hex four; no-execute is a 1 shifted left by 63, the top bit; and the address extraction masks the entry with hex zero zero zero, then ten f's, then zero zero zero, which keeps bits 12 to 51.
+
+PTE bits that matter. Eight bits, each with its meaning and who uses it.
+
+P, present: the entry is valid; otherwise any access faults. The kernel uses it for demand paging and swap.
+
+R W: zero means read-only. Used for copy-on-write and for constant sections.
+
+U S: zero means kernel only. Used to isolate the kernel's own mappings.
+
+A, accessed: set by hardware on any access. Used for page replacement, the clock algorithm.
+
+D, dirty: set by hardware on a write. Used to write back only dirty pages.
+
+XD or NX: no instruction fetch. Used so that the stack and heap are not executable.
+
+PS, page size: the entry maps a huge page directly. Used for 2 mebibyte and 1 gibibyte pages.
+
+G, global: keep the entry in the TLB across C R 3 switches. Used for kernel mappings.
+
+Two notes. The PPN field plus these bits fit in one 64-bit word: the low 12 bits of a page address are always zero, so the flags live there. And WeensyOS names three of them PTE P, PTE W and PTE U: you set exactly these three for user pages.
+
+Proposition: permissions are the AND along the walk. A user-mode access to a virtual address succeeds if and only if every PTE on its walk has P equals 1 and U equals 1. A store additionally needs W equals 1 at every level. An instruction fetch needs NX equals 0 at every level.
+
+Why, from CS APP's field descriptions in figure 9.23, in four steps. One: an upper-level R W bit gives, in the book's words, read-only or read-write access permission for all reachable pages; U S and XD are described the same way. Two: so one restrictive bit at L3 restricts all 2 to the 30 bytes below it, whatever the leaf says. Three: P equals 0 anywhere ends the walk, because there is no next table to read. Four: any failed check raises exception 14 with an error code, which says whether the page was present, whether it was a write, and whether it came from user mode, and the handler reads it.
+
+The pitfall: the classic WeensyOS bug is a perfect leaf PTE with PTE U set, but an intermediate entry without it. Every user access faults. The rules file lists this under its common pitfalls.
+
+The TLB: caching translations, CS APP section 9.6.2. The figure: the CPU sends a virtual address to the TLB, which maps a VPN to a PTE. On a hit, the physical address goes on to the L1 cache, which is physically tagged. On a miss, the MMU does a page walk of four loads, which may themselves hit in the cache, and then proceeds to the cache. The VPN is split into a tag, TLBT, and a set index, TLBI, of log base 2 of the number of sets bits.
+
+Three facts. The TLB is a small set-associative cache of PTEs, indexed by virtual page number: the low bits of the VPN select a set, the rest is the tag. On a hit, the MMU gets the PTE from the TLB, with no memory access. On a miss, it walks the page table and installs the PTE, possibly evicting another. And the TLB holds permission bits too, so the protection check also costs nothing on a hit.
+
+TLB reach and huge pages. The definition: TLB reach equals the number of entries times the page size. It is the memory you can touch at random without a TLB miss.
+
+The Core i7 figures from CS APP figure 9.21, in two rows. The L1 data TLB has 64 entries, 4-way: its reach is 256 kibibytes with 4 kibibyte pages, and would be 128 mebibytes if every entry held a 2 mebibyte page. The L2 unified TLB has 512 entries, 4-way: its reach is 2 mebibytes with 4 kibibyte pages, and would be 1 gibibyte with 2 mebibyte pages.
+
+Three consequences. The L2 TLB reaches 2 mebibytes with 4 kibibyte pages, less than the 8 megabyte L3 cache of the same chip. So random access over a few mebibytes can hit in the cache and still miss in the TLB.
+
+A 2 mebibyte page sets PS in the L2 entry: the walk is three loads, the offset is 21 bits, and one TLB entry covers 512 times more.
+
+Observed here: Windows reports a large page minimum of 2097152 bytes. On Linux, there are transparent huge pages and hugetlbfs; these are described, from Love chapter 12 and the Linux Programming Interface, and not run here. On Windows, large-page allocation needs a privilege the default user lacks.
+
+Context switches, stale entries and the TLB. The TLB caches translations of one address space. Loading another process's table into C R 3 makes those entries wrong.
+
+On plain x86-64, writing C R 3 flushes all non-global entries. Kernel mappings, identical in every process, set G and survive; CS APP figure 9.24 describes the G bit as: don't evict from TLB on task switch.
+
+PCID, process-context identifiers, tags entries with an address-space ID, so a switch need not flush.
+
+Changing a PTE does not update the TLB. The kernel must invalidate the stale entry, with the invalidate-page instruction, said "in-v-l-page", or reload C R 3. On a multicore machine it must also tell the other cores that may cache it: a TLB shootdown, done with inter-processor interrupts.
+
+The key idea: every context switch has a hidden cost after the switch itself. The new process starts with a cold, or partly cold, TLB and caches. Measure it; do not assume it.
+
+Integrating caches and virtual memory: translate and look up in parallel. The proposition, from an aside in CS APP section 9.7.1. If a physically tagged L1 cache uses only offset bits to choose its set, the lookup can start before translation finishes. This holds if and only if the number of sets times the block size is at most the page size; equivalently, the cache size is at most the associativity times the page size.
+
+The derivation for the Core i7, in four steps. One: P is 4 kibibytes, so the VPO is 12 bits, and it equals the PPO. Two: the L1 data cache is 32 kilobytes, 8-way, with 64-byte blocks; 32768 divided by 8 times 64 gives 64 sets. That is 6 block-offset bits plus 6 set-index bits, 12 bits in all. Three: all 12 bits are in the VPO, so the cache selects the set and reads 8 tags while the TLB produces the PPN; the PPN is then compared with the tags. Four: 64 times 64 is 4096, which is P, and 32 kibibytes is 8 times 4 kibibytes. In the book's words, no accident.
+
+The consequence: a larger L1 at 4 kibibyte pages needs more ways, not more sets.
+
+You should be able to derive the VPN and VPO split and why the offset is not translated; compute the size of a flat table, 512 gibibytes per process on x86-64; derive b equals p minus e and the number of levels, and get 9, 9, 9, 9, 12; say what one entry covers at each level and the names Intel and Linux use; explain canonical addresses; split an address into its four indices by hand; read the PTE format and the eight bits that matter; state and justify the AND-along-the-walk rule; define the TLB, its reach, and the effect of huge pages; say what C R 3 reload, the G bit, PCID, invalidate-page and a shootdown do; and derive the condition for parallel cache lookup on the Core i7.

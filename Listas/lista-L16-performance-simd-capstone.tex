@@ -90,9 +90,9 @@
 {\footnotesize\noindent\textbf{Instructions.} Eleven exercises on Unit 16 (\texttt{rules/16\_performance-simd-capstone.md},
 deck \texttt{Aula/class-16/class-16-performance-simd-capstone.tex}): cycles per element (CPE), optimization blockers,
 latency and throughput bounds, reassociation, branch-free code, load--store interactions, roofline, loop dependences and
-SIMD intrinsics. Ten are real book exercises (CS:APP 3e ch.~5, H\&P 6e ch.~4), reproduced verbatim from the PDFs; whatever a
-statement refers to (a figure, a table, an earlier problem, a listing) follows it in a \emph{Referenced material} block.
-Question 11 is original (no book on disk has an intrinsics exercise). \texttt{Listas/check/L16-check.py} reproduces every
+finding SIMD opportunities. All eleven are real book exercises (CS:APP 3e ch.~5, H\&P 6e ch.~4, Bakhvalov 2e ch.~9),
+reproduced verbatim from the PDFs; whatever a statement refers to (a figure, a table, an earlier problem, a listing)
+follows it in a \emph{Referenced material} block. \texttt{Listas/check/L16-check.py} reproduces every
 number in the solutions; every complete program is in \texttt{Listas/check/L16/} and was compiled and run on this machine
 (\machine) with \texttt{run.ps1}. Timings there are TSC ticks converted to core cycles with a calibration loop; they vary
 by several per cent from run to run, so read them as ratios, not as exact values. Difficulty: Questions 1--3 basic,
@@ -672,7 +672,7 @@ store; the book's 0.127 is 8 bytes per cycle on Linux. Two compiler facts surfac
 \end{sol}
 
 % =============================================================================
-\bloco{3}{Data-level parallelism and SIMD}{H\&P ch.~4, intrinsics \,\textbullet\, Questions 9--11}
+\bloco{3}{Data-level parallelism and SIMD}{H\&P ch.~4, Bakhvalov ch.~9 \,\textbullet\, Questions 9--11}
 
 % ---------------------------------------------------------------- Q9
 \questao{Roofline for an FDTD kernel (H\&P Exercise 4.12)}
@@ -822,80 +822,56 @@ dependences).}
 \end{sol}
 
 % ---------------------------------------------------------------- Q11
-\questao{A dot product in AVX2 intrinsics, against its bounds}
-\origem{original exercise on SIMD intrinsics and the latency/throughput bounds, built on
-\texttt{rules/16\_performance-simd-capstone.md} (``SIMD'', ``Intrinsics'', ``Breaking dependency chains''), deck
-frames ``SIMD: one instruction, many lanes'', ``Auto-vectorization: help the compiler'' and ``Intrinsics: AVX2 + FMA
-saxpy'', CS:APP \S5.9 and the Web Aside OPT:SIMD (p.~582), and Agner Fog, manual 3, \S11.9, Table 11.1, p.~155.}
-
-Consider \texttt{float dot\_scalar(const float *x, const float *y, long n)}, which returns
-$\sum_{i<n} x_iy_i$ with one accumulator \texttt{s += x[i] * y[i]}. The target is an Intel Core i7-9750H (Skylake
-family): floating-point add, multiply and FMA have latency 4 and run on two ports (0 and 1), and two ports (2 and 3) can
-each start one load per cycle.
-\begin{enumerate}[label=\alph*.]
-  \item Write \texttt{dot\_avx2} with four \texttt{\_\_m256} accumulators updated by \texttt{\_mm256\_fmadd\_ps}, 32
-  elements per iteration, a reduction of the eight lanes at the end, and a scalar tail, correct for any $n$.
-  \item Give the lower bound in cycles per element for (i) \texttt{dot\_scalar}, (ii) a scalar version with four
-  accumulators \texttt{s0..s3} (separate multiply and add), (iii) \texttt{dot\_avx2}. Say which resource sets each bound.
-  \item gcc~15 at \texttt{-O3 -mavx2 -mfma} reports ``loop vectorized using 32 byte vectors'' for \texttt{dot\_scalar}.
-  Does that make it as fast as \texttt{dot\_avx2}? What would \texttt{-ffast-math} change?
-  \item The three versions return slightly different values. Why, and which one is ``right''?
+\questao{Is the application using all its SIMD opportunities? (Bakhvalov Ch.~9, Question 2)}
+\fonte{Bakhvalov, \textit{Performance Analysis and Tuning on Modern CPUs}, 2nd ed.\ (2024), Ch.~9 \textit{Optimizing
+Computations}, ``Questions and Exercises'', Question 2, printed p.~234 [PDF p.~234]; no answer given in the book.}
+\begin{enumerate}[label=\arabic*.]
+\setcounter{enumi}{1}
+\item Describe the steps you will take to find out if an application is using all the opportunities for utilizing
+SIMD code.
 \end{enumerate}
 \resolespaco
 \begin{sol}
-\begin{notacao}
-  \item $L=4$: FP add/mul/FMA latency (cycles); 2 FP ports, 2 load ports. Bounds are in cycles per element (CPE).
-\end{notacao}
-\passo{a}{The kernel (full program in \texttt{check/L16/dot\_avx2.c}):}
-\begin{lstlisting}
-#include <immintrin.h>
-float dot_avx2(const float *x, const float *y, long n) {
-    __m256 acc0 = _mm256_setzero_ps(), acc1 = _mm256_setzero_ps();
-    __m256 acc2 = _mm256_setzero_ps(), acc3 = _mm256_setzero_ps();
-    long i = 0;
-    for (; i + 32 <= n; i += 32) {                 /* 4 independent FMA chains */
-        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(x+i),    _mm256_loadu_ps(y+i),    acc0);
-        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(x+i+8),  _mm256_loadu_ps(y+i+8),  acc1);
-        acc2 = _mm256_fmadd_ps(_mm256_loadu_ps(x+i+16), _mm256_loadu_ps(y+i+16), acc2);
-        acc3 = _mm256_fmadd_ps(_mm256_loadu_ps(x+i+24), _mm256_loadu_ps(y+i+24), acc3);
-    }
-    for (; i + 8 <= n; i += 8)
-        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(x+i), _mm256_loadu_ps(y+i), acc0);
-    __m256 acc = _mm256_add_ps(_mm256_add_ps(acc0, acc1), _mm256_add_ps(acc2, acc3));
-    __m128 lo = _mm256_castps256_ps128(acc), hi = _mm256_extractf128_ps(acc, 1);
-    __m128 s4 = _mm_add_ps(lo, hi);                        /* 8 lanes -> 4 */
-    __m128 s2 = _mm_add_ps(s4, _mm_movehl_ps(s4, s4));     /* 4 -> 2 */
-    __m128 s1 = _mm_add_ss(s2, _mm_shuffle_ps(s2, s2, 1)); /* 2 -> 1 */
-    float s = _mm_cvtss_f32(s1);
-    for (; i < n; i++) s += x[i] * y[i];                   /* scalar tail */
-    return s;
-}
-\end{lstlisting}
-\noindent \texttt{loadu} accepts any alignment (\texttt{load} would fault on addresses not 32-byte aligned). Build with
-\texttt{-mavx2 -mfma}; on a CPU without AVX2 the binary dies with an illegal instruction, so ship it behind a run-time
-CPU check.
-\passo{b(i)}{One accumulator: every add waits for the previous one. Latency bound: $L/1 = 4$ CPE.}
-\passo{b(ii)}{Four chains share the adds: $L/4 = 1$ CPE. Throughput: per element 2 loads on 2 load ports (1 cycle) and 2
-FP operations on 2 FP ports (1 cycle). All three give 1.0 CPE.}
-\passo{b(iii)}{Per 32 elements: 8 loads, 4 FMAs. Loads: 8 on 2 ports = 4 cycles. FMA issue: 4 on 2 ports = 2 cycles.
-Latency: each of the 4 chains gets one FMA per iteration and must wait $L=4$ cycles for it = 4 cycles. Bound:
-$4/32 = 0.125$ CPE, set by the loads (two loads per FMA, two load ports: at most one FMA per cycle) and, equally, by
-the FMA latency with four chains; more accumulators would not lower it, because the loads would still limit it.}
-\passo{c}{No. Without permission to reassociate, gcc keeps the source's order of additions: the \texttt{-S} output shows
-one \texttt{vmulps} for 8 products followed by eight dependent \texttt{vaddss} into the single sum (an in-order, or
-``fold-left'', reduction). The multiplications are vectorized, the critical path is not: still about 4 CPE. With
-\texttt{-ffast-math} (or \texttt{-fassociative-math}, or \texttt{\#pragma omp simd reduction(+:s)}) gcc may keep vector
-partial sums, which is what \texttt{dot\_avx2} does by hand.}
-\passo{d}{Floating-point addition is not associative (Unit 02): the three versions add the same products in different
-orders, so they round differently. None is exact; on this data (4099 products of uniform $[-0.5,0.5)$ values) all three
-are within $10^{-5}$ of a \texttt{long double} reference. Changing the order is a numerical decision, not just a speed
-one.}
-
-\textbf{Measured on this machine} (\texttt{-O2 -fno-tree-vectorize -mavx2 -mfma}, $n=4099$, best of 20001, core cycles
-per element): scalar 3.82, four accumulators 1.53, \texttt{dot\_avx2} 0.189. The scalar version sits on its bound; the
-other two are within about $1.5\times$ of theirs (loop overhead, the reduction and the tails are not in the bound). The
-AVX2 version is $20\times$ faster than the scalar one, from 8 lanes $\times$ the broken dependence chain.
-\refbib{rules/16 ``SIMD'', ``Intrinsics''; CS:APP \S5.9; Intel Intrinsics Guide; Fog manual 3 \S11.9.}
+\passo{1 (find where time goes)}{Profile first (\texttt{perf record}/\texttt{perf report}, VTune hotspots, Unit 16's
+top-down method): SIMD only matters in the hot loops, and a back-end- or memory-bound loop gains little from wider
+arithmetic. List the loops that hold most of the cycles.}
+\passo{2 (measure how much is already vector)}{Count retired FP instructions by width: on Intel
+\texttt{FP\_ARITH\_INST\_RETIRED.SCALAR\_SINGLE/DOUBLE} against \texttt{.128B\_PACKED\_*}, \texttt{.256B\_PACKED\_*},
+\texttt{.512B\_PACKED\_*} (\texttt{perf stat -e \dots}); VTune's ``vectorization'' metric reports the same ratio. A
+hot loop dominated by scalar FP instructions is a candidate. Then read the hot loop's assembly (\texttt{perf annotate},
+\texttt{objdump -d}, Compiler Explorer): packed instructions on \texttt{xmm}/\texttt{ymm}/\texttt{zmm} with the
+\texttt{ps}/\texttt{pd} suffix (or integer \texttt{vp*}) versus scalar \texttt{ss}/\texttt{sd}.}
+\passo{3 (ask the compiler why not)}{Optimization reports: gcc \texttt{-fopt-info-vec-optimized} and
+\texttt{-fopt-info-vec-missed}, clang \texttt{-Rpass=loop-vectorize -Rpass-missed=loop-vectorize
+-Rpass-analysis=loop-vectorize} (or \texttt{opt-viewer}). Typical reasons: possible aliasing between pointers (fix
+with \texttt{restrict} or by copying to locals), a loop-carried dependence, an FP reduction the compiler may not
+reassociate, calls that are not inlined, complex control flow, non-unit or gather strides from an array-of-structs
+layout, an unknown or tiny trip count.}
+\passo{4 (check the ISA actually targeted)}{A default build targets baseline x86-64 (SSE2): 128-bit vectors and no
+FMA. Check the flags (\texttt{-march=native}, \texttt{-mavx2 -mfma}, or \texttt{-march=x86-64-v3}) and, for a shipped
+binary, whether hot functions have AVX2/AVX-512 versions selected at run time (function multiversioning,
+\texttt{target\_clones}, CPU dispatch).}
+\passo{5 (force it and compare with the bound)}{Try \texttt{\#pragma omp simd} (with \texttt{reduction}),
+\texttt{restrict}, a structure-of-arrays layout, \texttt{-ffast-math} only where reassociation is acceptable, or write
+the loop with intrinsics or a portable SIMD library (Highway, ISPC). Then measure against the latency and throughput
+bounds of the loop: ``vectorized'' is not the same as ``fast''.}
+\passo{6 (worked example on this machine)}{\texttt{check/L16/dot\_avx2.c}, a single-precision dot product on the Intel
+Core i7-9750H (FP add/mul/FMA latency 4 cycles, 2 FP ports, 2 load ports). gcc~15 at \texttt{-O3 -mavx2 -mfma}
+reports ``loop vectorized using 32 byte vectors'' for the one-accumulator loop, yet the assembly shows one
+\texttt{vmulps} followed by eight dependent \texttt{vaddss}: without permission to reassociate, the reduction stays
+an in-order scalar chain, bound by latency at $4$ cycles per element (CPE). Bounds: scalar, one accumulator 4.0 CPE;
+scalar, four accumulators 1.0; AVX2 with four \texttt{\_mm256\_fmadd\_ps} accumulators $0.125$ (8 loads per 32
+elements on 2 load ports). Measured (\texttt{-O2 -fno-tree-vectorize -mavx2 -mfma}, $n=4099$, core cycles per element):
+3.82, 1.53 and 0.189: the AVX2 version is $20\times$ faster than the scalar loop the report called ``vectorized''.
+Step 2's counters would have exposed it: the ``vectorized'' loop retires mostly scalar adds.}
+\par\textbf{Answer.} (1) Profile and pick the hot loops; (2) measure the scalar versus packed FP instruction mix with
+PMU counters and read the hot assembly; (3) read the compiler's vectorization reports to learn why loops were not
+(or only partly) vectorized; (4) check that the build targets the vector ISA of the deployment CPUs, with dispatch if
+needed; (5) remove the blockers (aliasing, reductions, layout, calls) or vectorize by hand, and verify against the
+loop's latency/throughput bounds, as the dot-product example shows.
+\refbib{\texttt{rules/16\_performance-simd-capstone.md}, ``SIMD'', ``Intrinsics'', ``Breaking dependency chains'';
+Bakhvalov 2e \S9.4 (vectorization), \S9.5 (compiler intrinsics), \S5.7 (compiler optimization reports); CS:APP
+\S5.9; Fog manual 1, ch.~13 (using vector operations) and ch.~14 (multiple versions for different instruction sets); Intel Intrinsics Guide.}
 \end{sol}
 
 \end{document}

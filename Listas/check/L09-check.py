@@ -69,8 +69,16 @@ for base in (0, 16, 32):                                      # any 8-aligned ad
     start = roundup(a, 8)
     assert (999 - (start - a)) // HDR == 62
 
-# ---------------- Q11 original: metadata layout ----------------
-META = 8 + 8 + 8 + 8 + 8 + 8                                   # size, file, line(long: 4 on Windows, padded), prev, next, pad
-assert META == 48 and META % 16 == 0
+# ---------------- Q11 OSTEP Ch. 14 HW Q8: doubling realloc vector, n = 10**7 ----------------
+n = 10**7
+caps = [16]
+while caps[-1] < n:
+    caps.append(2 * caps[-1])
+assert len(caps) == 21 and caps[-1] == 2**24                  # 21 realloc calls, final capacity 16777216
+assert sum(caps[:-1]) < 2 * n                                  # elements copied at most: 16 + ... + 2**23
+assert caps[-1] * 4 == 67108864 and n * 16 == 160_000_000      # payload bytes: vector vs list nodes
+assert round(160_000_000 / 67108864, 1) == 2.4
+vec_s, list_s = (0.077, 0.074), (1.043, 1.331)                 # observed (vector.c, RESULTS.txt)
+assert 13 < list_s[0] / vec_s[0] < 14 and 17 < list_s[1] / vec_s[1] < 18.5
 
 print("L09-check: all assertions passed")

@@ -1,8 +1,7 @@
 """L12 check: reproduces every number in lista-L12 and runs every Windows-runnable program.
 
-1. Question 11 (original, single-slot cache read backwards): simulates the three refill
-   policies and asserts refills, bytes transferred and 4 KiB pages touched.
-2. Compiles the programs in check/L12/ with MSYS2 gcc (D:/Programas/msys64/mingw64/bin is put
+(Question 11, Gregg Exercise 8.9.3, is conceptual and has no numbers.)
+Compiles the programs in check/L12/ with MSYS2 gcc (D:/Programas/msys64/mingw64/bin is put
    first on PATH) into a temporary folder, runs them there and asserts their output.
    mmapcopy.c is Linux-only and is not built here.
 Run: python Listas/check/L12-check.py      (deterministic: fixed inputs, fixed seed)
@@ -17,34 +16,6 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "L12")
 MSYS = r"D:\Programas\msys64\mingw64\bin"
-
-# ---------------------------------------------------------------- Q11: single-slot cache
-S, SLOT, PAGE = 10_000, 4096, 4096
-
-
-def reverse_scan(policy):
-    """Read bytes S-1..0 one at a time; return (refills, bytes read, pages touched)."""
-    tag = end = 0
-    refills = nbytes = pages = 0
-    for p in range(S - 1, -1, -1):
-        if tag <= p < end:
-            continue
-        t = {"A": p, "B": max(0, p - SLOT + 1), "C": p // SLOT * SLOT}[policy]
-        tag, end = t, min(t + SLOT, S)
-        refills += 1
-        nbytes += end - tag
-        pages += (end - 1) // PAGE - tag // PAGE + 1
-    return refills, nbytes, pages
-
-
-a, b, c = reverse_scan("A"), reverse_scan("B"), reverse_scan("C")
-assert a == (10_000, 5905 * 4096 + 4095 * 4096 // 2, a[2]) and a[1] == 32_573_440
-assert b == (3, 12_288, 5)
-assert c == (3, 10_000, 3)
-# forward read with policy A from 0 is already aligned: ceil(S / SLOT) refills
-fwd = sum(1 for p in range(0, S, SLOT))
-assert fwd == 3 == -(-S // SLOT)
-print("Q11 refills/bytes/pages  A=%s  B=%s  C=%s ; forward A: %d refills" % (a, b, c, fwd))
 
 # ---------------------------------------------------------------- programs
 env = dict(os.environ, PATH=MSYS + os.pathsep + os.environ.get("PATH", ""))

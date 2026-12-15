@@ -1,0 +1,203 @@
+Class 11. Processes, Signals and the Shell. File 1 of 4: Part one, motivation; Part two, the formal setup; and Part three, process control.
+
+Math is spoken, code and shell commands are described as the order of operations and never read, and shell symbols are said by name. Fork, signals and job control are POSIX only: they are described from CS APP, Kerrisk and APUE and run on Linux; the few programs run on this course's Windows machine, with MSYS2 mingw64 GCC 15.2, are quoted exactly as printed, and no timings are quoted.
+
+Part one. Motivation.
+
+This part covers the opening frames of the deck: the agenda, where the class sits in the course, the model courses, the learning goals, and three frames of motivation. What happens when you type a two-command pipeline, why the shell is the smallest program that needs the whole process interface, and why that interface is hard.
+
+The agenda, in the deck's order. Motivation: what happens when you type ls piped into wc dash l. The formal setup: exceptional control flow, processes, their states and IDs, descriptors, and signals. Process control: fork, process graphs, exec, waitpid and zombies. Descriptors: the three kernel tables, dup2, redirection and pipes. Process groups and job control. Signals: delivery, handlers, async-signal safety, races, sigsuspend and nonlocal jumps. The shell: its structure and main loop. Worked examples from CS APP, from Stevens and Rago's APUE, and from list L11, plus what this Windows machine can and cannot show. Then testing and measuring, pitfalls, in-class exercises and the lab.
+
+Where this sits. The previous class, class 10, covered exceptions, the kernel, page tables and copy-on-write fork. This class is the process interface, meaning fork, exec, waitpid, file descriptors, pipes and signals, and the program that uses all of it: the shell. The next class, class 12, is system input and output and buffering, the other half of what a shell's children do.
+
+The model courses. Harvard CS 61, Unit 4, Process control, reads CS APP sections 8.4 to 8.5, 10.8 to 10.9, and 12.1 to 12.2. It sets Problem Set 4, called Shell, where you write a shell named s h 61, and Section 7, a set of process control exercises. Carnegie Mellon's 15-213 teaches the same material in two lectures, Exceptional Control Flow: Exceptions and Processes, and Signals and Nonlocal Jumps, which read CS APP sections 8.1 to 8.8, and sets the Shell Lab, where you write a tiny shell named t s h.
+
+The learning goals. By the end of the class you can do six things. One, predict the possible outputs of a program that calls fork, using a process graph. Two, run a program with fork, then execvp, then waitpid; decode the exit status; and reap every child. Three, draw the descriptor table, the open-file table and the v-node table, and implement input redirection, output redirection and the pipe with dup2 and pipe. Four, explain process groups, and how the terminal sends SIGINT to the foreground job. Five, describe signal delivery with its pending and blocked bit vectors, and write async-signal-safe handlers. Six, remove the classic SIGCHLD race with sigprocmask, and wait correctly with sigsuspend.
+
+One point one. What happens when you type ls piped into wc dash l?
+
+The deck draws it. At the top is the shell: bash, or the course's s h 61, or C M U's t s h. The shell forks and execs two children. Child one runs ls; child two runs wc dash l. Between them sits a kernel pipe buffer. The ls child's descriptor 1, its standard output, points into the pipe. The wc child's descriptor 0, its standard input, reads from the pipe. And the wc child's descriptor 1 still points to the terminal, which is where the count appears.
+
+Count what that one line costs. Two new processes. One kernel buffer. Four descriptor rewirings. Two exit statuses. And at least one SIGCHLD, the signal the kernel sends a parent when a child stops or terminates. The shell does all of this with about a dozen system calls, and this class is those system calls.
+
+One point two. The shell is the smallest program that needs all of it.
+
+What a shell must do, six things. It must create processes and run other programs. It must connect them with pipes and files. It must wait for some and not for others; a trailing ampersand means do not wait. It must stop, resume and kill jobs: Control C, Control Z, and the built-in commands fg and bg. It must never leave a dead child unreaped. And it must survive signals arriving at any instant.
+
+Which needs four groups of calls. For processes: fork, execvp, waitpid and underscore exit. For descriptors: open, dup2, pipe and close. For job control: setpgid, tcsetpgrp and kill. For signals: sigaction, sigprocmask and sigsuspend.
+
+The key idea of the frame. Writing a shell, CS 61's s h 61 or C M U's t s h, is the standard way to learn the process interface, because a shell exercises every corner of it.
+
+One point three. Why it is hard: concurrency without threads.
+
+Four observations. First, after fork, parent and child run concurrently. The scheduler decides who goes first, and the program cannot assume an order. Second, a signal handler is a second flow of control inside one process: it can run between any two instructions of the main program. Third, so a shell has races. The child may finish before the parent records it; a handler may interrupt printf or malloc halfway through. Fourth, these bugs depend on timing: a program can pass every test on one machine and fail on another.
+
+The pitfall on that frame. "It always works on my machine" means nothing for code with a race. This class gives you the tools to argue a program correct instead: process graphs, blocked signal masks, and atomic waits.
+
+You should be able to list what the shell does for one pipeline: two forks, two execs, a pipe, four descriptor rewirings, two exit statuses and at least one SIGCHLD. You should be able to name the system calls a shell needs, in their four groups. And you should be able to say why a race-prone program can pass every test and still be wrong.
+
+Part two. The formal setup.
+
+This part covers eight frames of definitions: exceptional control flow, the process abstraction, process states, process IDs and the process tree, the definition of fork, the definitions of execve and waitpid, termination with zombies and orphans, and the definitions that govern signals.
+
+Two point one. Exceptional control flow, CS APP section 8.1.
+
+The deck recalls the four classes of exception from class 10, in four dimensions: cause, whether it is asynchronous or synchronous, and where control returns.
+
+An interrupt is caused by an input or output device: a timer, a disk, a network card. It is asynchronous, meaning it is not caused by the instruction that was running. Control returns to the next instruction.
+
+A trap is an intentional exception, such as the syscall instruction. It is synchronous. Control returns to the next instruction.
+
+A fault is a recoverable error, such as a page fault. It is synchronous. The handler may re-run the current instruction.
+
+An abort is an unrecoverable error, such as a hardware failure. It is synchronous, and it never returns.
+
+Two levels sit on top of each other. At the low level, the hardware transfers control to a kernel handler through the exception table; that was class 10. Built on top, at the high level, are three mechanisms: process context switches, signals, and nonlocal jumps. Today is the high level.
+
+Two point two. The process abstraction.
+
+The deck draws a time line. Along it, user code of process A runs, then a short stretch of kernel code, then user code of process B, then kernel, then A again, then kernel, then B again. Each kernel stretch is a timer interrupt or a system call, followed by a context switch.
+
+The definition. A process is an instance of a program in execution. It has its own logical control flow and its own private address space.
+
+A context switch saves the registers of one process, switches the page tables and the kernel stack, and restores another process. There is also an indirect cost: the incoming process finds cold caches and a cold TLB.
+
+Two more definitions. Two flows are concurrent if their executions overlap in time, even on a single core. They are parallel if they run at the same instant on different cores. Concurrency is the weaker notion: interleaving on one core is enough.
+
+Two point three. Process states, CS APP section 8.4.
+
+The deck draws a state machine with four states. Fork creates a process in the running state. From running, SIGSTOP or SIGTSTP moves it to stopped; SIGCONT moves it back to running. From running, a call to exit, a return from main, or a terminating signal moves it to terminated, also called a zombie. From terminated, the parent's waitpid moves it to reaped, and it is gone.
+
+The meanings. Running means executing, or waiting to be scheduled. Stopped means suspended until SIGCONT arrives. Terminated means stopped forever; the kernel keeps its exit status until the parent reaps it.
+
+Two point four. Process IDs and the process tree.
+
+Two library calls, from the header unistd dot h. getpid returns my own process ID. getppid returns my parent's process ID.
+
+Every process except the first has a parent. Together they form a tree rooted at init, process ID 1. The deck draws one: init has two children, login and a daemon. Login's child is the shell, and the shell's children are ls and wc.
+
+A process also has a process group ID and a session ID; those belong to job control, later in the class.
+
+The per-process state, in full: the process ID, the parent, the address space, the registers, the descriptor table, the signal mask, the pending set and the handlers, the working directory, the umask, and the process group. Keep this list in mind: fork copies most of it, exec keeps some of it, and the shell manipulates almost all of it.
+
+Two point five. fork: the definition.
+
+fork takes no arguments and returns a process ID. It creates a new process, the child, that is a near-duplicate of the caller. Three things about the child.
+
+First, it gets an identical but separate copy of the user address space: code, data, heap and stack. The copy is implemented with copy-on-write pages, from class 10, so nothing is actually copied until one side writes.
+
+Second, it gets copies of the descriptor table, whose entries point to the same open-file entries as the parent's; copies of the signal mask and the handlers; and the same working directory.
+
+Third, it differs in two ways: it has a different process ID, and pending signals are not inherited.
+
+The return value. fork is called once and returns twice. It returns 0 in the child, the child's process ID in the parent, and minus 1, in the parent only, on failure.
+
+Two point six. execve and waitpid: the definitions.
+
+execve takes a path, an argument vector and an environment vector, and returns an int. It loads and runs a new program in the current process. Code, data, heap and stack are replaced. What survives: the process ID, the parent, the descriptors unless they are marked close-on-exec, and the blocked and ignored signals. Caught signals revert to their default action, because the handler code they pointed to no longer exists.
+
+execve returns only on error. Its variant execvp searches the PATH environment variable for the program, and takes the environment from the caller.
+
+waitpid takes a process ID, a pointer to a status integer, and an options integer, and returns a process ID. It waits for a child in the wait set to terminate, then reaps it and returns its process ID. The wait set is that one child if the pid argument is positive, or any child if it is minus 1.
+
+Two options. W no hang: return 0 at once if no child has terminated yet. W untraced: also return for children that have stopped.
+
+The status is decoded with three pairs of macros. W if exited and W exit status: did it exit normally, and with which code. W if signaled and W term sig: was it killed by a signal, and which one. W if stopped and W stop sig: is it stopped, and by which signal.
+
+And if the caller has no children at all, waitpid returns minus 1 with errno set to E CHILD.
+
+Two point seven. Termination, zombies and orphans.
+
+exit with a status runs the atexit handlers, flushes and closes the standard I O streams, and then terminates. Returning from main is the same thing.
+
+Underscore exit with a status terminates at once: no handlers, no flushing. Use it in a child after a failed exec.
+
+A zombie is a terminated child that has not yet been reaped. It still holds a process ID and its exit status in the kernel.
+
+An orphan is a child whose parent terminated. It is adopted by init, or by a subreaper, which reaps it.
+
+The pitfall on this frame. A long-running shell or server that forgets to reap accumulates zombies until fork fails for lack of process IDs. Short programs get away with it only because init reaps their orphans after they exit.
+
+Two point eight. Signals: the definitions, CS APP section 8.5.
+
+Five definitions.
+
+A signal is a small message that notifies a process that an event of some type occurred. The types are small integers, with names such as SIGINT and SIGCHLD.
+
+Sending a signal means the kernel updates state in the destination process. It does so either because of a system event, such as a child terminating or a divide by zero, or because some process called kill.
+
+A signal is pending when it has been sent but not yet received. There is at most one pending signal of each type: signals are not queued.
+
+A signal type can be blocked. A blocked type can still become pending, but it is not received until it is unblocked.
+
+Receiving is when the kernel forces the process to react. The reaction is one of: ignore the signal, terminate, possibly dumping core, stop, continue, or run a user-defined handler.
+
+You should be able to classify the four exceptions by cause and return behaviour. You should be able to define a process, a context switch, and concurrent versus parallel flows. You should be able to walk the four process states and the event behind each transition. You should be able to say what fork copies, what it shares, and what it returns in each process; what survives execve; and what waitpid's wait set, options and status macros mean. You should be able to define a zombie and an orphan. And you should be able to define sending, pending, blocked and receiving, and say why at most one signal of each type can be pending.
+
+Part three. Process control.
+
+This part covers seven frames: fork called once and returning twice, process graphs, the process graph of two forks and a printf, the proposition that unflushed standard I O buffers are duplicated, execvp and waitpid in practice, the new program's stack after execve, and how a shell runs one command.
+
+Three point one. fork: called once, returns twice.
+
+The program on the frame, as an order of operations. Set an integer x to 1. Call fork and keep the result. If the result is negative, report the error and exit with 1. If the result is 0, this is the child: pre-increment x and print "child: x equals" followed by the new value, then exit with 0. Otherwise this is the parent: pre-decrement x and print "parent: x equals" followed by the new value, then call waitpid on the child.
+
+The deck draws the flows. The parent's line goes from fork to its printf, where x is 0, to its wait. The child's line branches off at fork, goes to its printf, where x is 2, and exits.
+
+Four observations. The child gets 0 back; the parent gets the child's process ID. x is copied, so the child prints 2 and the parent prints 0, and neither sees the other's change. Either line may print first. And both processes share the terminal, so their output interleaves on the same screen.
+
+Three point two. Process graphs, CS APP section 8.4.2.
+
+The definition. A process graph is a directed acyclic graph. Its vertices are executions of statements. An edge from a to b means a happens before b in one process. A fork vertex has two outgoing edges, one for the parent's flow and one for the child's. A waitpid vertex has an extra incoming edge, from the reaped child's exit.
+
+The proposition. The possible outputs of a program are exactly the topological sorts of the printf vertices of its process graph, assuming each printf is written out at once.
+
+Why, in three steps. Each process executes its own vertices in order: that is program order. waitpid cannot return before the child's exit: that is the extra edge. And apart from those edges, the scheduler is free to interleave the flows any way it likes. So every order that respects the edges can happen, and no other order can.
+
+Three point three. The process graph of fork, fork, print x.
+
+The program calls fork, then fork again, then prints the letter x and a newline.
+
+The deck draws it. The parent's line passes the first fork and the second fork and prints x. At the second fork, the parent's second child branches off and prints x. At the first fork, the first child branches off; it reaches the second fork itself, prints x, and its own child branches off and prints x. So the top pair is the parent and its second child, and the bottom pair is the first child and its child.
+
+Each fork doubles the number of processes that execute the rest of the program: after k forks in sequence there are 2 to the k processes. Here k is 2, so there are 4 processes and 4 lines of x.
+
+All four printf vertices are unordered with respect to each other, so every order is a topological sort. Here they are indistinguishable, because all four print the same text.
+
+Three point four. Proposition: unflushed standard I O buffers are duplicated.
+
+The program: print the single letter a with no newline; call fork; print a newline.
+
+The mechanism. Standard I O keeps output in a user-space buffer. On a terminal it is line-buffered; on a file or a pipe it is fully buffered, which is class 12's subject. The letter a, with no newline, sits in the standard output buffer.
+
+The proposition. Bytes that are in the buffer at the time of fork are part of the copied address space, so both processes write them when they flush. The letter a appears twice.
+
+The consequence. The number of output lines of the same program can change when standard output is redirected to a file. List L11, question 2, which is worked example 2 later, prints 10 lines on a terminal and 16 to a file.
+
+The rule. Call fflush on standard output, or fflush with a null argument to flush every stream, before fork. And use underscore exit in children that must not flush.
+
+Three point five. execvp and waitpid in practice.
+
+The routine on this frame is called spawn. It takes an argument vector. Its steps: call fork. In the child, call execvp with the program name and the argument vector. execvp returns only on failure, so the next lines run only if it failed: print the error with perror, then leave with underscore exit and status 127. Underscore exit, not exit, so the child does not flush its copy of the parent's standard I O buffers. In the parent, return the process ID, which is minus 1 if fork failed.
+
+The caller: call spawn. If the process ID is negative, or if waitpid on it fails, report and exit with 1. Then decode the status. If W if exited is true, print "exit" and the exit status. Otherwise, if W if signaled is true, print "killed by signal" and the signal number.
+
+Two conventions. Exit status 127 for "command not found" is a shell convention. And a shell reports a death by signal as 128 plus the signal number, in the special variable dollar question mark, spoken here as the last-status variable.
+
+Three point six. The new program's stack after execve, CS APP figure 8.22.
+
+The deck draws the new user stack, from the bottom, at high addresses, to the top. At the very bottom, the null-terminated environment strings. Above them, the null-terminated argument strings. Above those, the environment pointer array: envp of n, which is null, down to envp of 0. Above that, the argument pointer array: argv of argc, which is null, down to argv of 0. Above that, the stack frame for libc start main. And at the top, the future stack frame for main.
+
+Three points. The loader places the argument and environment strings at the bottom of the new user stack, then the pointer arrays that point into them. main, declared with argc, argv and envp, receives pointers into this area. And the old program's stack, heap and globals are gone: nothing survives exec except what lives in the kernel, meaning the process ID, the descriptors, the signal mask, and the rest of the kernel-side state.
+
+Three point seven. How a shell runs one command.
+
+The deck draws two lines. The shell's line goes to fork, continues to the point where waitpid returns, and then prints the prompt. The child's line branches off at fork, sets up its descriptors, calls execvp, and from there runs the new program image until it exits. The exit sends SIGCHLD back up to the shell, at the moment its waitpid returns.
+
+Three points. First, between fork and exec the child runs shell code in its own process. That window is the place to set up redirections, pipes, the process group and the signal mask, without touching the shell's own state.
+
+Second, why not a single spawn call? Because the separation lets two primitives express every redirection and every pipeline. A combined call does exist, posix spawn, and it avoids copying the page tables.
+
+Third, in the foreground the shell waits. In the background, with a trailing ampersand, it does not wait, and must reap the child later.
+
+You should be able to trace the x example and say why the child prints 2 and the parent 0. You should be able to define a process graph and state, with its three-step reason, the proposition that outputs are the topological sorts of its printf vertices. You should be able to count the processes after k forks. You should be able to explain why buffered bytes print twice after fork, and state the rule that prevents it. You should be able to write the spawn sequence in words and say why the child leaves with underscore exit and 127. You should be able to describe the stack layout after execve. And you should be able to say what the child does between fork and exec, and why.

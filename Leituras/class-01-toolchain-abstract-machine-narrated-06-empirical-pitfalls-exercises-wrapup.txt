@@ -1,0 +1,239 @@
+Class 01. The C Toolchain and the C Abstract Machine. File 6 of 7: Parts nine to twelve: the empirical side, pitfalls, in-class exercises, and the lab, readings, self-check, summary and next class.
+
+This is one file of the deep listening version of class 01, built from the final class 01 deck, the unit rules file and list L01. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Hexadecimal values are spelled in words after the word hex only where the value is the point. Every listing and tool output comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, where long is 4 bytes; Linux behaviour is labelled typical Linux. The class quotes no timings; CS APP's orders of magnitude are the book's, not measurements. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part nine. The empirical side: how to test what the compiler does, differential testing, sanitizers on this toolchain, a threat to the method, testing that a warning fires, compile-time checks of implementation-defined assumptions, and measuring build time.
+
+Nine point one. How do we know what the compiler did?
+
+The deck draws a test design. On the left, the source plus an input. From it, three builds: an optimisation-level-zero build, an optimisation-level-two build, and a sanitizer or trap build. The first two feed a box that compares outputs. If the outputs differ, an arrow leads to the conclusion "undefined behaviour or a compiler bug". The sanitizer build leads to the same conclusion directly when it traps or reports.
+
+Three ways to know, from the deck. Read the output: the compile-to-assembly option, objdump's disassembler, nm; or Compiler Explorer, at godbolt dot org, which shows the assembly next to the source for many compilers and flags. Run it differently: optimisation level zero against level two, gcc against clang, with and without the wrapping option. A difference on a fixed input is a red flag. Instrument it: sanitizers, the trap-on-overflow option dash f trap v, assertions, and static assertions.
+
+This is the fifth foundation, the empirical one, made concrete. The as-if proposition of Part six predicts that, for a program free of undefined behaviour on an input, every conforming build agrees on the observable output, apart from unspecified choices. Differential testing checks that prediction: different builds are different conforming implementations, so a disagreement contradicts the hypothesis "no undefined behaviour on this input".
+
+Nine point two. Differential testing: optimisation level zero against level two.
+
+The deck shows the real assembly of gt2 at both levels.
+
+At level zero: push the frame pointer and set it up; store the argument from e d i into a stack slot 20 bytes below the frame pointer; load it into e a x; add 1; store the sum into the slot for y, 4 bytes below the frame pointer; load y back into e a x; compare it with the stored x; set a l if greater; zero-extend a l into e a x; pop the frame pointer; return.
+
+At level two: move the constant 1 into e a x; return.
+
+The deck's reading. Level zero does the hardware add, which wraps to INT MIN, then compares: 0. Level two applies the derivation of the as-if frames: 1. The disagreement on the same input, INT MAX, is the evidence. The wrapping option defines wrapping and restores 0.
+
+The deck's warning: agreement proves nothing; both builds may hide the same undefined behaviour.
+
+A foundational trace of the level-zero code on INT MAX, every step justified. x is 2147483647, stored in its slot. Loaded into e a x, plus 1: the hardware produces the bit pattern of minus 2147483648, as Part zero showed, and the overflow flag is set, but nobody looks at it. That value is stored as y and loaded back. The comparison asks whether minus 2147483648 is greater than 2147483647: no. So a l is 0, e a x is 0, and the program prints 0. Every instruction here is a literal translation of one piece of the source, with every variable living in memory; that is why level zero "shows the hardware".
+
+Why agreement proves nothing, with an illustration, not from the book. Suppose a function reads an uninitialised local variable, and at both levels the stack slot or register happens to hold 0, so both builds print the same plausible answer. The builds agree, and the program still has undefined behaviour. Differential testing finds a subset of bugs, the ones that different compilations resolve differently. It never certifies their absence.
+
+Nine point three. Sanitizers on this toolchain: trap mode and dash f trap v.
+
+The deck shows a real session, MSYS2 gcc 15.2 under Git Bash, with the standard option omitted from the display. First, compiling the overflow program at level two with the undefined-behaviour sanitizer: the linker says "cannot find lubsan: No such file or directory". Second, the same with the option that turns sanitizer reports into traps, dash f sanitize trap equals undefined, written here as "sanitize-trap for undefined", producing a program t. Running t with no argument, so x is INT MAX: "Illegal instruction". Running t with the argument 5: "gt2 of 5 equals 1".
+
+The assembly of the trap-mode gt2, described. Copy x from e d i into e a x; add 1 to e a x; if the addition overflowed, jump to the trap label; compare e a x with e d i and set a l if x is less than the sum; zero-extend a l into e a x; return. At the trap label: u d 2, the invalid instruction.
+
+The deck's three points. Trap mode needs no run-time library: on overflow, the jump-if-overflow instruction leads to u d 2, an invalid instruction, and the processor raises a fault that kills the program. The trap-on-overflow option, dash f trap v, which covers signed overflow only, calls abort instead: observed exit status 3. And there is no message and no line number: rerun under gdb to find it.
+
+Why this build gives the right answer for 5 and catches INT MAX. With the check in place, the compiler cannot fold the comparison: it has to perform the addition to test the overflow flag, and once it has the sum, it compares it honestly. For 5 the sum is 6, no overflow, 5 is less than 6, result 1. For INT MAX the addition overflows, the flag is set, and the program traps before any undefined result is used. The instrumentation turned "no requirement" into "stop here".
+
+Nine point four. The threat: the check can be folded away before it runs.
+
+The deck's function gt, marked not to be inlined, returns x plus 1 greater than x directly, without the intermediate variable y. Observed with gt of INT MAX, five builds. Level zero: 1. Level two: 1. Level two with the undefined-behaviour sanitizer in trap mode: 1, and no trap. Level zero with the trap-on-overflow option: abort, exit status 3. Level zero with the wrapping option: 0.
+
+The deck's four readings. gcc simplifies x plus 1 greater than x to 1 while building the expression, even at level zero, so there is no addition left to instrument: the sanitizer misses this overflow. Writing the sum into a variable, as gt2 does, kept the addition, and the trap fired. Sanitizers have false negatives: they check what survives to the code they instrument, on the inputs you run. No single build is the oracle: combine levels zero and two, two compilers, sanitizers, and tests on edge inputs.
+
+Discussion. Why did the trap-on-overflow option at level zero catch what the sanitizer at level two missed? The deck reports the observation, not gcc's internals, so take the reasoning as an interpretation: that option changes the arithmetic rules early enough that the folding of x plus 1 greater than x, which relies on overflow being impossible, no longer applies, so the addition survives and its check fires. The lesson does not depend on the details: whether a check survives depends on the order in which the compiler's own transformations run, and the only defence is to test several builds. Notice also that gt and gt2 differ only in whether the sum has a name. The language gives them the same meaning; the compiler's early folding treated them differently. That is an implementation detail, and it decided whether the bug was caught.
+
+Nine point five. Testing that a warning fires, and stays quiet.
+
+The deck's shell script makes two checks. First, compile the bad file, which prints a strlen result with percent d, with the syntax-only option and with the format warning turned into an error; if that succeeds, print "FAIL: no warning" and exit with status 1. Second, compile the good file, which uses percent z u, with the syntax-only option and wall, extra and warnings-as-errors; if that fails, print "FAIL: false positive" and exit with status 1. Otherwise print "PASS". Observed: PASS, with exit status 0.
+
+The bad file's error, as gcc reported it: at line 3, column 36, "format percent d expects argument of type int, but argument 2 has type size t", marked as the format warning promoted to an error.
+
+Two points. The syntax-only option runs the front end and writes nothing. And the script has a positive and a negative test, like any test: it checks that the warning fires on the bad file, and that it stays quiet on the good one.
+
+Why both tests are needed, with counterexamples. A script with only the first check would pass if the compiler rejected everything, for example because of a typo in the options: every file would "fail", including the good one. A script with only the second would pass if the warning had been silently disabled. Only the pair pins down the behaviour you mean.
+
+Nine point six. Compile-time checks of implementation-defined assumptions.
+
+The deck's file includes limits dot h and makes two static assertions: that sizeof long equals 8, with the message "this code assumes L P 64", and that CHAR BIT equals 8, with the message "8-bit bytes". The real gcc 15.2 output on MinGW-w64: at line 2, "error: static assertion failed: this code assumes L P 64". On Linux x86-64 both assertions hold.
+
+Three points. An implementation-defined assumption that you rely on should be checked, not commented. The static assertion keyword, spelled with an underscore and a capital S in C 11, and as static assert in C 23 and C plus plus, costs nothing at run time. Better still, say what you mean with stdint dot h: int64 t, uint32 t, size t, intptr t. And Lab 01's task 3 asks you to explain the sizeof long difference between Windows and Linux in these terms.
+
+Discussion. This frame closes the loop opened by the "what this implementation chose" table of Part six. Implementation-defined behaviour is documented and consistent, so it is legitimate to rely on it, but only on the platforms where it holds. A static assertion turns a silent portability assumption into a compile-time error on exactly the platforms where the assumption is false. It is a test that runs in the compiler's front end, before the program exists.
+
+Nine point seven. Measuring build time without fooling yourself.
+
+The deck lists four measurements, described. Time one compile of a large file at level two, which reports wall, user and system time. Ask gcc for its time report, which prints the time per compiler pass to standard error. Clean and time a full parallel build with eight jobs. Touch the header queue dot h and time the incremental build after a header edit. In PowerShell, the equivalent is the Measure-Command cmdlet around mingw32 make.
+
+Three points. No timing is quoted in the deck: measure it on your machine and report the setup, the compiler version, the flags, the number of jobs, and whether the cache was cold or warm. The threats: the first run pays for disk reads, so warm up, then repeat and take the median; antivirus scanners and background jobs add noise; the number of jobs changes the answer. And a typical finding to check: how much of a C file's compile time goes to the headers, remembering that hello dot i is 1035 lines for a 6-line program.
+
+Why the median and not the mean? A single slow run, caused by a scan or a background update, pulls the mean up but barely moves the median. Repeated runs and the median make the measurement robust to rare disturbances. Class 08 and Class 16 apply the same discipline to run-time measurements, always as ratios against a baseline in the same run on a named machine.
+
+Think-aloud checks for part nine.
+
+Question one. Your program prints the same result at optimisation levels zero and two, with gcc and with clang. Is it free of undefined behaviour on that input? Pause here and answer before you go on.
+
+Answer. Not necessarily. Agreement is consistent with no undefined behaviour, but all four builds may happen to resolve the same undefined behaviour the same way, like an uninitialised variable that happens to read 0 everywhere. Differential testing can only reveal undefined behaviour that different builds treat differently.
+
+Question two. Why does the trap build of gt2 print 1 for the input 5, instead of trapping or being folded? Pause here and answer before you go on.
+
+Answer. Because the instrumented addition is kept, 5 plus 1 is computed as 6 with no overflow, so the jump to the trap is not taken, and the honest comparison 5 less than 6 gives 1. The trap fires only on inputs that actually overflow.
+
+Question three. Name two reasons a clean sanitizer run does not prove the absence of undefined behaviour. Pause here and answer before you go on.
+
+Answer. First, the sanitizer only checks the code that survives the compiler's earlier transformations; gt's overflow was folded away before instrumentation. Second, it only checks the inputs you run; gt2 is clean on 5 and undefined on INT MAX. A third reason applies on this machine: the full run-time sanitizers are not available at all, only trap mode.
+
+You should now be able to draw the deck's test design; explain differential testing and its limit; read the trap-mode assembly and say why it needs no run-time library; explain why the sanitizer missed gt but caught gt2; write in words a positive-and-negative warning test; check an implementation-defined assumption with a static assertion; and list the threats to a build-time measurement.
+
+Part ten. Pitfalls.
+
+The deck has four slides of pitfalls. Each is said here with its reason.
+
+Pitfalls, one: reasoning.
+
+"It works at optimisation level zero" proves nothing: undefined behaviour often shows only at level two. gt2 printed 0 at level zero and 1 at level two.
+
+"It printed the right answer" is not a proof of correctness either: undefined behaviour can look correct on one input, one compiler, one day.
+
+Reading level-zero assembly as if it were the real program: it spills every variable to the stack and hides the real cost. Read level-one or level-two output.
+
+Treating undefined behaviour as "what the hardware does": the hardware wraps; the abstract machine does not promise it.
+
+Assuming the order in which arguments are evaluated: here h ran before g; another compiler or another call may differ.
+
+Pitfalls, two: headers, macros and the linker.
+
+Function-like macros with side-effecting arguments, such as MAX of i plus plus and 0.
+
+Unparenthesised macro parameters: SQUARE of 1 plus 2 is 5.
+
+Definitions, not declarations, of globals in headers: "multiple definition" at link time.
+
+Headers without include guards: "redefinition of struct point".
+
+Calling a function with no prototype in scope: an error since gcc 14 in C 99 and later modes, and C 23 removes old-style declarations altogether.
+
+A Makefile that does not list headers as prerequisites: stale objects.
+
+Pitfalls, three: portability and formats.
+
+Assuming sizeof long equals 8 everywhere: it is 4 on 64-bit Windows, L L P 64. Use the stdint dot h types when width matters.
+
+Printing a size t with percent d: a wrong format for the type is undefined behaviour; use percent z u. Percent d for an unsigned needs the format-signedness warning to be caught.
+
+Not passing the standard option: gcc 15 defaults to GNU C 23, so the same command compiles a different language than with gcc 13.
+
+Copying Linux tool output into Windows reasoning, or back: the procedure-linkage-table suffix on calls, readelf and the dot r o data section are ELF; MinGW objects use the Windows format.
+
+Forgetting that falling off the end of main without a return returns 0 only for main. Any other function with a non-void return type that falls off the end, when its value is used, is undefined behaviour.
+
+Pitfalls, four: tools.
+
+Ignoring warnings: wall and extra flag most beginner bugs before they run; none of the three bugs in warn dot c is reported without them.
+
+Building only at optimisation level zero: the maybe-uninitialized warning fires only with the optimiser on.
+
+Trusting a clean sanitizer run as proof of no undefined behaviour: the folded gt escaped it.
+
+Warnings-as-errors while exploring a new compiler version: you stop at the first new warning instead of seeing them all. Keep it for continuous integration.
+
+Global C-flags strings in CMake instead of per-target properties.
+
+Debugging a level-two binary and trusting "optimized out" variables to be lost: they are in a register or folded away, by the as-if rule.
+
+A common thread, said once. Almost every pitfall is a confusion between the two models of the class. Reasoning from what the hardware or one build did, instead of from what the abstract machine requires; or reasoning from the text of the program, as the preprocessor does, instead of from its meaning, as the compiler does; or forgetting that the compiler sees one file and the linker sees all of them.
+
+Part eleven. In-class exercises.
+
+Four exercises. Each has a pause cue; stop the player, answer, then listen.
+
+Exercise 1. Which stage failed?
+
+For each message, name the stage, preprocessor, compiler, assembler, linker or run time, and the fix. One: "fatal error: queue dot h: No such file or directory". Two: "error: implicit declaration of function q new", in C 99 and later. Three: "undefined reference to q free". Four: "multiple definition of count", for a global defined in a header included by two files. Five: "Segmentation fault, core dumped".
+
+Pause here and answer all five before you go on.
+
+The answers. One: the preprocessor; add the dash capital I option with the right directory, or fix the include path. Two: the compiler; include the header that declares q new. Three: the linker; queue dot o, or the library, is missing from the link line, or the function was never defined. Four: the linker; put "extern int count" in the header and define it in exactly one dot c file. Five: run time; the operating system killed the process for an invalid memory access; rerun under gdb or with the address sanitizer.
+
+The reasoning behind the pattern: the vocabulary of the message identifies the stage. "No such file" with "fatal error" is the preprocessor looking for a file. A diagnostic about a name in the middle of the code is the compiler. "undefined reference" and "multiple definition" speak about symbols, which only exist for the linker. And a segmentation fault comes from the operating system, after the build has succeeded. Notice that no stage of this exercise is the assembler: the compiler almost never produces assembly that the assembler rejects.
+
+Exercise 2. Classify the behaviour, from list L01, question 7, in part.
+
+C 17, with a 32-bit int. Defined, implementation-defined, unspecified or undefined? (a) printing sizeof long with percent z u. (b) x is INT MAX, then x equals x plus 1. (c) r equals minus 1 shifted right by 1. (d) u is UINT MAX, then u equals u plus 1. (e) an int array a of 4 elements, then a of 4 equals 0. (f) i is 0, then i equals i plus plus plus 1.
+
+Pause here and classify all six before you go on.
+
+The answers, from the list key. (a) Implementation-defined: 4 here, 8 on Linux. (b) Undefined: signed overflow. (c) Implementation-defined: gcc gives minus 1, an arithmetic shift. (d) Defined: 0, modulo 2 to the 32. (e) Undefined: a store one past the end. (f) Undefined: unsequenced side effects, flagged by the sequence-point warning.
+
+The reasoning, one line each. (a) The standard sets only minimum ranges; each implementation documents the size. (b) The mathematical result, 2147483648, is not representable in int, and the standard gives signed overflow no meaning. (c) C 17 section 6.5.7 leaves the result of right-shifting a negative value to the implementation. (d) The standard defines unsigned arithmetic modulo 2 to the w, so UINT MAX plus 1 is 0 by definition. (e) Forming the address one past the end is allowed, for comparisons; storing through it is not. (f) Two stores to i with no sequencing between them.
+
+The list's full question 7 has two more parts. Part (b) of the list, f of g and h where g and h each print a line: unspecified, the order of argument evaluation; observed, "h called" before "g called". And part (g), char c equal to 200: implementation-defined when char is signed, C 17 section 6.3.1.3, an out-of-range conversion to a signed type; gcc reduces modulo 2 to the 8, giving minus 56; on a platform where char is unsigned, 200 is simply stored, which is defined.
+
+Exercise 3. Predict nm, from list L01, question 3, part (c).
+
+The file main dot c from Part four: it includes stdio dot h and twice dot h, defines a global int counter initialised to 1, a file-scope static int hidden, and a main that stores twice of 21 into hidden and prints hidden and counter. Which symbols does nm on main dot o show at optimisation level two, and at level zero?
+
+Pause here and predict the letter of each symbol at both levels before you go on.
+
+The answer, real, with section symbols omitted. counter: capital D at both levels, an initialised global with external linkage. hidden: absent at level two; lower-case b at level zero, internal linkage, zero-initialised, in b s s. main: capital T at both. twice: U at both. double-underscore mingw printf: U at both. double-underscore main: U at both.
+
+The deck's reading. At level two hidden is gone: no other code can observe a static object of this translation unit, so its value stays in a register, by the as-if rule. And the program prints 42 and 1.
+
+The list key adds the reasoning step by step. The only reads of hidden are in main, right after the store, so the optimiser keeps the value in a register and deletes the variable. On Linux the undefined symbol would be printf; MinGW's stdio dot h, in C 17 mode, routes printf to its own C 99 conforming function, and double-underscore main is a MinGW start-up hook.
+
+A "what if" variation, an illustration, not from the book. Remove static from hidden. Now hidden has external linkage: another file could declare it extern and read it, so its final value is potentially observable from outside this translation unit. The optimiser can no longer delete it, and nm at level two would show it with a capital B. Internal linkage is what made the deletion provable.
+
+Exercise 4. What does optimisation level two make of spin?
+
+The function spin is static. It takes an int n, sets acc to 0, loops i from 0 while i is less than n, adding i to acc, and then returns 0, not acc. A second function, run, takes an int n and returns spin of n. Predict the assembly of run. Is spin still in the object file?
+
+Pause here and answer before you go on.
+
+The answer, real: run is two instructions, zero e a x, and return. The deck's reading: acc is never used, so the loop is dead; spin returns 0, so run returns 0. spin is static and inlined everywhere: no symbol is emitted for it. This is the rules file's "Code patterns" example.
+
+Why the loop may vanish even though n is unknown. The number of iterations depends on n, which the compiler cannot know. But no iteration has an observable effect: acc is never printed, stored anywhere visible, or returned. And the loop always terminates: i counts up from 0 to n without overflowing. So deleting it changes nothing observable for any n. And why spin has no symbol: it is static, so no other file can call it; its only caller is run, where it was inlined; so the standalone function would be dead code.
+
+Part twelve. The lab, the readings, the self-check questions, the summary and the next class.
+
+The lab brief. Lab 01, in the Labs folder, lab 01 toolchain abstract machine. Build the skeleton with CMake; run the preprocess, compile-to-assembly, compile-only and link stages by hand on hello dot c; compare the level-zero and level-two assembly; and explain sizeof long, L L P 64 against L P 64. Also: CS 61's Problem Set 0, a C plus plus warm-up, ungraded, with solutions provided, on the CS 61 2026 site. CMU 15-213's L0 C Programming Lab: a queue in C, with the handout linked from the January 13 "Overview" row of the Spring 2026 schedule page. And selected Kernighan and Ritchie exercises from chapters 1 to 4, checked against Tondo and Gimpel.
+
+The measurable target: 0 warnings under wall, extra, pedantic, shadow and conversion; all C Lab driver traces pass; Valgrind reports 0 bytes definitely lost. The deliverable is a results file, described in the lab's read-me.
+
+The readings, as the deck lists them. CS APP third edition, chapter 1, "A Tour of Computer Systems": sections 1.1 to 1.4, skimming 1.5 to 1.10. Kernighan and Ritchie, The C Programming Language, second edition: chapters 1 to 4. Tondo and Gimpel, The C Answer Book: the solutions to chapters 1 to 4. Gustedt, Modern C: Levels 0 and 1, chapters 1 to 8. Seacord, Effective C: chapter 1, "Getting Started with C", and chapter 2, "Objects, Functions, and Types". Scott, Professional CMake: chapters 1 to 4, "Introduction", "Setting Up A Project" and "Building Simple Targets", as listed in the rules file, and chapter 14, "Compiler And Linker Essentials". And the GCC manual's section "Options Controlling the Kind of Output", for the options dash capital E, dash capital S, dash c, dash v and save-temps. Ahead: CS APP chapter 7 opens the linker box, in Class 07.
+
+The self-check questions. The deck asks twelve. Each one here has a pause cue and a short answer with its reasoning.
+
+One. Which file does each of the preprocess, compile-to-assembly and compile-only options produce, and which tool runs in each phase? Pause here and answer before you go on. The preprocess option produces the dot i file, from the preprocessor inside c c 1; compile-to-assembly produces the dot s file, from c c 1; compile-only produces the dot o file, from c c 1 and then the assembler. The link, through collect 2 and l d, produces the executable.
+
+Two. Which file in the pipeline first contains machine code? Which first has final addresses? Pause here and answer before you go on. The relocatable object, dot o, is the first with machine code, but its references are zero-filled holes with relocation entries. The executable is the first with final addresses, as the before-and-after disassembly showed.
+
+Three. Why does nm on hello dot o show U puts even though the source calls printf? Under which flag would it show the printf family instead? Pause here and answer before you go on. Because gcc's builtin knowledge of printf replaced the call with puts before the assembler ran. With the option that turns off the printf builtin, the object would reference the printf function itself, double-underscore mingw printf on this machine.
+
+Four. State the as-if rule. Name two things the compiler may not change. Pause here and answer before you go on. If no allowed execution has undefined behaviour, the implementation may emit any code whose observable behaviour equals that of some allowed execution. It may not change volatile accesses, and it may not change the output written to files or to interactive devices, including its order.
+
+Five. Why may gcc compile "return x plus 1 greater than x" to "return 1" for int x, but not for unsigned x? Pause here and answer before you go on. For int, every defined input requires 1, and the only other input, INT MAX, overflows, which is undefined, so 1 meets all requirements. For unsigned, the arithmetic is defined modulo 2 to the 32, so UINT MAX requires 0; the function must be "x is not UINT MAX".
+
+Six. Give one example each of implementation-defined, unspecified and undefined behaviour. Pause here and answer before you go on. Implementation-defined: sizeof long, 4 here and 8 on Linux. Unspecified: the order of evaluation of function arguments. Undefined: signed overflow.
+
+Seven. Where in the abstract machine is "the stack"? Where is it in the hardware? Pause here and answer before you go on. Nowhere in the abstract machine: it has objects with automatic storage duration. In the hardware and the operating system, it is a region of the process's virtual address space, near the top, growing down, pointed to by r s p; and an automatic object may also live only in a register, or nowhere.
+
+Eight. What does level zero hide about the cost of a loop that level two reveals? Pause here and answer before you go on. Level zero stores and reloads every variable in memory on each iteration, so the loop looks dominated by memory traffic that an optimised build would not do; and it keeps loops that are dead. Level two shows what the loop really costs, which may be nothing at all, as with sum45, delay and spin.
+
+Nine. A header change does not trigger a rebuild. What is wrong in the Makefile? Pause here and answer before you go on. The header is missing from the prerequisites of the object files that include it. Let the compiler generate the dependencies, with the options for writing dependency files and phony header targets.
+
+Ten. What is the difference between private and public in target link libraries? Pause here and answer before you go on. Private uses the linked library only for building this target; public uses it for this target and also passes it on to every target that links this one. In the deck's example, the private in "app private geom" would matter only if another target linked app.
+
+Eleven. What does the gdb command examine, with the suffix "8, x, b", at the stack pointer print? Pause here and answer before you go on. Eight units, each one byte, in hexadecimal, starting at the address in r s p: the first 8 bytes at the top of the stack, smallest address first.
+
+Twelve. Your undefined-behaviour sanitizer run is clean. Name two reasons the program may still have undefined behaviour. Pause here and answer before you go on. The overflow may have been folded away before instrumentation, as with gt; and the inputs you ran may not reach the undefined case, as gt2 on 5. Also, not every kind of undefined behaviour is checked by that sanitizer at all.
+
+The summary, as the deck gives it, in six points. One: gcc drives four tools: the preprocessor, on text; the compiler, from C to assembly through a front, middle and back end; the assembler, from assembly to a relocatable object; and the linker, from objects and libraries to an executable. Two: each stage has its own error vocabulary, and the message tells you which one complained. Three: the hardware is a PC, registers, an ALU, buses, DRAM, a disk and a memory hierarchy, with an operating system that offers processes, virtual memory and files; programs mostly move bytes. Four: the C standard specifies an abstract machine; the compiler only preserves observable behaviour, the as-if rule. Five: implementation-defined is documented, unspecified is not, undefined has no requirements, and the optimiser exploits the last. Six: the daily tools are the C 17 standard with wall, extra and debug information, sanitizers, differential builds, make and CMake, and gdb.
+
+The next class: bits, integers and floating point. Today the compiler folded x plus 1 greater than x because int overflow is undefined while unsigned wraps; Class 02 explains why the encodings make that so. It covers two's complement and unsigned encodings, signed and unsigned conversion, shifts and masks; and IEEE 754 floating point, including the FLT EPSILON and DBL MAX values that list L01 question 10 computed, derived from the bit layout. The reading is CS APP third edition, sections 2.1 to 2.4.
+
+The deck's key idea for the next class: bring the ranges program from L01 question 10; we will derive every number it printed. For the record, the list key's observed output on MinGW-w64, identical at levels zero and two: char is signed; signed char runs from minus 128 to 127; unsigned char from 0 to 255; short from minus 32768 to 32767; unsigned short from 0 to 65535; int and long both from minus 2147483648 to 2147483647; unsigned int and unsigned long from 0 to 4294967295; float, smallest normalised value about 1.17549435 times 10 to the minus 38, largest about 3.40282347 times 10 to the 38, epsilon about 1.1920929 times 10 to the minus 7; double, about 2.2250738585072014 times 10 to the minus 308, 1.7976931348623157 times 10 to the 308, and epsilon about 2.2204460492503131 times 10 to the minus 16. The integer ranges follow the pattern of Part zero, minus 2 to the w minus 1 up to 2 to the w minus 1, minus 1, and 0 up to 2 to the w minus 1, with w equal to 8, 16, 32 and 32. The key also warns about the one trap in computing them: finding a signed maximum by incrementing until it wraps is signed overflow, undefined behaviour, and gcc may delete such a loop, which is exactly the lesson of this class.
+
+You should now be able to answer the twelve self-check questions aloud, each with its reason, and say what Class 02 will build on.

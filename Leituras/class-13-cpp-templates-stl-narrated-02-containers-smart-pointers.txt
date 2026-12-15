@@ -1,0 +1,203 @@
+Class 13. C plus plus for C Programmers, part two: Templates, the STL and the Cost Model. File 2 of 5: Part four, container layouts; and Part five, smart pointers.
+
+Math is spoken, and code, assembly and compiler flags are described as the order of operations and never read. Every size, count and capacity was printed on this course's Windows x86-64 machine with MSYS2 MinGW 64, g plus plus 15.2 and lib std C plus plus, the GNU standard library; these are implementation choices, not guarantees of the standard. The deck quotes no times: timings belong to the lab, as medians of nine runs reported as a ratio to the standard vector in the same run.
+
+Part four. Container layouts.
+
+This is the second mechanism. It covers the vector and its growth, the proposition that push back is amortised constant time, why growth needs noexcept moves, iterator invalidation and how to derive it from the layouts, the node containers list and map, unordered map and deque, the cost model, and vector of bool.
+
+Four point one. Std vector: three pointers and a contiguous buffer.
+
+The picture: the vector object is three stacked pointer fields, labelled begin, end and capacity end; the object is 24 bytes. On the heap, a buffer of eight cells: six filled, e0 to e5, and two empty. Begin points at the first cell, end points just past the last filled cell, and capacity end points just past the last cell of the buffer.
+
+So size is end minus begin, and capacity is capacity end minus begin. Observed: size of std vector of int equals 24 bytes, with lib std C plus plus on x86-64.
+
+The elements are contiguous: v dot data is a C array. Traversal is a linear scan the prefetcher recognises, class 08.
+
+Insert or erase in the middle moves every later element: order n moves, but sequential ones.
+
+Four point two. Growth: what happens on a full buffer.
+
+The picture shows a buffer before, with capacity 4 and size 4, and after, with capacity 8 and size 5: the four old elements, the new one, and three empty cells. The arrow between them says: allocate two times as much, move 4 elements, free the old buffer.
+
+The steps, in order. Step one: allocate a new buffer of capacity g times the old capacity, where the growth factor g is greater than 1 and is implementation-defined. Step two: construct the new element in the new buffer first. That ordering is what makes v dot push back of v at index 0 safe: the argument is a reference into the old buffer, and the old buffer is still alive when it is read. Step three: move, or copy, as the next frame explains, the old elements over; destroy the originals; free the old buffer.
+
+Observed capacities for one thousand push backs on lib std C plus plus: 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024. So g equals 2.
+
+Four point three. Proposition: push back is amortised order one.
+
+The claim. With geometric growth by a factor g greater than 1, starting from capacity 1, n consecutive push backs on an empty vector perform at most n minus 1, times g over g minus 1, element moves in reallocations. That is order one amortised per call.
+
+The derivation, in four steps.
+
+Step one. A reallocation happens when the size equals the capacity, call it c. It moves c elements.
+
+Step two. The last reallocation happens before push number n, so its capacity, c last, is at most n minus 1.
+
+Step three. Going backwards, each earlier capacity is the next one divided by g. So the total number of moves is at most c last times the sum one, plus one over g, plus one over g squared, and so on. That geometric series sums to g over g minus 1. So the total is at most c last times g over g minus 1, which is at most n minus 1 times g over g minus 1.
+
+Step four. For g equal to 2, g over g minus 1 is 2, so there are fewer than 2 n moves for n pushes.
+
+The contrast. If the buffer grows by a constant k each time instead, the reallocations move k, then 2 k, then 3 k elements, and so on. That sums to about n squared over 2 k elements, which is order n amortised per push: linear, not constant.
+
+Four point four. Growth needs noexcept moves.
+
+Push back promises the strong guarantee, from class 04: if it throws, the vector is unchanged.
+
+Now suppose the element's move constructor can throw. Moving half the elements into the new buffer and then failing would leave the old buffer gutted, its elements already moved from; the vector could not be restored. So the vector copies instead, unless the move is noexcept. The library helper that makes this choice is std move if noexcept.
+
+The consequence: a class with a move constructor that is not declared noexcept silently gets copied on every growth.
+
+The rule, Effective Modern C plus plus Item 14: declare move operations noexcept when they cannot throw. The lab's small vector must declare its move constructor noexcept on the condition that T is nothrow move constructible; the lab part explains why.
+
+Four point five. Iterator invalidation.
+
+The deck's code makes a vector v holding 1, 2 and 3, binds a reference named first to v at index 0, and then loops over v with an iterator: whenever the element is 2, it pushes back 4. That is undefined behaviour if the push back reallocates: both the iterator and the reference first dangle. The last line shows the C plus plus 20 way to erase by condition without a hand-written loop: std erase if on v with a lambda that is true for even numbers.
+
+Then the invalidation table, four rows, insert and then erase.
+
+Vector. Insert invalidates everything if it reallocates; otherwise, everything at and after the insertion point. Erase invalidates everything at and after the erasure point.
+
+Deque. Insert invalidates all iterators, but references survive when the insertion is at either end. Erase varies; at the ends, only the erased element.
+
+List, map and set. Insert invalidates nothing. Erase invalidates only the erased element.
+
+Unordered map. Insert invalidates all iterators if it causes a rehash, but references survive. Erase invalidates only the erased element.
+
+The rule follows from the layout: anything that moves elements in memory invalidates what pointed at them.
+
+Four point six. Deriving the invalidation rules from the layouts.
+
+Vector. A reallocation moves every element to a new buffer, therefore all iterators, pointers and references die. Without a reallocation, an insert shifts the elements after the point, therefore those die.
+
+List and map. The elements are separate nodes that never move. An insert only relinks pointers, therefore nothing dies. An erase frees one node, therefore only iterators to that node die.
+
+Unordered map. A rehash builds a new bucket array but keeps the nodes, therefore references to elements survive. Iterators, which walk the buckets, do not.
+
+Deque. Pushing at an end may reallocate the map of blocks, but never the blocks, therefore references survive, and iterators, which point into the map, die.
+
+The key idea: do not memorise the table. Redraw the layout and ask: did this element's address change?
+
+Four point seven. Node-based containers: list and map.
+
+The picture on the left is a binary search tree of six keys: 40 at the root; 20 and 60 below it; 10 and 30 below 20; 50 to the left of 60, with no right child. Under the tree, one map node is drawn as a row of fields: colour, parent, left, right, and then the key and value. All of it is one allocation.
+
+Four facts. Std map and set are red-black trees in the major implementations. Each element is a separately allocated node: a colour and three pointers before the value, which is 32 bytes in lib std C plus plus on x86-64.
+
+Lookup is order log n dependent loads: the address of the next node is unknown until the current node arrives from memory, so the loads cannot overlap.
+
+Std list has two pointers per node, and traversal is a pointer chase.
+
+In exchange you get stable addresses, order one splice, and no invalidation on insert.
+
+Four point eight. Unordered map and deque.
+
+On the left, the hash table. A column of five buckets, b0 to b4. Bucket 0 points to a node, which points to a second node. Bucket 2 points to one node, and bucket 4 points to one node. Each node holds a next pointer and then the key and value.
+
+This is separate chaining: a bucket array plus one node per element. A lookup is average order one: compute the hash, one load from the bucket array, then a short chain.
+
+When size divided by bucket count exceeds the max load factor, which defaults to 1.0, the table rehashes.
+
+On the right, the deque. A column of four block pointers, the map of blocks. Two of them point to fixed-size blocks of four cells each.
+
+The deque is fixed-size blocks plus an array of block pointers. It has order one push at both ends, and elements never move once placed.
+
+Indexing is two loads: first the block pointer, then the element. Observed: size of std deque of int equals 80 bytes.
+
+Four point nine. The cost model: layout decides.
+
+The deck compares five containers on four columns: find, insert in the middle, traversal, and extra memory per element.
+
+Vector. Find is order n, or order log n if sorted. Insert in the middle is order n moves. Traversal is sequential. Extra memory is spare capacity only.
+
+Deque. Find is order n. Insert in the middle is order n moves. Traversal is sequential within each block. Extra memory is its share of the block map.
+
+List. Find is order n. Insert in the middle is order one, given an iterator. Traversal is a pointer chase. Extra memory is two pointers plus the allocator's header.
+
+Map. Find is order log n. Insert is order log n. Traversal is a pointer chase. Extra memory is the node fields plus the allocator's header.
+
+Unordered map. Find is order one on average. Insert is order one on average. Traversal is a pointer chase. Extra memory is a next pointer, a share of a bucket, and the allocator's header.
+
+Two conclusions. Big-O counts operations; the machine charges for cache misses and allocations. A linear search over a small vector can beat a map lookup. And where the crossover lies depends on the element size, on n, and on the machine: benchmark it, as in worked example 4; do not memorise it.
+
+Four point ten. Vector of bool is not a container of bool.
+
+The standard specialises vector of bool to pack bits: eight elements per byte.
+
+So v at index i cannot return a reference to bool, because a single bit has no address. It returns a proxy object, of type std vector of bool, colon colon, reference.
+
+Three consequences. Taking the address of v at index 0 into a pointer to bool does not compile. Writing auto x equals v at index 0 gives you a proxy, not a copy of a bool. And the type does not meet the container requirements. The source is Sutter, More Exceptional C plus plus, Item 6, and list L13, question 6.
+
+Observed: size of std vector of bool is 40 bytes here, against 24 for vector of int, because it stores bit offsets too.
+
+If you need real bools, use std vector of char or std deque of bool. If you need a fixed set of bits, use std bitset of N.
+
+Checklist for part four. You should be able to draw the vector's three pointers and say what size and capacity are in terms of them. You should be able to list the three growth steps in order and say why the new element is constructed before the old ones are moved. You should be able to derive the bound n minus 1 times g over g minus 1, and contrast it with the n squared over 2 k of constant growth. You should be able to explain why a throwing move forces copies on growth. You should be able to derive the invalidation rules of vector, list, map, unordered map and deque from their layouts. You should be able to describe a map node, a hash node and the deque's block map, and quote the observed sizes of 24, 80 and 40 bytes for vector of int, deque of int and vector of bool. You should be able to say why a small vector can beat a map.
+
+Part five. Smart pointers.
+
+This is the third mechanism: where the counts live, the shared pointer's lifecycle as a state machine, a minimal shared pointer built by hand, and a table of observed sizes.
+
+Five point one. Smart pointers: where the counts live.
+
+The picture has two halves. On the left, a shared pointer built from new T: the shared pointer object is two fields, a pointer to the object and a pointer to the control block. The object lives in one allocation; the control block, holding the strong count, the weak count and the deleter, lives in another. Two allocations.
+
+On the right, make shared of T: the same two fields, but the control block with the strong and weak counts and the T object sit next to each other in one allocation. One allocation, adjacent.
+
+Three facts. A unique pointer of T with the default deleter is one pointer; a shared pointer of T is two pointers.
+
+Copying a shared pointer increments the strong count atomically: a locked read-modify-write on x86, class 15. So pass a shared pointer by const reference when you do not need a new owner.
+
+With make shared, the object's memory is freed only when the weak count also drops to zero.
+
+Five point two. The shared pointer lifecycle as a state machine.
+
+Three states. Alive: the strong count is at least 1. Expired: the strong count is 0, and the weak count is at least 1. Control block freed: the strong and weak counts are both 0.
+
+The transitions. While alive, every copy or reset changes the strong count by one, atomically. When the last shared pointer dies, the object's destructor runs and the state becomes expired. When the last weak pointer dies, the control block is freed. And if there are no weak references at all, the last shared pointer takes the object from alive straight to freed, both at once.
+
+Two facts. Weak pointer lock atomically checks that the strong count is greater than 0 and, if so, increments it; it never resurrects an expired object. And with make shared, the T storage lives inside the control block, so it is freed at the third state, not the second.
+
+Five point three. Build one: a minimal shared pointer.
+
+The deck builds a class template Shared Ptr of T with a nested control struct holding one long, the strong count; the real one also holds a weak count and a deleter. The object has two members, a pointer to T and a pointer to the control block, both starting null.
+
+The routines, one by one.
+
+The constructor from a raw pointer is explicit. It stores the pointer and allocates a new control block with the strong count set to 1.
+
+The copy constructor copies both pointers and, if the control pointer is not null, increments the strong count.
+
+The move constructor is noexcept. It copies both pointers, then sets the source's two pointers to null, so the count does not change.
+
+The assignment operator takes its argument by value and is noexcept. It swaps itself with that copy and returns itself: copy-and-swap. The by-value parameter has already done the copy or the move, and its destructor releases the old state.
+
+The destructor: if the control pointer is not null, decrement the strong count, and if it reaches 0, delete the object and delete the control block.
+
+Swap exchanges the two pointers with another Shared Ptr. Dereference returns a reference to the object, and the arrow operator returns the pointer.
+
+The deck marks three limits. It is simplified. It is not thread-safe: two threads copying the same pointer race on the strong count, and a data race is undefined behaviour, class 14; std shared pointer uses atomic counts. And if allocating the control block throws, the raw pointer leaks; the standard version deletes it.
+
+Five point four. Where the bytes live: check with size of, observed.
+
+The deck lists seven types with their size and their heap use.
+
+Std vector of T: 24 bytes; one heap buffer of capacity elements.
+
+Std string: 32 bytes; no heap use up to 15 characters, since the empty string's capacity is 15, then a heap buffer.
+
+Std unique pointer of int: 8 bytes; the heap holds the object.
+
+Std unique pointer of int with a deleter that is a plain function pointer: 16 bytes; the object on the heap, and the deleter pointer is stored inside the smart pointer.
+
+Std shared pointer of int, and weak pointer of int: 16 bytes each; the object plus the control block, in one allocation or two.
+
+Std function from int to int: 32 bytes; no heap use for small closures, otherwise one allocation.
+
+Closures: a lambda capturing n by value is 4 bytes, capturing n by reference is 8 bytes, and a captureless lambda is 1 byte. None of them uses the heap.
+
+These were printed with lib std C plus plus, from g plus plus 15.2, on x86-64 Windows, by programs in the scratch folder and by the list L13 check program for question 10, the smart-pointer and lambda program.
+
+They are implementation choices, not guarantees of the standard; lib C plus plus and Microsoft's library differ. If your code relies on one, pin it with a static assert.
+
+Checklist for part five. You should be able to draw the two layouts, shared pointer from new T with two allocations and make shared with one, and say what each field holds. You should be able to say why copying a shared pointer costs a locked instruction, and why passing it by const reference avoids that. You should be able to walk the three states of the lifecycle and say when the destructor runs and when the memory goes back, with and without make shared. You should be able to describe each member of the minimal Shared Ptr and its three limits. You should be able to quote the sizes 24, 32, 8, 16, 16, 32, and 4, 8 and 1, and say which are implementation choices.

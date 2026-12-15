@@ -1,0 +1,55 @@
+Class 09. Dynamic Memory Allocation: Writing a malloc. File 4 of 13: Part four, The CS APP allocator in code.
+
+Math is spoken, code and assembly are described as the order of operations and never read, and hexadecimal values are spelled in words. Observed numbers come from this course's Windows machine with the MSYS2 mingw64 toolchain and GCC 15.2.
+
+Part four. The CS APP allocator in code.
+
+Four point one, constants and macros, CS APP Figure 9.43, quoted verbatim in the deck. Described in words, they are these.
+
+The word size is 4 bytes, the size of a header or footer. The double-word size is 8 bytes. The chunk size is 2 to the 12, which is 4096 bytes, the amount by which the heap is extended.
+
+A pack macro combines a size and an allocated bit with a bitwise or. A get macro reads a 4-byte unsigned word at an address, and a put macro writes one. A get-size macro reads a word and masks off its three low bits. A get-alloc macro reads a word and keeps only bit zero.
+
+Then four address macros, all taking a block pointer. The header pointer is one word below bp. The footer pointer is bp plus the size read from the header, minus a double word. The next-block pointer is bp plus the size read from bp's own header. The previous-block pointer is bp minus the size read from the word two words below bp, which is the previous block's footer.
+
+That last point is the one to keep: the previous-block macro reads the previous block's footer, which sits just below our header.
+
+The x86-64 version in the rules file changes three things: the word size becomes the size of a size t, the alignment becomes 16 bytes, and the mask clears the four low bits instead of three.
+
+Four point two, mm init and extend heap, Figures 9.44 and 9.45.
+
+The routine mm init takes nothing and returns zero on success or minus one on failure. Step one: ask mem sbrk for four words; if that fails, return minus one. Step two: write the four words. Word zero is the alignment padding, zero. Word one is the prologue header, size 8, allocated. Word two is the prologue footer, the same value. Word three is the epilogue header, size zero, allocated. Step three: advance heap list p by two words, so it sits between the prologue's header and footer. Step four: extend the heap by the chunk size, expressed in words; if that fails, return minus one. Otherwise return zero.
+
+The routine extend heap takes a number of words. Step one: if the number of words is odd, round it up to the next even number, so the size stays a multiple of 8; then multiply by the word size to get bytes. Step two: call mem sbrk for that many bytes; on failure, return null. Step three: write the free block's header and footer with that size and the allocated bit zero. Step four: write a new epilogue header, size zero and allocated, just after the new block. Step five: return the result of coalescing the new block, in case the block before it was free.
+
+The point to notice: the new block's header is written exactly where the old epilogue was. The old epilogue becomes the new block's header.
+
+The deck's note on this machine: GCC warns at the cast of the returned pointer to long, because long is 4 bytes on Windows, the LLP64 data model. It still works, because minus one cast to a pointer truncates back to minus one. That is list L09, question 4.
+
+Four point three, mm malloc, Figure 9.47. It takes a requested size and returns a block pointer or null. Step one: if the size is zero, return null. Step two: compute the adjusted size. If the size is at most a double word, 8 bytes, the adjusted size is the minimum block of 16. Otherwise it is 8 times the result of adding 8, plus 7 for rounding, to the size and dividing by 8 with integer division. Step three: search the list with find fit; if a block is found, place the request in it and return it. Step four: if nothing fits, compute the extension as the larger of the adjusted size and the chunk size, extend the heap by that many bytes expressed in words, return null if that fails, then place the request in the new block and return it.
+
+The book's adjusted size is the 32-bit analogue of this class's proposition: 8 times the ceiling of size plus 8 over 8, with a floor of 16.
+
+Four point four, find fit and place. These are CS APP Practice Problems 9.8 and 9.9, and list L09, question 4.
+
+The routine find fit is first fit. It takes the adjusted size. It starts at heap list p and walks block to block with the next-block macro, stopping when it reaches a header of size zero, the epilogue. At each block it asks: is it free, and is its size at least the adjusted size? The first block that says yes is returned. If the walk reaches the epilogue, it returns null, and the caller extends the heap.
+
+The routine place takes a block pointer and the adjusted size. Step one: read the current size of the block. Step two: if the current size minus the adjusted size is at least the minimum block of 16, split. Write the allocated header and footer with the adjusted size; move to the next block; write that remainder's header and footer, free, with the current size minus the adjusted size. Step three: otherwise take the whole block, and write the header and footer as allocated with the full current size.
+
+The trap: order matters. The allocated header must be written before stepping to the next block, because the next-block macro reads the size from that header.
+
+Four point five, mm free and coalesce, Figure 9.46.
+
+The routine mm free takes a block pointer. It reads the size from the header, writes the header and footer with the allocated bit cleared, and calls coalesce.
+
+The routine coalesce takes a block pointer and returns the pointer of the merged block. It first reads three things: the previous block's allocated bit, from that block's footer; the next block's allocated bit, from that block's header; and its own size. Then the four cases. Case one, both neighbours allocated: return bp unchanged. Case two, only the next is free: add the next block's size, write the new header, then the footer computed from the new header. Case three, only the previous is free: add the previous block's size, write bp's footer and the previous block's header, and move bp to the previous block. Case four, both free: add both sizes, write the previous block's header and the next block's footer, and move bp to the previous block. Finally return bp.
+
+Four point six, verifying it: a heap checker plus a random trace. The heap checker comes from the course's checked solution for list L09, the CS APP allocator file.
+
+The routine mm check walks from the first block after the prologue until the epilogue. For each block it fails, returning minus one, if any of four things is wrong: the header differs from the footer; the size is not a multiple of 8; the size is below 16; or the block pointer is not 8-aligned. It also fails if this block and the previous one are both free, because that is a missed coalesce. Along the way it counts free blocks, and it returns the count.
+
+The driver, the trace test program, runs 200,000 random calls to mm malloc and mm free on up to 512 live blocks. It fills each payload with a pattern, re-checks that pattern before freeing, and runs mm check every 97 operations.
+
+Observed on this course's machine, with GCC 15.2 at optimisation level two: 200,000 operations, all ok; peak payload 102,552 bytes; heap 118,800 bytes; so U is 0.863.
+
+Checklist for part four. You should be able to say in words what each of the CS APP macros computes, and why the previous-block macro reads a footer. You should be able to walk mm init and extend heap and say why the old epilogue becomes a header. You should be able to compute the book's adjusted size, and walk mm malloc, find fit and place, including the order trap in place. You should be able to walk coalesce case by case. And you should be able to list the four checks of mm check plus the missed-coalesce check, and quote the observed utilization of 0.863.

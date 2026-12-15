@@ -1,0 +1,201 @@
+Class 09. Dynamic Memory Allocation: Writing a malloc. File 13 of 13: the support parts, pitfalls, fact sheet, routines, reading route, self-test, glossary and the topic in five lines.
+
+Math is spoken, code and assembly are described as the order of operations and never read, and hexadecimal values are spelled in words. Observed numbers come from this course's Windows machine with the MSYS2 mingw64 toolchain and GCC 15.2.
+
+Support part one. The pitfalls, in one pass.
+
+The error is returning blocks aligned to 8 bytes. The correction is 16-byte alignment on x86-64: block sizes multiples of 16, metadata sized so the payload lands on 16.
+
+The error is computing sizes in words in one place and bytes in another. The correction is to know which routine takes which unit: extend heap takes words, mem sbrk takes bytes.
+
+The error is adding the overhead to a huge request and wrapping around. The correction is to check before adding, and to check k times n in calloc.
+
+The error is changing a header size and leaving the footer stale. The correction is to write the header first, then the footer, since the footer is found through the header.
+
+The error is coalescing without a prologue and an epilogue. The correction is the two sentinel blocks, both allocated, so a previous and a next block always exist.
+
+The error is forgetting to coalesce on free, or coalescing with an allocated neighbour. The correction is to read the previous footer and the next header, and merge only free neighbours, in all four cases.
+
+The error is dropping footers from allocated blocks without maintaining the previous-allocated bit. The correction is to update the next block's p bit on every state change.
+
+The error is writing to a block after freeing it. The correction is to remember that the write lands on pred and succ, and to find it with a heap checker or the address sanitizer.
+
+The error is freeing twice and expecting a crash. The correction is to know that a double free often just puts a block on a list twice, so two owners later get one address.
+
+The error is mixing allocators: delete on malloc memory, free on array-new memory, or plain delete on array-new memory. The correction is to match each release with its own allocation form; the cookie makes the address differ by 8 bytes.
+
+The error is writing the result of realloc straight into the only pointer. The correction is a second pointer, kept until success.
+
+The error, in an allocator's own realloc, is copying the old block size. The correction is to copy the minimum of the old payload and the new size.
+
+The error, in a debugging allocator, is reading freed metadata to detect a double free. The correction is to decide membership out of band first, then use a quarantine to tell double from invalid.
+
+The error is believing that free returns memory to the operating system, that malloc of n uses n bytes, or that best fit is always best. The correction is the free list inside the process, asize of n, and judging policies on traces.
+
+Support part two. The spoken formula and fact sheet. For each item, hear the name, pause and say the formula or the fact, then hear the answer.
+
+Fact one, the contract of malloc. Pause. At least n bytes, aligned for any type, 16 on x86-64, contents indeterminate, or null.
+
+Fact two, realloc on failure. Pause. It returns null and the old block is untouched.
+
+Fact three, sbrk. Pause. It returns the old break; on failure, minus one cast to a pointer, not null.
+
+Fact four, the glibc mmap threshold. Pause. It defaults to 128 kibibytes and adapts.
+
+Formula five, throughput. Pause. Requests completed per unit time; 500 mallocs plus 500 frees in one second is 1000 operations per second.
+
+Formula six, peak utilization. Pause. U sub k equals the maximum over i up to k of the aggregate payload P sub i, divided by the heap size H sub k; at most 1.
+
+Formula seven, internal fragmentation. Pause. Block size minus payload size, s minus n.
+
+Formula eight, the header value. Pause. The size or-ed with the allocated bit; an allocated 48-byte block is hex three one.
+
+Formula nine, the adjusted size in this class's format. Pause. Asize of n equals the maximum of 32 and 16 times the ceiling of n plus 16 over 16. Asize of 1 is 32, of 24 is 48, of 40 is 64, of 100 is 128.
+
+Formula ten, the book's adjusted size. Pause. 8 times the ceiling of size plus 8 over 8, with a floor of 16.
+
+Formula eleven, Practice Problem 9.6's block size. Pause. 8 times the ceiling of r plus 4 over 8; header the size or-ed with 1.
+
+Formula twelve, the minimum block. Pause. The maximum of m alloc and m free, each rounded up to the alignment; 32 bytes for an explicit list on x86-64.
+
+Formula thirteen, the neighbour addresses. Pause. The next header is at bp plus size minus 8; the previous footer is at bp minus 16.
+
+Formula fourteen, the coalesced sizes. Pause. Case two, s plus s n. Case three, s p plus s. Case four, s p plus s plus s n.
+
+Formula fifteen, the cost of coalescing. Pause. At most two tag reads, two size reads and two writes: constant.
+
+Formula sixteen, the buddy address. Pause. For a block at offset x with size 2 to the k, the buddy is at x exclusive-or 2 to the k.
+
+Fact seventeen, the buddy's waste. Pause. Internal fragmentation up to 50 per cent.
+
+Fact eighteen, the observed utilizations on this machine. Pause. Mixed sizes 0.863; tiny requests 0.245 with header and footer; 0.488 with footers only in free blocks.
+
+Fact nineteen, the array cookie. Pause. For a type with a non-trivial destructor, array new requests 4 times n plus 8 bytes for 4-byte elements, stores n in the first 8, and returns the pointer past them.
+
+Fact twenty, the pmr demo. Pause. In buffer 1, sum 4950: every growth served from the stack buffer.
+
+Support part three. The implementation routines, described as the order of operations.
+
+Routine one, the adjusted size with an overflow guard, from the rules file. Take n. If n is greater than the largest size t value minus two words minus the alignment, return zero. Otherwise add two words and the alignment minus one, clear the low four bits, and return the larger of that and 32.
+
+Routine two, initialization. Get four words; write the padding, the prologue header and footer, and the epilogue header; point the heap pointer between the prologue's header and footer; extend the heap by one chunk.
+
+Routine three, extend heap. Round the word count to even, convert to bytes, get the memory, write a free header and footer, write a new epilogue after it, and coalesce. The trap: the old epilogue becomes the new header.
+
+Routine four, malloc. Return null for size zero; compute the adjusted size; first fit; place if found; otherwise extend by the larger of the adjusted size and the chunk, then place.
+
+Routine five, place. Read the current size; if the remainder is at least the minimum block, write the allocated header and footer, step to the next block, write the free remainder; otherwise mark the whole block allocated. The trap: write the header before stepping.
+
+Routine six, free and coalesce. Clear the allocated bit in the header and footer; read the previous footer and the next header; pick one of four cases; write the new header and footer; move bp to the previous block in cases three and four.
+
+Routine seven, the heap checker. Walk from the first block to the epilogue; check header equals footer, size a multiple of the alignment, size at least the minimum, payload aligned, and no two adjacent free blocks; count free blocks. For an explicit list, also check every free block is on exactly one list.
+
+Routine eight, explicit-list insert and remove. Insert: pred null, succ the old root, old root's pred the new block, root the new block. Remove: fix the pred's succ or the root, then the succ's pred.
+
+Routine nine, the debugging free. Null returns. Decide membership in the live list before touching metadata. Not live: double if in the quarantine, invalid otherwise. Live: check the canary, unlink, release the oldest quarantine entry, store the new one.
+
+Routine ten, the safe realloc call. Keep the old pointer; store the result in a new one; on null, the old block is still yours; on success, replace.
+
+Routine eleven, measuring. Replay the trace, verify payload patterns before each free, run the checker outside the timed region, time with a monotonic clock over several runs, report the median and spread, and give the ratio to the implicit-list baseline on the same machine and traces.
+
+Support part four. The reading route and exercises. Addresses only.
+
+Read first CS APP third edition, section 9.9, Dynamic Memory Allocation, subsections 9.9.1 to 9.9.14; then section 9.10, Garbage Collection; then section 9.11, Common Memory-Related Bugs in C Programs.
+
+Then K and R second edition, section 8.7, Example — A Storage Allocator. Kerrisk, The Linux Programming Interface, chapter 7, Memory Allocation. Alexandrescu, Modern C plus plus Design, chapter 4, Small-Object Allocation. Meyers, Effective C plus plus, third edition, chapter 8, Customizing new and delete, items 49 to 52. Meyers, More Effective C plus plus, item 8. Guntheroth, Optimized C plus plus, chapter 6, Optimize Dynamically Allocated Variables, and chapter 13, Optimize Memory Management. Andrist and Sehr, C plus plus High Performance, second edition, chapter 7, Memory Management. Seacord, Secure Coding in C and C plus plus, second edition, chapter 4, Dynamic Memory Management. MIT 6.172 lectures 11 and 12.
+
+The rules file adds three more: Arpaci-Dusseau, Operating Systems: Three Easy Pieces, chapter 14, Interlude: Memory API, and chapter 17, Free-Space Management; and Gregg, Systems Performance, second edition, chapter 7, Memory, section 7.2.8, Allocators.
+
+The exercises, by address. CS APP third edition: Practice Problem 9.6, page 885, answer on page 919. Practice Problem 9.7, page 888, answer on page 919. Practice Problems 9.8 and 9.9, find fit and place. Practice Problem 9.10, page 900, answer on page 921. Homework 9.16, page 915. Homework 9.18, the footer-only-in-free-blocks allocator. Homework 9.19, all three groups. K and R Exercise 8-6, calloc. And the course list L09, questions 1 to 11, with checked solutions in the course's check folder for L09.
+
+To prepare for class 10: CS APP third edition, sections 9.1 to 9.8.
+
+Support part five. Self-test. Answer each question aloud during the pause.
+
+Question one. Why can the low four bits of a block size hold flags? Pause here and answer before you go on. Because block sizes are multiples of 16, those four bits are always zero, so bit zero can store allocated and bits one to three other flags.
+
+Question two. Describe the four coalescing cases with boundary tags. How many memory reads does each need? Pause here and answer before you go on. Neighbours both allocated: no merge. Next free: merge forward. Previous free: merge backward and move bp. Both free: merge all three and move bp. Each needs at most two tag reads and two size reads, and at most two writes: constant.
+
+Question three. Why does first fit with an address-ordered free list fragment less than LIFO? Pause here and answer before you go on. Address order makes first fit try the lowest addresses first, which approaches best fit; LIFO tries recently freed blocks wherever they are, and studies cited by CS APP section 9.9.13 find it fragments more. The price of address order is a free that costs order of the free blocks.
+
+Question four. What is the minimum block size of an explicit-list allocator on x86-64 with 16-byte alignment? Pause here and answer before you go on. 32 bytes: header, pred, succ and footer, 8 bytes each, rounded to 16.
+
+Question five. How does a debugging allocator distinguish a double free from a wild free? Pause here and answer before you go on. It first checks, out of band, whether the pointer is a live block. If not, it is a double free when the pointer is in the quarantine of recently freed pointers, and an invalid, wild free otherwise.
+
+Question six. When does glibc's malloc use mmap instead of growing the heap, and why? Pause here and answer before you go on. For requests above the mmap threshold, 128 kibibytes by default and adaptive. A separately mapped block can be returned to the kernel on free, while freed heap memory usually stays in the process.
+
+Question seven. What does new of T with n elements store that new of a single T does not, and why does delete versus delete for arrays matter? Pause here and answer before you go on. For a type with a non-trivial destructor it stores the element count, the cookie, in 8 bytes just before the array, so delete for arrays knows how many destructors to run. Plain delete on that pointer passes an address 8 bytes off to the allocator: undefined behaviour.
+
+Question eight. What is asize of 40 in this class's format, and its header? Pause here and answer before you go on. 64 bytes, header hex four one.
+
+Question nine. In worked example 4, what is the merged size? Pause here and answer before you go on. 32 plus 48 plus 64, which is 144, hex nine zero.
+
+Question ten. What pattern breaks simple segregated storage? Pause here and answer before you go on. Allocate and free many blocks of one class, then of the next, never returning; utilization falls like one over the number of phases.
+
+Support part six. Glossary.
+
+Allocator: the user-space code that turns the kernel's pages into byte-sized blocks for malloc and free.
+
+Heap: the region that grows upward from the end of the bss segment, up to the program break.
+
+Program break: the current top of the heap, moved by brk and sbrk.
+
+Block: a header, a payload, optional padding and, in some formats, a footer.
+
+Payload: the bytes the program asked for, starting at the pointer returned by malloc.
+
+Header: the word just below the payload, holding the block size and flag bits.
+
+Boundary tag: a footer copying the header, so the next block can find this one in constant time.
+
+Prologue and epilogue: allocated sentinel blocks at the two ends of the heap that remove edge cases.
+
+Adjusted size: the actual block size used for a request, after overhead, alignment and the minimum block.
+
+Internal fragmentation: the bytes in a block beyond its payload.
+
+External fragmentation: enough free bytes in total but no single free block large enough.
+
+False fragmentation: adjacent free blocks that were not merged.
+
+Peak utilization: the largest aggregate payload so far divided by the current heap size.
+
+Throughput: requests completed per unit of time.
+
+First fit, next fit, best fit: take the first free block that fits; resume where the last search stopped; take the smallest that fits.
+
+Implicit free list: the chain of all blocks, linked by their sizes.
+
+Explicit free list: a linked list through the payloads of the free blocks only, with pred and succ pointers.
+
+Segregated fits: an array of free lists by size class, with first fit inside a class, splitting and coalescing.
+
+Simple segregated storage: one block size per class, no splitting, no coalescing, no headers.
+
+Buddy system: power-of-two blocks that split in halves and merge with their buddy, found by one bit flip.
+
+Coalescing: merging a freed block with free neighbours, immediately or deferred.
+
+Canary: known bytes after a payload whose change reveals a boundary write.
+
+Quarantine: a delay before freed memory is really released, so a late double free can still be recognised.
+
+Conservative collector: a garbage collector that treats anything that looks like a pointer as a pointer.
+
+Array cookie: the element count that array new stores before the array of a type with a non-trivial destructor.
+
+Placement new: construction in memory supplied by the caller, with no allocation.
+
+Monotonic buffer resource: a standard arena that only bumps a pointer and releases everything at once.
+
+Support part seven. The whole topic in five lines.
+
+One: an allocator is a data structure living inside the memory it manages, and a header word tells free the size.
+
+Two: it trades throughput against peak utilization, cannot move live blocks, and so must prevent fragmentation up front.
+
+Three: boundary tags make coalescing constant time; explicit and segregated lists shrink the search; buddies trade waste for speed.
+
+Four: a debugging allocator decides membership out of band, then checks canaries, keeps a quarantine and reports leaks.
+
+Five: in C plus plus, new is allocation plus construction, array new may add a cookie, and pools and pmr plug in at operator new.

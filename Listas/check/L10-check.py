@@ -74,7 +74,7 @@ per_page = 16 * 1024 // 4
 second = per_page.bit_length() - 1
 assert (offset, 38 - offset, second, 38 - offset - second) == (14, 24, 12, 12)
 
-# ---------------- Q10 original: x86-64 four-level walk ----------------
+# ---------------- Q10 Bakhvalov Ch. 3 Q6: worked x86-64 four-level walk in the solution ----------------
 va = 0x00007F123456789A
 idx = [(va >> (12 + 9 * (3 - l))) & 0x1FF for l in range(4)]  # L4, L3, L2, L1
 assert idx == [0x0FE, 0x048, 0x1A2, 0x167] and va & 0xFFF == 0x89A, [hex(i) for i in idx]
@@ -94,42 +94,21 @@ cr3 = 0x1000
 pte_addrs = [base + 8 * i for base, i in zip([cr3] + table_bases, idx)]
 assert pte_addrs == [0x17F0, 0x1234240, 0x2345D10, 0x3456B38], [hex(a) for a in pte_addrs]
 
-# ---------------- Q11 original: copy-on-write fork accounting ----------------
-class Page:
-    def __init__(self): self.ref = 1
-
-def simulate():
-    writable = [Page() for _ in range(100)]
-    code = [Page() for _ in range(20)]
-    frames = set(writable) | set(code)
-    parent = {("w", i): writable[i] for i in range(100)} | {("c", i): code[i] for i in range(20)}
-    child = dict(parent)
-    for p in frames: p.ref = 2                        # fork: share everything, writable ones read-only
-    rw = {"parent": set(), "child": set()}            # keys whose PTE is writable again
-    faults = copies = 0
-    def write(who, key):
-        nonlocal faults, copies
-        space = parent if who == "parent" else child
-        if key in rw[who]:
-            return                                    # PTE already writable: no fault
+# ---------------- Q11 OSTEP Ch. 5 HW Q1: x across fork, copy-on-write accounting for its page ----------------
+def cow(writers):
+    """One private writable page shared by parent and child after fork (ref = 2, both PTEs read-only).
+    Returns (faults, copies) for the sequence of first writes by 'child'/'parent'."""
+    ref, writable, faults, copies = 2, set(), 0, 0
+    for who in writers:
+        if who in writable:
+            continue
         faults += 1
-        old = space[key]
-        if old.ref == 1:                              # last user: just make it writable
-            rw[who].add(key); return
-        new = Page(); frames.add(new); copies += 1
-        old.ref -= 1; space[key] = new; rw[who].add(key)
-    child_pages = list(range(10))
-    for i in child_pages: write("child", ("w", i))
-    for i in child_pages[:3]: write("child", ("w", i))        # second writes: no fault
-    for i in [0, 1, 50, 51, 52]: write("parent", ("w", i))   # 2 already copied by the child, 3 not
-    live = {p for p in frames if p.ref > 0}
-    after_writes = len(live)
-    for p in child.values(): p.ref -= 1                        # child exits
-    after_exit = len({p for p in frames if p.ref > 0})
-    return faults, copies, after_writes, after_exit
+        if ref == 2:
+            copies += 1; ref -= 1          # writer gets a new frame; the old one keeps one user
+        writable.add(who)                  # ref == 1: just make the PTE writable again
+    return faults, copies
 
-assert simulate() == (15, 13, 133, 120), simulate()
-eager_copy_at_fork = 100                                       # eager fork copies writable pages, shares code
-assert eager_copy_at_fork + 0 == 100
+
+assert cow(["child", "parent"]) == (2, 1) and cow(["parent", "child"]) == (2, 1)
 
 print("L10-check: all assertions passed")

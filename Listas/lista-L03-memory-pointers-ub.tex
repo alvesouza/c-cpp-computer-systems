@@ -92,8 +92,8 @@
 {\footnotesize\noindent\textbf{Instructions.} Ten questions on Unit 03 (\path{rules/03_memory-pointers-ub.md},
 deck \path{Aula/class-03/class-03-memory-pointers-ub.tex}): arrays and pointer arithmetic,
 structure layout and alignment, storage duration and lifetime, strict aliasing and the families of
-undefined behaviour. Questions 1--8 are book exercises, reproduced verbatim from the book PDF (code
-re-typeset); Questions 9--10 are original. Assume x86-64 Linux (LP64: \texttt{long} and pointers are
+undefined behaviour. Questions 1--8 and 10 are book exercises, reproduced verbatim from the book PDF
+(code re-typeset); Question 9 is original. Assume x86-64 Linux (LP64: \texttt{long} and pointers are
 8 bytes) unless a question says otherwise. Every program in the solutions is in
 \texttt{Listas/check/L03/} and was compiled and run with MSYS2 MinGW-w64 gcc 15.2 on Windows; every
 number is reproduced by \texttt{Listas/check/L03-check.py}. Windows is LLP64 (\texttt{long} is 4
@@ -595,66 +595,83 @@ into a \texttt{uint32\_t}.
 \end{sol}
 
 % ---------------------------------------------------------------- Q10
-\questao{Five bugs, five UB families, which tool catches each (hard).}
-\origem{original exercise on the taxonomy of undefined behaviour and on sanitizers, built on
-\texttt{rules/03\_memory-pointers-ub.md} ``UB families'', ``Tools'' and self-check question 4, and on
-the deck frames ``A taxonomy of undefined behaviour'', ``How AddressSanitizer works'' and ``UBSan, MSan
-and Valgrind''; CS:APP 3e \S9.11, printed pp.~906--911.}
-Each function contains one bug that is triggered by the argument shown:
-\begin{lstlisting}[style=c]
-int  read_past(int n) { int buf[8] = {0}; return buf[n]; }        /* (a) n == 8       */
-int *dangling(void)   { int local = 5; return &local; }           /* (b)              */
-void twice(void)      { char *p = malloc(16); free(p); free(p); } /* (c)              */
-int  uninit(int c)    { int x; if (c) x = 1; return x; }          /* (d) c == 0       */
-int  bump(int v)      { return v + 1; }                           /* (e) v == INT_MAX */
-\end{lstlisting}
-\begin{enumerate}[label=(\arabic*)]
-\item Name the class of bug (spatial, temporal, uninitialised read, arithmetic) for (a)--(e).
-\item For each, name the tool that reports it at run time: ASan, UBSan, MSan or Valgrind memcheck (more
-than one may apply).
-\item Which of them does \texttt{gcc -Wall -Wextra -O2} already flag at compile time?
-\item Why may (d) print \texttt{1} even though \texttt{x} was never written on that path?
+\questao{A null dereference, an overflow and a use-after-free under the debugger and memcheck (medium).}
+\fonte{Arpaci-Dusseau and Arpaci-Dusseau, \textit{Operating Systems: Three Easy Pieces} (v1.10, 2023),
+Ch.~14 \textit{Interlude: Memory API}, Homework (Code), Questions 1, 2, 3, 5 and 6, chapter page 11 (the
+PDF numbers pages per chapter; book p.~151 by the table of contents) [PDF p.~169]; no answers given in the
+book. Questions 4 and 7 of the same homework are Question 11 of List L09.}
+\textit{Homework (Code).} In this homework, you will gain some familiarity with memory allocation. First,
+you'll write some buggy programs (fun!). Then, you'll use some tools to help you find the bugs you
+inserted. Then, you will realize how awesome these tools are and use them in the future, thus making
+yourself more happy and productive. The tools are the debugger (e.g., \texttt{gdb}) and a memory-bug
+detector called \texttt{valgrind} [SN05].
+\begin{enumerate}[label=\arabic*.]
+\item First, write a simple program called \texttt{null.c} that creates a pointer to an integer, sets it to
+\texttt{NULL}, and then tries to dereference it. Compile this into an executable called \texttt{null}. What
+happens when you run this program?
+\item Next, compile this program with symbol information included (with the \texttt{-g} flag). Doing so
+let's put more information into the executable, enabling the debugger to access more useful information
+about variable names and the like. Run the program under the debugger by typing \texttt{gdb null} and then,
+once \texttt{gdb} is running, typing \texttt{run}. What does gdb show you?
+\item Finally, use the \texttt{valgrind} tool on this program. We'll use \texttt{memcheck} that is a part of
+\texttt{valgrind} to analyze what happens. Run this by typing in the following: \texttt{valgrind
+--leak-check=yes null}. What happens when you run this? Can you interpret the output from the tool?
+\setcounter{enumi}{4}
+\item Write a program that creates an array of integers called \texttt{data} of size 100 using
+\texttt{malloc}; then, set \texttt{data[100]} to zero. What happens when you run this program? What happens
+when you run this program using \texttt{valgrind}? Is the program correct?
+\item Create a program that allocates an array of integers (as above), frees them, and then tries to print
+the value of one of the elements of the array. Does the program run? What happens when you use
+\texttt{valgrind} on it?
 \end{enumerate}
+\begin{refmaterial}\textit{OSTEP Ch.~14 references:} [SN05] ``Using Valgrind to Detect Undefined Value
+Errors with Bit-precision'' by J. Seward, N. Nethercote. USENIX '05. How to use valgrind to find certain
+types of errors.
+\end{refmaterial}
 \resolespaco
 \begin{sol}
-\passo{1--2 --- classes and tools}{\par
-{\small\begin{tabular}{@{}p{0.15\linewidth}p{0.3\linewidth}p{0.45\linewidth}@{}}
-\toprule
-Bug & Class & Run-time tool\\
-\midrule
-(a) \texttt{buf[8]} & spatial (stack out-of-bounds read) & ASan (\texttt{stack-buffer-overflow}); UBSan \texttt{-fsanitize=bounds}\\
-(b) \texttt{\&local} & temporal (use-after-return) & ASan with \texttt{detect\_stack\_use\_after\_return}\\
-(c) \texttt{free} twice & temporal (double free) & ASan (\texttt{attempting double-free}); Valgrind\\
-(d) \texttt{x} unset & uninitialised read & MSan (clang only); Valgrind (when it affects a branch/output)\\
-(e) \texttt{INT\_MAX+1} & arithmetic (signed overflow) & UBSan (\texttt{signed-integer-overflow})\\
-\bottomrule
-\end{tabular}}\par
-Valgrind does not see (a) or (b): it tracks heap blocks, not stack-array bounds or dead frames. UBSan
-does not track memory state, so it misses (b)--(d).}
-\passo{3 --- compile-time}{Observed with \texttt{check/L03/q10\_taxonomy.c}: gcc 15.2 \texttt{-Wall
--Wextra -O2} printed \path{warning: function returns address of local variable [-Wreturn-local-addr]}
-for (b) and \path{warning: pointer 'p' used after 'free' [-Wuse-after-free]} for (c); nothing for
-(a), (d), (e).}
-\passo{4 --- what the plain build does}{Running each case of the \texttt{-O2} build on MinGW: (a)
-printed \texttt{0}; (b) printed a null pointer (gcc replaces the returned address of a local by 0);
-(c) printed \texttt{freed twice} and exited 0 (the Windows CRT did not detect it in this run); (d)
-printed \texttt{1}; (e) printed \texttt{-2147483648}. None of these is ``the'' behaviour: all five are
-UB and a different compiler, flag or input may give anything.}
-\passo{5 --- UBSan on this machine}{MinGW gcc has no ASan/UBSan run-time library, but
-\texttt{-fsanitize=undefined -fsanitize-undefined-trap-on-error} needs none: a failed check executes
-\texttt{ud2}. Observed: cases (a) and (e) ended with exit code \texttt{0xC000001D} (illegal
-instruction, i.e. the trap fired); (b), (c), (d) ran as before. The ASan, MSan and Valgrind reports in
-the table need Linux (or WSL) and were not run here.}
-\passo{6 --- why (d) prints 1}{Reading an uninitialised automatic \texttt{int} whose address is never
-taken is undefined. The optimiser sees that the only value ever stored in \texttt{x} is 1 and may treat
-the other path as unreachable or merge the two, returning the constant 1 unconditionally. UB is a
-property of the whole execution: the compiler may reason backwards from it.}
-\par\textbf{Answer.} (a) spatial, ASan/UBSan-bounds; (b) temporal, ASan (use-after-return) and a gcc
-warning; (c) temporal, ASan/Valgrind and a gcc warning; (d) uninitialised read, MSan/Valgrind; (e)
-signed overflow, UBSan.
-\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``UB families'', ``Tools'', ``Common pitfalls''; deck
-frames ``A taxonomy of undefined behaviour'', ``How optimisers exploit UB'', ``UBSan, MSan and
-Valgrind''; GCC instrumentation options (\texttt{-fsanitize-undefined-trap-on-error}).}
+\passo{1 (\texttt{null})}{\texttt{check/L03/q10-ostep/null.c} prints the pointer, then reads
+\texttt{*p}. Observed (MinGW gcc 15.2, Windows): the line \texttt{about to dereference p =
+0000000000000000}, then the process dies with exit code \texttt{0xC0000005} (access violation); on Linux
+the same program dies with \texttt{SIGSEGV} (``Segmentation fault''). Page 0 is never mapped, so the
+load faults in the MMU and the OS kills the process. In C terms the dereference is undefined behaviour: the
+crash is what the hardware happens to do, not a guarantee (an optimiser may delete a dereference whose
+value is unused).}
+\passo{2 (\texttt{gdb})}{Built with \texttt{-g -O0} and run with \texttt{gdb -batch -ex run -ex bt -ex
+"info locals"} (GDB 16.3), observed:}
+\begin{lstlisting}
+Program received signal SIGSEGV, Segmentation fault.
+0x00007ff6bb7a1492 in main () at null.c:8
+8           int v = *p;                 /* UB: null-pointer dereference */
+#0  0x00007ff6bb7a1492 in main () at null.c:8
+p = 0x0
+\end{lstlisting}
+\noindent gdb catches the fault, names the source line and lets you inspect \texttt{p}: you see
+\emph{where} and \emph{why} at once. Without \texttt{-g} you get only an address inside \texttt{main}.
+\passo{3 (\texttt{valgrind})}{Not run here (Valgrind needs Linux; this machine has MinGW only). What
+memcheck reports for this program, per its documentation: \texttt{Invalid read of size 4} at
+\texttt{main (null.c:8)}, ``Address 0x0 is not stack'd, malloc'd or (recently) free'd'', then the process
+terminates with \texttt{SIGSEGV}; the leak summary shows no blocks in use (nothing was allocated). The
+interpretation: an invalid access to an address that belongs to no live object.}
+\passo{5 (\texttt{data[100] = 0})}{\texttt{data100.c}: observed, the program prints both lines and exits 0:
+it \emph{appears} to work. It is not correct: the valid indices are 0--99, so the store writes 4 bytes
+past the block, into allocator padding or the next block's metadata (a heap-buffer overflow, a spatial
+bug). memcheck (not run here) reports \texttt{Invalid write of size 4} and ``Address \dots\ is 0 bytes
+after a block of size 400 alloc'd'', with both stacks; ASan reports \texttt{heap-buffer-overflow}.}
+\passo{6 (print after \texttt{free})}{\texttt{uaf.c}: gcc 15.2 already warns at compile time
+(\texttt{pointer 'data' used after 'free' [-Wuse-after-free]}); the program runs and observed
+\texttt{data[42] after free = 42}: the freed memory still held the old value. That is luck, not
+correctness (a temporal bug): the next \texttt{malloc} may reuse the block, or the allocator may have
+written its free-list pointers there. memcheck (not run here) reports \texttt{Invalid read of size 4},
+``Address \dots\ is 168 bytes inside a block of size 400 free'd'', with the \texttt{free} and
+\texttt{malloc} stacks; ASan reports \texttt{heap-use-after-free}.}
+\par\textbf{Answer.} (1) The null dereference faults: access violation \texttt{0xC0000005} on Windows,
+\texttt{SIGSEGV} on Linux. (2) gdb stops at \texttt{null.c:8} with \texttt{p = 0x0}. (3) memcheck: invalid
+read of size 4 at address 0x0. (5) and (6) run ``successfully'' but are wrong: an out-of-bounds heap write
+and a use-after-free, both undefined; only a tool (memcheck, ASan) or, for (6), a compiler warning reveals
+them. The lesson of the homework: the absence of a crash says nothing about the absence of UB.
+\refbib{\texttt{rules/03\_memory-pointers-ub.md}, ``UB families'', ``Tools''; deck frames ``A taxonomy of
+undefined behaviour'', ``UBSan, MSan and Valgrind''; CS:APP 3e \S9.11; OSTEP Ch.~14 \S14.4.}
 \end{sol}
 
 \end{document}

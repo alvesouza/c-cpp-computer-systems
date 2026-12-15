@@ -1,0 +1,161 @@
+Class 03. Objects in Memory, Pointers and Undefined Behaviour. File 3 of 7: Part four: pointers and arrays.
+
+This is one file of the deep listening version of class 03, built from the final class 03 deck, the unit rules file and list L03. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Hexadecimal values are spelled digit by digit after the word hex, and memory layouts are spoken as byte offset, then what is there. Every program output and listing comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, in C 17 mode, where long is 4 bytes; AddressSanitizer, UBSan, MemorySanitizer and Valgrind reports are typical Linux output or quoted from a book. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part four. Pointers and arrays.
+
+This part covers the deck's core section on pointers and arrays: Proposition 1 on scaled arithmetic, its measurement, the scaled addressing modes, decay, the frame "arrays are not pointers", the extern mismatch, multi-dimensional arrays fixed and variable, nested arrays against arrays of pointers, and strings with the string functions that bite.
+
+Four point one. Proposition 1: pointer arithmetic is scaled.
+
+The statement, in the deck's words. Let p point to element k of an array of T whose first byte is at x, with L equal to the size of T. If k plus i is between 0 and N inclusive, that is, inside the array or one past it, then p plus i points to element k plus i, and its address is the address of p plus L times i. And for two pointers into the same array, q minus p equals the difference of their addresses divided by L, and its type is ptrdiff t, a signed integer type.
+
+The derivation, in four steps.
+
+Step one. An array "T A of N" is N objects of type T laid out contiguously, so element j starts at x plus L times j. That is CS APP section 3.8.1.
+
+Step two. p points to element k, so the address of p is x plus L times k.
+
+Step three. C 17 section 6.5.6 defines p plus i as a pointer to element k plus i, which starts at x plus L times the quantity k plus i. Expand: x plus L k plus L i. The first two terms are the address of p. So the address of p plus i is the address of p plus L times i. Subtraction inverts this: if q is p plus i, then the address difference is L times i, and dividing by L gives back i.
+
+Step four. Outside the range from 0 to N, the standard defines nothing. The formula is the hardware's behaviour, not a promise.
+
+An illustration, not from the book, with three element types, computed by the script. Put an int array at hex one zero zero zero. Element 3 is at hex one zero zero zero plus 3 times 4, which is 12, so hex one zero zero c. Put a double array at hex two zero zero zero. Element 3 is at plus 3 times 8, 24, so hex two zero one eight. Put a short array of 6 at hex three zero zero zero. Its last element, element 5, is at plus 5 times 2, 10, so hex three zero zero a. Now subtraction: two int pointers at hex one zero one zero and hex one zero zero four. The address difference is 12 bytes; divided by 4, the pointer difference is 3 elements.
+
+Discussion of Proposition 1.
+
+Why is the hypothesis "same array" needed? Because the formula is only meaningful relative to one base x. Here is the counterexample. Two separate int arrays may happen to sit next to each other in memory, the second starting exactly where the first ends. Their addresses then satisfy the formula, but subtracting a pointer into one from a pointer into the other is undefined: the language never promised the arrays would be adjacent, and on the next build, with a different layout or a different optimisation, they are not. The compiler is also entitled to assume that a pointer derived from the first array never reaches the second, which matters for aliasing analysis.
+
+Why is the bound "from 0 to N" needed? Part three gave the reasons: segment wrap, end of the address space, and above all the optimiser's right to assume pointers stay inside their object.
+
+The intuition: a pointer remembers the size of what it points to, so it counts in elements, not bytes. That is what makes array code readable, and it is also the source of a classic bug. CS APP section 9.11.7 shows a loop that tries to step an int pointer by one int with "p plus-equals size of int": that steps 4 ints, 16 bytes, because the addition is already scaled. The pitfalls part returns to this.
+
+What if we change the element type to a structure of 24 bytes? Then L is 24, p plus 1 moves 24 bytes, and the tail-padding rule of Part five is exactly what guarantees that 24 keeps every element aligned.
+
+Where this is used later. Class 05 shows the addressing modes that implement the formula; class 08 shows that stepping through consecutive elements is what caches reward; class 16 shows the compiler turning an indexed loop into pointer increments and then into vector loads.
+
+Four point two. Pointer arithmetic, measured.
+
+The deck's real program sets up an int array a of five elements, 10, 20, 30, 40, 50, an int pointer p to a, a double array d of 3 and a char array c of 3. It then measures byte distances by converting pointers to char pointers before subtracting. The printed results: p plus 1 is 4 bytes from p; d plus 1 is 8 bytes from d; c plus 1 is 1 byte from c; and the address of a, plus 1, is 20 bytes from the address of a. Then: the address of a of 4 minus the address of a of 1 is 3. Star of p plus 2 is 30. And the curious expression "2, bracket a" is also 30.
+
+The deck's reading. One step of p plus 1 moves "size of star p" bytes: 4, 8, 1. The address of a has type pointer to array of 5 ints, so one step moves a whole array, 20 bytes. Subtraction counts elements, not bytes: 3, not 12. The subscript a of i is defined as star of a plus i, and addition commutes, so "2 bracket a" is star of 2 plus a, which is the same thing, legal and useless. And to measure in bytes you cast to a char pointer, because character pointers may address any byte of any object.
+
+Four point three. Indexing in the machine: scaled addressing modes.
+
+Two small functions. The first, get, takes a pointer to long long, a, and a long long index i, and returns a of i. The second, get-two, takes a two-dimensional int array A whose rows have 5 elements, and two indices i and j, and returns A of i of j.
+
+The real assembly, described. Get is one instruction and a return: a load from the address r d i plus r s i times 8, that is, a plus 8 i. The scale 8 is the size of long long, and it is part of the addressing mode.
+
+Get-two is three instructions and a return. First, a load-effective-address computes i plus i times 4, which is 5 i. Second, another load-effective-address computes A plus 5 i times 4, which is A plus 20 i: the start of row i, since each row is 5 ints of 4 bytes, 20 bytes. Third, a load from that row start plus j times 4. So the multiply by 20 never happens: two lea instructions build it from a times-5 and a times-4.
+
+The deck's notes. The scale factor 1, 2, 4 or 8 is part of the addressing mode, written displacement, base, index, scale; so pointer arithmetic costs nothing extra. In get-two the row length 5 is a compile-time constant, so 20 i is built from two lea instructions instead of a multiply. The comments in the listing are the deck author's, and long long replaces CS APP's long, because of L L P 64.
+
+An illustration, not from the book: get-two with i equal to 2 and j equal to 3. The row start is 20 times 2, 40 bytes; the element is 3 times 4, 12 bytes further. Total 52 bytes from A. Check with the formula of section four point six below: 4 times, 5 times 2 plus 3, is 4 times 13, which is 52.
+
+Four point four. Decay: when an array becomes a pointer.
+
+The rule, C 17 section 6.3.2.1, paragraph 3. An expression of type "array of T" is converted to a pointer to its first element, of type "pointer to T", except when it is: one, the operand of size-of, and in C 11 and C 17 also of Alignof; two, the operand of the unary address-of operator; three, a string literal used to initialise an array.
+
+Two consequences. The result of decay is not an lvalue, so you cannot assign to an array: "a equals b" is a compile error. And a function parameter declared as "int a, bracket 5" or "int a, empty brackets" is an int pointer, C 17 section 6.7.6.3. The length is lost.
+
+The deck's picture: the array a, type int array of 5, size 20. The name a, used in an expression, decays to an int pointer to element 0. a plus 1 points to element 1. And the address of a, plus 1, has type pointer to array of 5 ints and lands just past the whole array. The caption: a, the address of a of 0, and the address of a all print the same address, but have different types, and the types decide the step size.
+
+Four point five. Arrays are not pointers.
+
+The deck's real program declares an int array a of 5 and an int pointer p initialised from a, which decays to the address of a of 0. It prints several sizes. Size of a is 20, the whole array. Size of p is 8, a pointer. Size of the address of a is 8, a pointer to an array is still a pointer. Size of star of the address of a is 20, an array again. A function taking a parameter declared "int arr of 5" returns size of arr, which printed 8, not 20. Then two strings: s1, a char array initialised from "hi", has size 3, two letters plus the terminator, and it is writable. s2, a const char pointer to "hi", has size 8, and points into read-only data. And size of the literal "hi" itself is 3.
+
+gcc 15.2 warns about the function even without the all-warnings option: "size of on array function parameter arr will return size of int pointer".
+
+The pitfall: the idiom "size of arr divided by size of arr of 0" inside a function that received arr as a parameter gives 8 divided by 4, which is 2, not the length. Pass the length explicitly.
+
+The rules file's code pattern shows the fix: a sum function that takes a const pointer to long and a size t count n, and loops i from 0 to n minus 1, adding each element. The array parameter is a pointer, so the count travels beside it.
+
+Discussion of decay.
+
+Why does C decay arrays at all? History and cost. C inherited from B, where an array name was a pointer variable. Dennis Ritchie kept the notation but made arrays real objects, and introduced decay so that old code that treated the name as a pointer kept working. And passing an array by pointer costs 8 bytes, whatever its size.
+
+What breaks if you forget it? The size-of pitfall above; and assigning arrays, which does not compile; and comparing arrays with the equality operator, which compiles, decays both, and compares addresses, never contents.
+
+A common confusion, which the deck's misconceptions frame names: "an array is a constant pointer". No. An array is an object of N elements; it converts to a pointer in most expressions. Size-of and address-of see the array, not a pointer.
+
+Where it is used later. Class 13 introduces the standard array and span types of C plus plus, which carry their length precisely so that this decay does not lose it.
+
+Four point six. The extern mismatch: extern int pointer x versus int x of 4.
+
+The deck's real two-file program. The first file, ext-def, defines a global int array x of four elements, 1, 2, 3, 4. The second file, ext-use, declares x with the wrong type: as an extern int pointer. Its main prints x as a pointer, then returns x of 0. Compiled at optimisation level two with all warnings, linked together, and run in Git Bash, it printed "x as a pointer equals" followed by the 16 hex digits zero zero zero zero zero zero zero two, zero zero zero zero zero zero zero one. Then: Segmentation fault. With link-time optimisation gcc does warn, with a type-mismatch warning; without it, nothing.
+
+Why? The linker matches names, not types. The file ext-use believes the 8 bytes at symbol x hold an address, and loads them. Those 8 bytes are the first two ints of the array, 1 and 2, stored little-endian. Part zero computed exactly this: read as one 8-byte number they are hex two followed by seven zeros and a one, which is 8589934593. Then x of 0 dereferences that "address": a small number in an unmapped region, so the program crashes. With the correct declaration, "extern int x, empty brackets", the compiler would use the symbol's address directly as the array's address, and x of 0 would read 1.
+
+The reference is van der Linden, Expert C Programming, chapter 4, The Shocking Truth: C Arrays and Pointers Are NOT the Same. The fix is organisational: one header declares x, and both files include it, so the compiler sees the definition and the declaration together and rejects a mismatch.
+
+The underlying difference, said slowly, because it is the cleanest statement of "arrays are not pointers". For an array name, the symbol's address is the array's address: indexing adds to the symbol. For a pointer name, the symbol's address is where a pointer is stored: indexing first loads 8 bytes from the symbol, then adds to what it loaded. One memory access more, and a completely different meaning.
+
+This is self-check question 5 of the deck, and question 7 of the rules file: in C, "extern int a, empty brackets" in one file and "int star a" in another is a bug whenever one of them is the definition of the other, because they describe different objects under one name.
+
+Four point seven. Multi-dimensional arrays: row-major layout.
+
+Equation 3.1, CS APP section 3.8.3, page 294. For an array "T D of R, of C", the address of D of i of j is x D plus L times, the quantity C times i, plus j. Here x D is the start address, L the size of T, R the number of rows and C the number of columns.
+
+The deck's notes. D is an array of R rows, each an array of C elements; rows are stored one after the other, which is called row-major order. D of i has type "array of C elements of T", and decays to a pointer to T. The address of D of i, plus 1, steps one whole row, L times C bytes. And measured for an int array A of 4 rows by 6 columns: size of A is 96, size of A of 1 is 24, and the address of A of 2 of 3 is 60 bytes from the start, real output of a program called ptrs.
+
+The deck's picture shows a 3 by 4 int array, first as a grid, then as a line of 12 cells in memory, row 0 first, then row 1, then row 2, with byte offsets 0, 16 and 32 at the start of each row. It marks A of 1 of 2 at x A plus 4 times, 4 times 1 plus 2, which is plus 24, hex one eight from the start.
+
+Why the formula. A of i is the i-th row; rows before it occupy i times C elements. Within the row, j more elements. So the element index from the start is C i plus j, and multiplying by L gives bytes. That is all Equation 3.1 says.
+
+An illustration, not from the book: three dimensions, computed by the script. Declare an int array of 2 by 3 by 4, and put it at hex two zero zero zero. The same reasoning applies one level deeper: the flat index of element 1, 2, 3 is, the quantity 1 times 3 plus 2, times 4, plus 3. That is 5 times 4 plus 3, which is 23. Times 4 bytes, 92. So the element is at hex two zero zero zero plus 92, and 92 is hex five c, so the address is hex two zero five c. The sizes nest the same way: the whole array is 2 times 3 times 4 ints, 96 bytes; one "plane", the array at index 1, is 3 times 4 ints, 48 bytes; one row within it is 4 ints, 16 bytes. The rule to keep: every dimension except the first appears in the address computation; the first never does.
+
+That last sentence has a consequence the worked examples return to: the number of rows never appears in the code, so no bound on the row index can be checked.
+
+Four point eight. Nested arrays in assembly: fixed and variable size.
+
+A function called v-l-a-get takes a long long n, a two-dimensional int array A whose rows have n elements, a C 99 variable-length array parameter, and indices i and j, and returns A of i of j. The real assembly, described. A signed multiply computes n times i. A shift left by 2 computes 4 j. A load-effective-address combines them: 4 times n i, plus 4 j. Then a load from A plus that offset.
+
+The deck's notes. With a constant row length, as in get-two, the multiply became lea instructions. With a run-time row length n, a variable-length array, CS APP section 3.8.5, gcc must emit a real multiply. It is the same Equation 3.1, with C equal to n, known only at run time. And inside a loop over j, the compiler does not recompute the address each time: it steps a pointer by 4 each iteration. That is strength reduction, CS APP sections 3.8.4 and 3.8.5.
+
+An illustration, not from the book: v-l-a-get with n equal to 7, i equal to 2 and j equal to 3. n times i is 14; plus j is 17; times 4 bytes is 68. So the load is 68 bytes past A.
+
+Four point nine. Nested array versus array of pointers.
+
+The deck draws two shapes. The nested int array A of 3 by 4 is one block of 48 bytes. The int pointer-pointer B is an array of three row pointers, each pointing to a separate row of 4 ints, and the rows sit anywhere.
+
+The deck's notes. A of i of j is one address computation and one load, by Equation 3.1. B of i of j is two loads: first the row pointer B of i, then the element. Rows may live anywhere and have different lengths. The source syntax is identical; the types decide which code is generated. An int pointer-pointer is not compatible with a pointer to array of 4 ints: passing A where an int pointer-pointer is expected is a type error, and a crash if the error is cast away. And make-array-one, from motivation three, builds a B, and sizes its pointer array with the size of int.
+
+Discussion. What if you cast A to an int pointer-pointer anyway? The callee would load B of i as 8 bytes from A plus 8 i, which are two ints of the data, and treat them as an address: exactly the extern bug of section four point six, in a different costume. The bytes of A hold ints, not pointers.
+
+When is the array of pointers the right choice? When rows have different lengths, such as the lines of a text file, or when rows are allocated and freed independently. When is the nested array better? When the shape is fixed: one allocation, no extra loads, and consecutive rows in memory, which class 08 shows the cache rewards.
+
+Four point ten. Strings: arrays of char with a terminator.
+
+The deck's picture. "char s1, empty brackets, equals hi" creates three chars on the stack: h, i, and the null terminator, written backslash zero in code; writable; size 3. "const char pointer s2 equals hi" creates a pointer, which holds the address of three read-only chars h, i, terminator, in dot rodata, or dot r data on Windows.
+
+The deck's notes. A string is a sequence of chars ending at the first null character; its length, as strlen reports it, excludes the terminator. A char buffer of N chars holds at most N minus 1 characters. s1 is an array initialised from the literal, which is decay exception three: a private, writable copy. s2 points at the literal itself. Writing through it is undefined; on this machine, writing an H into its first char, after casting away the const, crashed with Segmentation fault in Git Bash. And string functions find the end by scanning for the null character, so a missing terminator turns every one of them into an out-of-bounds read.
+
+An illustration, not from the book: a char buffer of 8 holds at most 7 characters plus the terminator. Copy the 8-letter word "overflow" into it with strcpy and the ninth byte, the terminator, lands one past the end. That one-byte overflow is enough to be undefined and, as the toy fuzzer of Part ten shows, enough to go unnoticed by a stack protector.
+
+Four point eleven. String functions that bite.
+
+The deck's real program declares a char array d of 4. It calls strncpy to copy "abcdef" into d with a limit of size of d, 4. It then tests whether d contains a null byte, using memchr over 4 bytes. Then it calls snprintf into d with size 4, formatting "abcdef", and prints d.
+
+The output: "d of 3 equals d, terminated equals no". Then: "snprintf gives abc". And gcc warned: "strncpy output truncated copying 4 bytes from a string of length 6".
+
+The deck's reading. strncpy does not terminate when the source is too long. It copied a, b, c, d and stopped, with no room for the terminator. It was designed for fixed-width fields, not strings. snprintf truncates and terminates: it wrote a, b, c and a null. It returns the length it wanted, here 6, the length of "abcdef", so the caller can detect truncation by checking whether the return value is at least the buffer size: 6 is at least 4, so the output was truncated. gets was removed in C 11; CS APP section 9.11.3 shows why, since it cannot know the buffer size. And scanf with the per-cent s conversion is unbounded; give it a field width. The full catalogue is in Seacord, Secure Coding in C and C plus plus, second edition, chapter 2, Strings.
+
+Four point twelve. The five foundations for pointers and arrays.
+
+The formal setup: an array as N contiguous elements of size L; a pointer as an element position inside one array; strings as char arrays with a terminator. The conditions: k plus i between 0 and N for arithmetic, strictly less than N for dereference; a terminator inside the buffer for string functions. The assumptions and what each buys: contiguity buys Equation 3.1 and one-instruction indexing; scaling by the element size buys element-count arithmetic; decay buys cheap parameter passing and costs the length. The formal statement: Proposition 1, and Equation 3.1, with the standard's sections 6.5.6, 6.3.2.1 and 6.7.6.3. The empirical side: printed byte distances and sizes, as in the measured frames; the compiler's warnings, such as the size-of-array-argument warning and the string truncation warning; and the assembly, where the scale factor and the lea arithmetic are visible.
+
+Four point thirteen. Think-aloud checks for Part four.
+
+First check. A function receives "double v, empty brackets" and computes "size of v divided by size of v of 0". What does it get on x86-64? Pause here and answer before you go on.
+
+1. The parameter is a double pointer, 8 bytes, and an element is 8 bytes, so 8 divided by 8 is 1, whatever the caller's array length. With int elements it would have been 2. gcc warns about it.
+
+Second check. An int array of 2 by 3 by 4 starts at hex two zero zero zero. Where is element 0, 1, 0? Pause here and answer before you go on.
+
+The flat index is, 0 times 3 plus 1, times 4, plus 0, which is 4. Four ints are 16 bytes, hex one zero. So the address is hex two zero one zero. The reasoning: one row of 4 ints in the first plane.
+
+Third check. In the extern mismatch, why did the printed pointer end in a 1 and contain a 2 higher up, rather than the other way round? Pause here and answer before you go on.
+
+Because x86-64 is little-endian. The first int, 1, occupies the lowest four bytes, which are the least significant half of the 8-byte value read as a pointer. The second int, 2, occupies the next four bytes, the most significant half.
+
+You should be able to: state and derive Proposition 1; compute addresses of elements in one, two and three dimensions; read a scaled addressing mode and a pair of lea instructions as index arithmetic; list the three exceptions to decay; predict size-of results for arrays, pointers and parameters; explain the extern mismatch crash byte by byte; contrast nested arrays with arrays of pointers in loads and layout; and say what strncpy and snprintf do on truncation.

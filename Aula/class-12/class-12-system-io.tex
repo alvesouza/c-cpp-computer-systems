@@ -1,12 +1,14 @@
 \documentclass[aspectratio=169,11pt]{beamer}
 \input{../_preamble.tex}
-\title{Class 12 --- System I/O and Caching I/O}
+\title{Class 12 --- System-Level I/O and Caching I/O}
 \subtitle{C and C++ through Computer Systems}
 \author{Self-study course}
 \date{}
 
 \tikzset{
   box/.style={draw, rounded corners=2pt, minimum height=6mm, inner sep=3pt, font=\scriptsize, align=center},
+  cell/.style={draw, minimum height=5mm, minimum width=10mm, font=\scriptsize, inner sep=1pt},
+  bcell/.style={draw, minimum height=6mm, minimum width=7mm, font=\scriptsize, inner sep=1pt},
   arr/.style={->, thick, >=Stealth},
 }
 
@@ -16,17 +18,31 @@
   \titlepage
 \end{frame}
 
+\begin{frame}{Agenda}
+  \begin{enumerate}
+    \item Motivation: 151{,}391 system calls or 20 for the same answer
+    \item Formal setup: files, descriptors, file positions, \texttt{open}/\texttt{read}/\texttt{write}/\texttt{lseek}/\texttt{close}, short counts
+    \item Robust I/O: the RIO package (unbuffered and buffered)
+    \item Metadata (\texttt{stat}), directories (\texttt{readdir}), sharing and redirection (recap)
+    \item Standard I/O: streams, buffering modes, flush rules; which I/O layer to use
+    \item The cost model; the kernel page cache, write-back, \texttt{fsync}, readahead, \texttt{O\_DIRECT}, \texttt{mmap}
+    \item Caching I/O: a single-slot cache (\texttt{io61}) for reads, writes and seeks
+    \item Worked examples (list L12), what this Windows machine can show, measuring
+    \item Pitfalls; in-class exercises; lab
+  \end{enumerate}
+\end{frame}
+
 \begin{frame}{Where this sits}
   \begin{itemize}
-    \item \textbf{Previous (Class 11):} descriptors, \texttt{dup2}, pipes --- how a shell wires a program's I/O.
-    \item \textbf{This class:} what happens on each \texttt{read} and \texttt{write}, why every layer buffers, and how to design a user-level cache that beats naive I/O.
+    \item \textbf{Previous (Class 11):} processes, descriptors, \texttt{dup2}, pipes, signals --- how a shell wires a program's I/O.
+    \item \textbf{This class:} what happens on each \texttt{read} and \texttt{write}, why every layer buffers, how to read and write robustly, and how to build a user-level cache that beats naive I/O.
     \item \textbf{Next (Class 13):} back to C++ --- templates, the STL and the memory behaviour of containers.
   \end{itemize}
   \vspace{2mm}
   \begin{block}{Model courses}
     \footnotesize
     \begin{itemize}
-      \item Harvard CS 61, Unit 5 (Storage): CS:APP \S1.5--1.6, ch.~6, \S5.12, \S10.1--10.5, \S10.10, \S9.3; Pset 5 \emph{Stdio} (\texttt{io61}, performance leaderboard); Section 8 \emph{Single-slot cache}.
+      \item Harvard CS 61, Unit 5 (Storage): CS:APP \S1.5--1.6, ch.~6, \S10.1--10.5, \S10.10, \S9.3; Pset 5 \emph{Stdio} (\texttt{io61}, performance leaderboard); Section 8 \emph{Single-slot cache}.
       \item CMU 15-213: \emph{System-Level I/O} lecture (CS:APP ch.~10).
       \item Brown CSCI 0300: Project 3 \emph{Caching I/O}.
     \end{itemize}
@@ -35,117 +51,964 @@
 
 \begin{frame}{Learning goals}
   \begin{enumerate}
-    \item Use Unix I/O (\texttt{open}, \texttt{read}, \texttt{write}, \texttt{lseek}, \texttt{close}) and handle short counts and \texttt{EINTR}.
+    \item Use Unix I/O (\texttt{open}, \texttt{read}, \texttt{write}, \texttt{lseek}, \texttt{close}) and handle short counts and \texttt{EINTR}; explain RIO's buffered reader.
+    \item Read metadata with \texttt{stat}/\texttt{fstat} and list a directory with \texttt{readdir}.
     \item Name the buffering layers between your program and the disk, and say which one each call touches.
-    \item Model the cost of I/O as per-call overhead plus per-byte cost, and predict what buffering saves.
-    \item Design and implement a single-slot cache for reads, writes and seeks.
-    \item Choose between \texttt{read} and \texttt{mmap}, and use \texttt{posix\_fadvise} hints.
-    \item Explain \texttt{stdio} and \texttt{iostream} buffering modes and when they flush.
+    \item Model I/O cost as per-call overhead plus per-byte cost; predict the number of system calls for a buffer size.
+    \item Explain \texttt{stdio} buffering modes and when they flush; choose between \texttt{stdio}, RIO and Unix I/O.
+    \item Say what \texttt{write}, \texttt{fflush}, \texttt{fsync} and \texttt{O\_SYNC} each guarantee.
+    \item Design and implement a single-slot cache for reads, writes and seeks, with aligned refills.
   \end{enumerate}
 \end{frame}
 
-\begin{frame}{The Unix I/O model}
-  \begin{itemize}
-    \item \textbf{Everything is a file:} regular files, directories, terminals, pipes, sockets, devices --- all accessed through a small integer descriptor (Class 11).
-    \item Five calls cover almost everything: \texttt{open}, \texttt{read}, \texttt{write}, \texttt{lseek}, \texttt{close}.
-    \item The kernel keeps the \textbf{file position} in the open-file entry; \texttt{read} and \texttt{write} advance it.
-    \item Every call is a system call: a trap into the kernel, argument checks, a copy between user and kernel memory, and a return (Class 10).
-  \end{itemize}
-  \keyidea{A system call has a fixed cost no matter how many bytes it moves. Moving one byte per call pays that cost for every byte; moving 4\,KiB per call pays it once per 4\,KiB.}
-\end{frame}
+% ============================================================ MOTIVATION
+\section{Motivation}
 
-\begin{frame}{The buffering layers}
+\begin{frame}{Count the lines of a file: 151{,}391 system calls or 20?}
   \begin{columns}[T]
-    \begin{column}{0.56\textwidth}
-      \centering
-      \begin{tikzpicture}[font=\scriptsize, y=0.95cm]
-        \node[box, fill=ok!15, minimum width=52mm] (app) at (0,0) {program: \texttt{fgetc}, \texttt{io61\_readc}, \texttt{getline}};
-        \node[box, fill=ok!25, minimum width=52mm] (lib) at (0,-1) {user buffer: \texttt{FILE}, \texttt{io61\_file}, \texttt{filebuf}};
-        \node[box, fill=accent!20, minimum width=52mm] (pc) at (0,-2.4) {kernel page cache (4\,KiB pages)};
-        \node[box, fill=gray!15, minimum width=52mm] (dev) at (0,-3.4) {device cache (disk / SSD controller)};
-        \node[box, fill=gray!30, minimum width=52mm] (media) at (0,-4.4) {storage media};
-        \draw[arr, <->] (app) -- (lib);
-        \draw[arr, <->] (lib) -- (pc);
-        \draw[arr, <->] (pc) -- (dev);
-        \draw[arr, <->] (dev) -- (media);
-        \draw[dashed, warn, thick] (-2.9,-1.7) -- (2.9,-1.7);
-        \node[warn, font=\tiny, anchor=south east] at (2.9,-1.7) {user / kernel boundary};
-      \end{tikzpicture}
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      A 151{,}390-byte text file with 5000 lines, counted twice on this machine (\texttt{read} wrapped to count its calls):
+      \vspace{1mm}
+
+      \begin{tabular}{@{}lrr@{}}
+        \toprule
+        Method & lines & \texttt{read} calls \\
+        \midrule
+        1 byte per \texttt{read} & 5000 & 151{,}391 \\
+        RIO \texttt{rio\_readlineb} & 5000 & 20 \\
+        \bottomrule
+      \end{tabular}
+      \vspace{1mm}
+
+      {\tiny Real output, \texttt{riocount.c} (MinGW gcc 15.2); counts, not timings.}
     \end{column}
-    \begin{column}{0.42\textwidth}
+    \begin{column}{0.48\textwidth}
       \footnotesize
       \begin{itemize}
-        \item program $\leftrightarrow$ user buffer: a function call and a load (cheap).
-        \item user buffer $\leftrightarrow$ page cache: \texttt{read}/\texttt{write}, a system call plus a copy.
-        \item page cache $\leftrightarrow$ device: block I/O by DMA; the process sleeps.
-        \item Each layer caches the one below (CS:APP \S1.6, ch.~6). A hit high up skips every layer beneath.
-        \item \texttt{mmap} removes the user buffer and maps page-cache pages directly.
+        \item Same answer, same bytes moved; over 7500 times fewer traps into the kernel.
+        \item $151{,}391 = 151{,}390 + 1$: one call per byte plus the call that returns 0 (EOF).
+        \item $20 = \lceil 151{,}390 / 8192 \rceil + 1$: one refill per 8\,KiB buffer, plus EOF.
+        \item CS:APP \S10.5.2 calls the first approach ``inefficient, requiring a trap to the kernel to read each byte in the file''.
       \end{itemize}
     \end{column}
   \end{columns}
+  \keyidea{A system call has a cost that does not depend on how many bytes it moves. Buffering turns many small requests into few large ones.}
 \end{frame}
 
-\begin{frame}[fragile]{Short counts and a robust \texttt{read} loop}
+\begin{frame}{Returned is not written; written is not durable}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+\begin{tabular}{@{}ll@{}}
+  \toprule
+  After this call returns \ldots & the bytes are in \ldots \\
+  \midrule
+  \texttt{fprintf(fp, \ldots)} & the \texttt{stdio} buffer (user) \\
+  \texttt{fflush(fp)} & the kernel page cache \\
+  \texttt{write(fd, \ldots)} & the kernel page cache \\
+  \texttt{fsync(fd)} & the device (or its cache) \\
+  \bottomrule
+\end{tabular}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item A crash of \emph{the process} loses what is still in its \texttt{stdio} buffer.
+        \item A crash of \emph{the machine} (power loss) also loses dirty pages in the page cache.
+        \item Databases, editors and package managers must know exactly which layer holds their data (TLPI \S13.3).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \pitfall{``The \texttt{write} succeeded'' tells you the kernel has a copy. It says nothing about the disk.}
+\end{frame}
+
+\begin{frame}[fragile]{Same program, different output order}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
 \begin{lstlisting}[language=C]
-/* Read exactly n bytes unless EOF or error. Returns bytes read, or -1. */
+printf("If I had more time, \n");
+write(STDOUT_FILENO,
+  "I would have written you a shorter letter.\n", 43);
+\end{lstlisting}
+      \footnotesize TLPI Exercise 13-4 (list L12, Q8).
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      Stdout redirected to a file, on this machine:
+\begin{lstlisting}[frame=none,basicstyle=\ttfamily\tiny]
+I would have written you a shorter letter.
+If I had more time,
+\end{lstlisting}
+      \begin{itemize}
+        \item \texttt{printf} only fills a user-space buffer; \texttt{write} goes straight to the kernel.
+        \item On a terminal the order is the program order (line buffering).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \keyidea{To reason about I/O you must know which layer each call talks to, and when each layer passes data down. That is this class.}
+\end{frame}
+
+% ============================================================ FORMAL SETUP
+\section{Formal setup}
+
+\begin{frame}{Unix I/O: a file is a sequence of bytes (CS:APP \S10.1)}
+  \[ B_0, B_1, \ldots, B_k, \ldots, B_{m-1} \]
+  \begin{itemize}
+    \item All I/O devices --- disks, terminals, networks --- are modelled as files, so one small interface (\textbf{Unix I/O}) serves them all.
+    \item \textbf{Opening} a file returns a small nonnegative integer, the \textbf{descriptor}; the kernel keeps all other state.
+    \item Every process starts with descriptors 0, 1, 2: \texttt{STDIN\_FILENO}, \texttt{STDOUT\_FILENO}, \texttt{STDERR\_FILENO}.
+    \item The kernel keeps a \textbf{file position} $k$ (initially 0) per open file; \texttt{lseek} sets it.
+    \item A \texttt{read} of $n$ bytes copies $B_k \ldots$ to memory and adds the count to $k$. Reading when $k \ge m$ is \textbf{EOF}: there is no ``EOF character'' in the file.
+    \item \textbf{Closing} frees the kernel's structures; process exit closes everything.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{File types and pathnames (CS:APP \S10.2)}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item \textbf{Regular file:} arbitrary bytes. ``Text'' vs.\ ``binary'' is the application's view; to the Linux kernel there is no difference.
+        \item \textbf{Directory:} an array of links (name $\to$ file); always contains \texttt{.} and \texttt{..}.
+        \item \textbf{Socket:} a file used to talk to another process across a network (Class 14 preview).
+        \item Others: named pipes, symbolic links, character and block devices.
+        \item Absolute path starts at \texttt{/}; relative path starts at the current working directory.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, level distance=8mm, sibling distance=13mm,
+          every node/.style={draw, rounded corners=1pt, inner sep=2pt, fill=accent!10}]
+        \node {/}
+          child { node {bin/} }
+          child { node {etc/} }
+          child { node {home/}
+            child { node {droh/} child { node[fill=ok!20] {hello.c} } }
+            child { node {bryant/} } }
+          child { node {usr/} };
+      \end{tikzpicture}
+      \vspace{1mm}
+
+      {\tiny After CS:APP Fig.~10.1 (part). From \texttt{/home/bryant}, \texttt{hello.c} is \texttt{../droh/hello.c}.}
+    \end{column}
+  \end{columns}
+  \pitfall{Windows (this machine) ends text lines with \texttt{\textbackslash r\textbackslash n}, and its C runtime translates \texttt{\textbackslash n} in ``text mode'' (CS:APP aside \emph{End of line indicators}; observed later).}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{open} and \texttt{close} (CS:APP \S10.3)}
+\begin{lstlisting}[language=C]
+int open(char *filename, int flags, mode_t mode); /* new fd, or -1 */
+int close(int fd);                                /* 0, or -1      */
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{Returns the smallest descriptor not currently open} in the process.
+    \item \texttt{flags}: exactly one of \texttt{O\_RDONLY}, \texttt{O\_WRONLY}, \texttt{O\_RDWR}, ORed with e.g.
+      \texttt{O\_CREAT} (create if missing), \texttt{O\_TRUNC} (truncate if it exists), \texttt{O\_APPEND} (before \emph{each} write, set the position to the end).
+    \item \texttt{mode}: permission bits of a \emph{new} file (\texttt{S\_IRUSR}, \texttt{S\_IWUSR}, \ldots, \texttt{S\_IXOTH}); the file gets \texttt{mode \& \textasciitilde umask}.
+    \item Example (CS:APP): \texttt{umask(S\_IWGRP|S\_IWOTH)} and mode \texttt{rw-rw-rw-} give a file \texttt{rw-r--r--}.
+    \item Closing a descriptor that is already closed is an error.
+  \end{itemize}
+\begin{lstlisting}[language=C]
+int fd = open("out.txt", O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+if (fd < 0) { perror("out.txt"); exit(1); }
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{read}, \texttt{write}, \texttt{lseek} (CS:APP \S10.4; TLPI ch.~4)}
+\begin{lstlisting}[language=C]
+ssize_t read (int fd, void *buf, size_t n);       /* bytes read, 0 on EOF, -1 on error */
+ssize_t write(int fd, const void *buf, size_t n); /* bytes written, -1 on error        */
+off_t   lseek(int fd, off_t offset, int whence);  /* new offset, -1 on error           */
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item \texttt{read} copies \emph{at most} $n$ bytes from the current position; the return value says how many.
+    \item \texttt{write} copies at most $n$ bytes to the current position (or to the end, with \texttt{O\_APPEND}).
+    \item \texttt{lseek}: \texttt{whence} is \texttt{SEEK\_SET} (from 0), \texttt{SEEK\_CUR} (from the current position), \texttt{SEEK\_END} (from the end). \texttt{lseek(fd, 0, SEEK\_END)} returns the file size.
+    \item \texttt{lseek} fails on pipes, sockets and terminals (\texttt{ESPIPE}): they have no position.
+    \item \texttt{ssize\_t} is signed so that $-1$ can mean error; on x86-64 Linux it is \texttt{long} and \texttt{size\_t} is \texttt{unsigned long} (CS:APP aside). On this machine (LLP64) \texttt{ssize\_t} and \texttt{size\_t} are 8 bytes but \texttt{off\_t} is 4 (observed later).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Definition: short count}
+  \textbf{Definition.} A call \texttt{read(fd, buf, n)} or \texttt{write(fd, buf, n)} returns a \textbf{short count} when it returns a value $r$ with $0 \le r < n$. A short count is \emph{not} an error (CS:APP \S10.4).
+  \vspace{2mm}
+
+  \textbf{When it happens:}
+  \begin{itemize}
+    \item \textbf{EOF on reads:} 20 bytes left, 50 requested $\Rightarrow$ 20, then 0.
+    \item \textbf{Terminals:} each \texttt{read} returns one text line.
+    \item \textbf{Pipes and sockets:} internal buffer limits and network delays; both \texttt{read} and \texttt{write} may be short.
+    \item \textbf{Signals:} a handler interrupts a slow call: partial count, or $-1$ with \texttt{errno == EINTR} (Class 11).
+  \end{itemize}
+  \vspace{1mm}
+  CS:APP: in practice no short counts on \emph{disk files} except at EOF, and none on disk writes --- but code that reads ``a file'' is soon handed a pipe.
+\end{frame}
+
+\begin{frame}{Recap: three tables behind every descriptor (CS:APP \S10.8)}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, y=0.55cm]
+    \node at (0.5,1.6) {\textbf{descriptor table}};
+    \node at (0.5,0.9) {(per process)};
+    \foreach \i in {0,...,4} { \node[cell] (d\i) at (0.5,-\i) {fd \i}; }
+    \node at (4.6,1.6) {\textbf{open-file table}};
+    \node at (4.6,0.9) {(shared by all processes)};
+    \node[box, fill=gray!10, minimum width=28mm] (f1) at (4.6,-0.8) {File A: pos, refcnt 1};
+    \node[box, fill=gray!10, minimum width=28mm] (f2) at (4.6,-3.4) {File B: pos, refcnt 1};
+    \node at (9,1.6) {\textbf{v-node table}};
+    \node at (9,0.9) {(shared by all)};
+    \node[box, fill=accent!15, minimum width=26mm] (v1) at (9,-0.8) {access, size, type};
+    \node[box, fill=accent!15, minimum width=26mm] (v2) at (9,-3.4) {access, size, type};
+    \draw[->] (d1.east) -- (f1.west); \draw[->] (d4.east) -- (f2.west);
+    \draw[->] (f1) -- (v1); \draw[->] (f2) -- (v2);
+  \end{tikzpicture}
+  \vspace{1mm}
+  \begin{itemize}
+    \footnotesize
+    \item After CS:APP Fig.~10.12: fd 1 and fd 4 name different files; no sharing.
+    \item The \textbf{position} lives in the open-file entry; \texttt{stat} information lives in the v-node.
+    \item Two \texttt{open}s of one file $\Rightarrow$ two entries, two positions. \texttt{dup}/\texttt{dup2}/\texttt{fork} $\Rightarrow$ one shared entry (Class 11).
+  \end{itemize}
+\end{frame}
+
+% ============================================================ ROBUST I/O
+\section{Robust I/O}
+
+\begin{frame}[fragile]{Proposition: a read loop that survives short counts}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+\begin{lstlisting}[language=C]
+/* Read exactly n bytes unless EOF or error.
+   Returns bytes read (< n only at EOF), or -1. */
 ssize_t readn(int fd, void *buf, size_t n) {
     size_t left = n; char *p = buf;
     while (left > 0) {
         ssize_t r = read(fd, p, left);
         if (r < 0) {
-            if (errno == EINTR) continue;   /* interrupted by a signal handler */
+            if (errno == EINTR) continue; /* handler ran */
             return -1;
         }
-        if (r == 0) break;                  /* EOF */
+        if (r == 0) break;                /* EOF */
         left -= (size_t)r; p += r;
     }
-    return n - left;
+    return (ssize_t)(n - left);
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.43\textwidth}
+      \footnotesize
+      \textbf{Proposition.} If \texttt{read} only ever returns $-1$, $0$ or a count in $[1, \texttt{left}]$, then \texttt{readn} returns $n$, or fewer bytes only if EOF was reached, or $-1$ on a real error.
+      \vspace{1mm}
+
+      \textbf{Proof (loop invariant).}
+      \begin{enumerate}
+        \item Invariant: \texttt{p - buf == n - left}, and those bytes are the next file bytes in order.
+        \item A positive $r$ keeps it: \texttt{left} drops by $r$, \texttt{p} advances by $r$.
+        \item \texttt{EINTR} changes nothing and retries.
+        \item The loop ends when \texttt{left == 0} (all $n$) or on $r = 0$ (EOF) --- return \texttt{n - left}. $\square$
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{RIO unbuffered: \texttt{rio\_readn} and \texttt{rio\_writen} (CS:APP Fig.~10.4)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+ssize_t rio_readn(int fd, void *usrbuf, size_t n)
+{
+    size_t nleft = n;
+    ssize_t nread;
+    char *bufp = usrbuf;
+
+    while (nleft > 0) {
+        if ((nread = read(fd, bufp, nleft)) < 0) {
+            if (errno == EINTR) /* Interrupted by sig handler return */
+                nread = 0;      /* and call read() again */
+            else
+                return -1;      /* errno set by read() */
+        }
+        else if (nread == 0)
+            break;              /* EOF */
+        nleft -= nread;
+        bufp += nread;
+    }
+    return (n - nleft);         /* Return >= 0 */
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+ssize_t rio_writen(int fd, void *usrbuf, size_t n)
+{
+    size_t nleft = n;
+    ssize_t nwritten;
+    char *bufp = usrbuf;
+
+    while (nleft > 0) {
+        if ((nwritten = write(fd, bufp, nleft)) <= 0) {
+            if (errno == EINTR) /* Interrupted by sig handler return */
+                nwritten = 0;   /* and call write() again */
+            else
+                return -1;      /* errno set by write() */
+        }
+        nleft -= nwritten;
+        bufp += nwritten;
+    }
+    return n;
+}
+\end{lstlisting}
+      \footnotesize
+      \begin{itemize}
+        \item \texttt{rio\_readn} returns short only at EOF; \texttt{rio\_writen} never returns short.
+        \item Same as Stevens' \texttt{readn}/\texttt{writen} (CS:APP aside).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{RIO buffered: the \texttt{rio\_t} read buffer (CS:APP \S10.5.2)}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \draw[fill=ok!30] (0,0) rectangle (3.2,0.6);
+    \draw[fill=accent!25] (3.2,0) rectangle (7.2,0.6);
+    \draw[fill=gray!8] (7.2,0) rectangle (9.6,0.6);
+    \node at (1.6,0.3) {already consumed};
+    \node at (5.2,0.3) {unread: \texttt{rio\_cnt} bytes};
+    \node at (8.4,0.3) {stale};
+    \draw[<-] (0,0.65) -- ++(0,0.5) node[above]{\texttt{rio\_buf} (8192 bytes)};
+    \draw[<-] (3.2,0.65) -- ++(0,0.5) node[above]{\texttt{rio\_bufptr}};
+    \draw[decorate, decoration={brace, mirror, amplitude=4pt}] (3.2,-0.1) -- (7.2,-0.1) node[midway, below=4pt]{served by \texttt{memcpy}, no system call};
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \footnotesize
+    \item \texttt{typedef struct \{ int rio\_fd; int rio\_cnt; char *rio\_bufptr; char rio\_buf[RIO\_BUFSIZE]; \} rio\_t;} with \texttt{RIO\_BUFSIZE} = 8192.
+    \item \texttt{rio\_readinitb(rp, fd)}: empty buffer (\texttt{rio\_cnt = 0}) bound to \texttt{fd}; once per descriptor.
+    \item \texttt{rio\_readlineb(rp, buf, maxlen)}: next text line (with its \texttt{\textbackslash n}), at most \texttt{maxlen-1} bytes, NUL-terminated.
+    \item \texttt{rio\_readnb(rp, buf, n)}: up to $n$ raw bytes from the \emph{same} buffer --- lines and binary data can be mixed (HTTP).
+    \item Do not mix the buffered functions with \texttt{rio\_readn} on one descriptor: bytes already in the buffer would be skipped.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{rio\_read}: a buffered \texttt{read} (CS:APP Fig.~10.7)}
+  \begin{columns}[T]
+    \begin{column}{0.56\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+static ssize_t rio_read(rio_t *rp, char *usrbuf, size_t n)
+{
+    int cnt;
+
+    while (rp->rio_cnt <= 0) {  /* Refill if buf is empty */
+        rp->rio_cnt = read(rp->rio_fd, rp->rio_buf,
+                           sizeof(rp->rio_buf));
+        if (rp->rio_cnt < 0) {
+            if (errno != EINTR) /* Interrupted by sig handler return */
+                return -1;
+        }
+        else if (rp->rio_cnt == 0)  /* EOF */
+            return 0;
+        else
+            rp->rio_bufptr = rp->rio_buf; /* Reset buffer ptr */
+    }
+
+    /* Copy min(n, rp->rio_cnt) bytes from internal buf to user buf */
+    cnt = n;
+    if (rp->rio_cnt < n)
+        cnt = rp->rio_cnt;
+    memcpy(usrbuf, rp->rio_bufptr, cnt);
+    rp->rio_bufptr += cnt;
+    rp->rio_cnt -= cnt;
+    return cnt;
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item \textbf{Same contract as \texttt{read}:} $-1$ + \texttt{errno} on error, 0 on EOF, a short count when fewer bytes are buffered than asked.
+        \item A short count from the refill is fine: the buffer is just partly full.
+        \item So every \texttt{read}-based loop can be made buffered by substituting \texttt{rio\_read}: that is how \texttt{rio\_readnb} and \texttt{rio\_readlineb} are written.
+        \item The state lives in the caller's \texttt{rio\_t}, not in a static buffer: thread-safe, unlike Stevens' original \texttt{readline}.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{rio\_readlineb} and how many \texttt{read}s it costs}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+ssize_t rio_readlineb(rio_t *rp, void *usrbuf, size_t maxlen)
+{
+    int n, rc;
+    char c, *bufp = usrbuf;
+
+    for (n = 1; n < maxlen; n++) {
+        if ((rc = rio_read(rp, &c, 1)) == 1) {
+            *bufp++ = c;
+            if (c == '\n') {
+                n++;
+                break;
+            }
+        } else if (rc == 0) {
+            if (n == 1)
+                return 0; /* EOF, no data read */
+            else
+                break;    /* EOF, some data was read */
+        } else
+            return -1;    /* Error */
+    }
+    *bufp = 0;
+    return n-1;
+}
+\end{lstlisting}
+      {\tiny CS:APP Fig.~10.8.}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \textbf{Proposition.} Reading a whole file of $m \ge 0$ bytes with \texttt{rio\_readlineb} makes exactly $\lceil m / 8192 \rceil + 1$ calls to \texttt{read} (for a regular file without short counts before EOF).
+      \vspace{1mm}
+
+      \textbf{Derivation.}
+      \begin{enumerate}
+        \item \texttt{read} is called only when \texttt{rio\_cnt} $\le 0$, i.e.\ the buffer is drained.
+        \item Each refill returns $\min(8192, \text{remaining})$ bytes; the buffer is drained before the next refill.
+        \item So $\lceil m/8192 \rceil$ refills bring data; one more returns 0.
+      \end{enumerate}
+      \textbf{Check:} $m = 151{,}390$: $19 + 1 = 20$, the count observed in the motivation.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Short counts observed on this machine}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+/* 25-byte file, 10-byte requests */
+fd = open("25.bin", O_RDONLY | O_BINARY);
+do { r = read(fd, buf, 10); printf(" %d", (int)r); }
+while (r > 0);
+
+/* a pipe inside one process (MinGW: _pipe) */
+int p[2];
+_pipe(p, 4096, O_BINARY);
+write(p[1], "hello pipe", 10);
+r = read(p[0], buf, sizeof buf);       /* asks 100 */
+close(p[1]);                           /* last writer */
+r = read(p[0], buf, sizeof buf);
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \footnotesize Real output (\texttt{shortcount.c}):
+\begin{lstlisting}[frame=none,basicstyle=\ttfamily\tiny]
+file, 10-byte requests: 10 10 5 0
+pipe: asked 100, got 10 ("hello pipe")
+pipe after closing the write end: 0
+\end{lstlisting}
+      \begin{itemize}
+        \item The file gives the CS:APP pattern: full, full, short, 0.
+        \item The pipe returns what it holds \emph{now}; a loop asking for 100 would block for more.
+        \item EOF on a pipe needs every write end closed (Class 11).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ============================================================ METADATA, DIRECTORIES
+\section{Metadata, directories, sharing}
+
+\begin{frame}[fragile]{File metadata: \texttt{stat} and \texttt{fstat} (CS:APP \S10.6)}
+  \begin{columns}[T]
+    \begin{column}{0.6\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+int stat(const char *filename, struct stat *buf);
+int fstat(int fd, struct stat *buf);  /* 0 or -1 */
+
+struct stat {
+    dev_t         st_dev;     /* Device */
+    ino_t         st_ino;     /* inode */
+    mode_t        st_mode;    /* Protection and file type */
+    nlink_t       st_nlink;   /* Number of hard links */
+    uid_t         st_uid;     /* User ID of owner */
+    gid_t         st_gid;     /* Group ID of owner */
+    dev_t         st_rdev;    /* Device type (if inode device) */
+    off_t         st_size;    /* Total size, in bytes */
+    unsigned long st_blksize; /* Block size for filesystem I/O */
+    unsigned long st_blocks;  /* Number of blocks allocated */
+    time_t        st_atime;   /* Time of last access */
+    time_t        st_mtime;   /* Time of last modification */
+    time_t        st_ctime;   /* Time of last change */
+};
+\end{lstlisting}
+      {\tiny CS:APP Fig.~10.9.}
+    \end{column}
+    \begin{column}{0.38\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item \texttt{stat} takes a path, \texttt{fstat} an open descriptor (e.g.\ to size a file before \texttt{mmap}).
+        \item \texttt{st\_mode} packs the type and the permission bits. Type predicates: \texttt{S\_ISREG(m)}, \texttt{S\_ISDIR(m)}, \texttt{S\_ISSOCK(m)}.
+        \item \texttt{st\_size}: bytes; \texttt{st\_blksize}: the file system's preferred I/O size, a natural buffer size.
+        \item Metadata is in the v-node/inode, not in the open-file entry: every descriptor for the file sees the same size.
+        \item \texttt{stat} has no \texttt{stdio} counterpart: even \texttt{stdio} programs call it (CS:APP G1).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{statcheck} (after CS:APP Fig.~10.10), run here}
+  \begin{columns}[T]
+    \begin{column}{0.56\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+static void statcheck(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) { perror(path); return; }
+    const char *type = S_ISREG(st.st_mode) ? "regular"
+                     : S_ISDIR(st.st_mode) ? "directory" : "other";
+    printf("%-8s type: %s, read: %s, size: %ld\n", path, type,
+           (st.st_mode & S_IRUSR) ? "yes" : "no", (long)st.st_size);
+}
+\end{lstlisting}
+      \footnotesize Real output (\texttt{statdir.c}, MinGW CRT):
+\begin{lstlisting}[frame=none,basicstyle=\ttfamily\tiny]
+d        type: directory, read: yes, size: 0
+d/one.txt type: regular, read: yes, size: 5
+d/two.txt type: regular, read: yes, size: 0
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item The Windows C runtime emulates \texttt{stat} from the file system's attributes: type and size are real; owner, group and the \texttt{S\_IRGRP}/\texttt{S\_IROTH} bits are synthesized.
+        \item On Linux, \texttt{st\_ino}, \texttt{st\_nlink}, \texttt{st\_uid}, \texttt{st\_blocks} come from the inode (TLPI ch.~15; CS:APP \S10.6) --- described here, not observed.
+        \item The book's version uses the \texttt{Stat} wrapper, which exits on error.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Reading a directory (CS:APP \S10.7)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+DIR *opendir(const char *name);        /* NULL on error   */
+struct dirent *readdir(DIR *dirp);     /* NULL: end/error */
+int closedir(DIR *dirp);
+
+struct dirent {
+    ino_t d_ino;      /* inode number */
+    char  d_name[256];/* Filename */
+};
+
+DIR *dp = opendir("d");      /* after CS:APP Fig. 10.11 */
+struct dirent *de;
+errno = 0;
+while ((de = readdir(dp)) != NULL)
+    printf("Found file: %s\n", de->d_name);
+if (errno != 0) perror("readdir");
+closedir(dp);
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize Real output here (plus \texttt{d\_ino}):
+\begin{lstlisting}[frame=none,basicstyle=\ttfamily\tiny]
+Found file: . (d_ino = 0)
+Found file: .. (d_ino = 0)
+Found file: one.txt (d_ino = 0)
+Found file: sub (d_ino = 0)
+Found file: two.txt (d_ino = 0)
+\end{lstlisting}
+      \begin{itemize}
+        \item \texttt{readdir} returns \texttt{NULL} both at the end and on error: set \texttt{errno = 0} first and test it after.
+        \item MinGW's \texttt{dirent.h} is an emulation: its header says \texttt{d\_ino} is ``Always zero''. On Linux it is the inode number.
+        \item Entry order is the file system's, not alphabetical by contract.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Sharing: two \texttt{open}s vs.\ one \texttt{dup}}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, y=0.6cm]
+        \node at (0,1) {two \texttt{open}s};
+        \node[cell] (a3) at (0,0) {fd 3}; \node[cell] (a4) at (0,-1) {fd 4};
+        \node[box, fill=gray!10] (e1) at (2.4,0.3) {pos 1, ref 1};
+        \node[box, fill=gray!10] (e2) at (2.4,-1.3) {pos 0, ref 1};
+        \node[box, fill=accent!15] (v) at (4.6,-0.5) {v-node\\foobar.txt};
+        \draw[->] (a3.east) -- (e1.west); \draw[->] (a4.east) -- (e2.west);
+        \draw[->] (e1) -- (v); \draw[->] (e2) -- (v);
+        \node at (0,-3) {\texttt{dup(3)} returns 4};
+        \node[cell] (b3) at (0,-4) {fd 3}; \node[cell] (b4) at (0,-5) {fd 4};
+        \node[box, fill=gray!10] (e3) at (2.4,-4.5) {pos 1, ref 2};
+        \node[box, fill=accent!15] (v2) at (4.6,-4.5) {v-node\\foobar.txt};
+        \draw[->] (b3.east) -- (e3.west); \draw[->] (b4.east) -- (e3.west); \draw[->] (e3) -- (v2);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \textbf{Proposition.} Two descriptors share a file position iff they point to the same open-file entry; this happens through \texttt{dup}, \texttt{dup2} and \texttt{fork}, never through a second \texttt{open} (CS:APP \S10.8--10.9; TLPI \S5.4).
+      \vspace{1mm}
+
+      \begin{itemize}
+        \item Top: reading 1 byte from fd 3 leaves fd 4 at 0 (CS:APP Problem 10.2: \texttt{c = f}).
+        \item Bottom: both see position 1.
+        \item Flags in the entry (\texttt{O\_APPEND}, \texttt{O\_NONBLOCK}) are shared too; the close-on-exec flag is per descriptor.
+        \item Worked example 1 traces all of this on one file.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{\texttt{O\_APPEND}: atomic positioning (APUE \S3.11; TLPI \S5.1)}
+  \begin{itemize}
+    \item Without \texttt{O\_APPEND}, ``append'' is two steps: \texttt{lseek(fd, 0, SEEK\_END)} then \texttt{write}. Two processes can both seek to the old end and overwrite each other.
+    \item With \texttt{O\_APPEND} the kernel sets the position to the end \emph{and} writes in one atomic step: concurrent appenders (log files) never lose data.
+    \item \texttt{O\_APPEND} affects only writes. \texttt{lseek} + \texttt{read} still work anywhere; a write after \texttt{lseek(fd, 0, SEEK\_SET)} still lands at the end (APUE Exercise 3.6; list L12, Q5 --- in-class exercise 4).
+    \item \texttt{pread}/\texttt{pwrite} take an explicit offset and do not move the shared position (TLPI \S5.6).
+  \end{itemize}
+  \pitfall{The Windows C runtime emulates \texttt{O\_APPEND} by seeking before each write in user space: the single-process result matches, the atomicity guarantee is POSIX's, not observed here.}
+\end{frame}
+
+% ============================================================ STANDARD I/O
+\section{Standard I/O}
+
+\begin{frame}[fragile]{\texttt{stdio}: a stream is a descriptor plus a buffer (CS:APP \S10.10)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[box, fill=ok!15, minimum width=44mm] (app) at (0,0) {\texttt{getc(fp)} $\times$ many};
+        \node[draw, fill=gray!8, minimum width=44mm, minimum height=14mm, align=center] (file) at (0,-1.6) {};
+        \node[font=\scriptsize] at (0,-1.15) {\texttt{FILE} (user memory)};
+        \node[cell, fill=white] at (-1.4,-1.8) {fd 3};
+        \node[draw, fill=accent!20, minimum width=24mm, minimum height=5mm] at (0.7,-1.8) {stream buffer};
+        \node[box, fill=gray!20, minimum width=44mm] (k) at (0,-3.4) {kernel (page cache)};
+        \draw[arr] (file.north) -- node[right]{\tiny hit: no syscall} (app.south);
+        \draw[arr] (k.north) -- node[right]{\tiny one \texttt{read} per refill} (file.south);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item \texttt{FILE *} is an abstraction for a descriptor \emph{and} a stream buffer; \texttt{stdin}, \texttt{stdout}, \texttt{stderr} wrap descriptors 0, 1, 2.
+        \item First \texttt{getc}: one \texttt{read} fills the buffer; later calls are served from it until it is empty (CS:APP \S10.10).
+        \item Same purpose as the RIO buffer: minimize expensive system calls.
+        \item \texttt{fopen}/\texttt{fclose}, \texttt{fread}/\texttt{fwrite}, \texttt{fgets}/\texttt{fputs}, \texttt{scanf}/\texttt{printf}, \texttt{fflush}, \texttt{fseek}.
+        \item \texttt{fileno(fp)} gives the descriptor; \texttt{fdopen(fd, mode)} wraps one (pipes, sockets; TLPI \S13.7).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Buffering modes: \texttt{setvbuf} (TLPI \S13.2)}
+\begin{lstlisting}[language=C]
+int setvbuf(FILE *stream, char *buf, int mode, size_t size); /* 0 on success */
+\end{lstlisting}
+  \footnotesize
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Mode & Behaviour & Default for \\
+    \midrule
+    \texttt{\_IONBF} & every call results in an immediate \texttt{read}/\texttt{write} & \texttt{stderr} \\
+    \texttt{\_IOLBF} & output buffered until a newline (or the buffer fills) & terminals \\
+    \texttt{\_IOFBF} & data moved in units of the buffer size & disk files (and pipes) \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+  \begin{itemize}
+    \item Call \texttt{setvbuf} after \texttt{fopen} and \emph{before} any other operation on the stream.
+    \item \texttt{buf = NULL}: the library allocates the buffer. A caller's buffer must outlive the stream --- never a local array of a function that returns first (TLPI).
+    \item \texttt{setbuf(fp, NULL)} = unbuffered; glibc's \texttt{BUFSIZ} is 8192 (TLPI); on this machine \texttt{BUFSIZ} is 512, yet the default file buffer is 4096 (observed later).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{When does a \texttt{stdio} output buffer reach the kernel?}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \textbf{Flushed (one \texttt{write}) when:}
+      \begin{itemize}
+        \item the buffer is full;
+        \item a \texttt{\textbackslash n} is written to a line-buffered stream;
+        \item \texttt{fflush(fp)} --- \texttt{fflush(NULL)} flushes every stream;
+        \item \texttt{fclose(fp)}, \texttt{exit}, return from \texttt{main};
+        \item glibc, if \texttt{stdin}/\texttt{stdout} are terminals: on input from \texttt{stdin} (not portable: TLPI says call \texttt{fflush} for prompts).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \textbf{Lost when:}
+      \begin{itemize}
+        \item \texttt{\_exit} (Class 11: children after a failed \texttt{exec});
+        \item the process is killed by a signal or crashes;
+        \item duplicated, not lost, by \texttt{fork} with a non-empty buffer.
+      \end{itemize}
+      \vspace{1mm}
+      \textbf{Input side:} \texttt{fflush} on an input stream discards buffered input (TLPI \S13.2).
+    \end{column}
+  \end{columns}
+  \vspace{1mm}
+  \keyidea{The flush rules, not the program order, decide when \texttt{stdio} output becomes visible to other processes and to \texttt{write} calls on the same descriptor.}
+\end{frame}
+
+\begin{frame}{Summary of I/O buffering (after TLPI Fig.~13-1)}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, node distance=4mm]
+    \node[box, fill=ok!15, minimum width=40mm] (ud) {user data};
+    \node[box, fill=ok!25, minimum width=40mm, below=of ud] (sb) {\texttt{stdio} buffer};
+    \node[box, fill=accent!20, minimum width=40mm, below=8mm of sb] (kc) {kernel buffer (page) cache};
+    \node[box, fill=gray!25, minimum width=40mm, below=of kc] (disk) {disk};
+    \draw[arr] (ud) -- node[right]{\tiny \texttt{printf()}, \texttt{fputc()}, \ldots} (sb);
+    \draw[arr] (sb) -- node[right]{\tiny I/O system calls: \texttt{write()}} (kc);
+    \draw[arr] (kc) -- node[right]{\tiny kernel-initiated write} (disk);
+    \draw[dashed, warn, thick] (-5.2,-1.95) -- (5.2,-1.95);
+    \node[warn, font=\tiny, anchor=south west] at (-5.2,-1.95) {user memory};
+    \node[warn, font=\tiny, anchor=north west] at (-5.2,-1.95) {kernel memory};
+    \node[align=right, anchor=east, font=\tiny] at (-2.3,-1.1) {force a flush:\\\texttt{fflush()}};
+    \node[align=right, anchor=east, font=\tiny] at (-2.3,-3.2) {force a flush:\\\texttt{fsync()}, \texttt{fdatasync()}, \texttt{sync()}};
+    \node[align=left, anchor=west, font=\tiny] at (2.4,-1.1) {flush on every call:\\\texttt{setbuf(stream, NULL)}};
+    \node[align=left, anchor=west, font=\tiny] at (2.4,-3.2) {flush on every call:\\\texttt{open(path, flags | O\_SYNC, mode)}};
+  \end{tikzpicture}
+  \vspace{1mm}
+  \begin{itemize}
+    \footnotesize
+    \item Left: calls that force a flush once. Right: settings that make every call flush (and cost accordingly).
+    \item Reading goes the same way upward: device $\to$ page cache $\to$ \texttt{stdio} buffer $\to$ your variable.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Restrictions on read/write streams (CS:APP \S10.11; C standard)}
+  \begin{itemize}
+    \item \textbf{Restriction 1.} An input function cannot follow an output function without an intervening \texttt{fflush}, \texttt{fseek}, \texttt{fsetpos} or \texttt{rewind}.
+    \item \textbf{Restriction 2.} An output function cannot follow an input function without an intervening \texttt{fseek}, \texttt{fsetpos} or \texttt{rewind}, unless the input hit end-of-file.
+    \item Why: one buffer serves both directions; switching direction must resynchronize it with the kernel's file position.
+    \item On a \textbf{socket}, \texttt{lseek} is illegal, so Restriction 2 cannot be met; two streams (\texttt{fdopen} twice) need two \texttt{fclose}s of one descriptor --- the second close fails, and in a threaded program may close someone else's descriptor.
+  \end{itemize}
+  \pitfall{Mixing \texttt{read(fd)} with \texttt{fread} on the same file desynchronizes them: \texttt{stdio} has already pulled a buffer's worth past where you think you are.}
+\end{frame}
+
+\begin{frame}{Which I/O functions should I use? (CS:APP \S10.11)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\tiny]
+        \node[draw, fill=ok!10, minimum width=50mm, minimum height=7mm] (app) at (0,0) {C application program};
+        \node[draw, fill=ok!25, minimum width=24mm, minimum height=14mm, align=center] (std) at (-1.3,-1.4) {Standard I/O\\\texttt{fopen fread fwrite}\\\texttt{fgets fputs printf}\\\texttt{fflush fseek fclose}};
+        \node[draw, fill=accent!15, minimum width=24mm, minimum height=14mm, align=center] (rio) at (1.3,-1.4) {RIO\\\texttt{rio\_readn rio\_writen}\\\texttt{rio\_readinitb}\\\texttt{rio\_readlineb rio\_readnb}};
+        \node[draw, fill=gray!20, minimum width=50mm, minimum height=9mm, align=center] (unix) at (0,-2.9) {Unix I/O (system calls)\\\texttt{open read write lseek stat close}};
+      \end{tikzpicture}
+      \vspace{1mm}
+
+      {\tiny After CS:APP Fig.~10.16. The application may also call Unix I/O directly.}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item \textbf{G1:} use standard I/O whenever possible --- disk and terminal I/O.
+        \item \textbf{G2:} do not use \texttt{scanf} or \texttt{rio\_readlineb} on binary files: \texttt{0x0a} bytes there are not line ends.
+        \item \textbf{G3:} use RIO on network sockets; format with \texttt{sprintf} + \texttt{rio\_writen}, parse with \texttt{rio\_readlineb} + \texttt{sscanf}.
+        \item Unix I/O directly: in signal handlers (\texttt{write} is async-signal-safe, \texttt{printf} is not), for \texttt{stat}, and when you need control (\texttt{fsync}, \texttt{O\_APPEND}, your own cache).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ============================================================ COST MODEL
+\section{The cost model}
+
+\begin{frame}{A cost model for I/O}
+  \textbf{Model.} Moving $n$ bytes in calls of $b$ bytes each, with per-call overhead $s$ (trap, argument checks, return) and per-byte cost $c$ (copy between user and kernel memory, plus device time if the data is not cached):
+  \[
+    T(n, b) \;\approx\; N(n,b)\, s \;+\; n\, c, \qquad N(n,b) = \text{number of calls}.
+  \]
+  \begin{itemize}
+    \item TLPI \S13.1: ``The kernel performs the same number of disk accesses, regardless of whether we perform 1000 writes of a single byte or a single write of a 1000 bytes.'' Only $N\,s$ changes with $b$.
+    \item $s$ and $c$ depend on CPU, kernel, mitigations and file system: \textbf{measure them}, do not assume them. This deck quotes no timings.
+    \item What we \emph{can} compute exactly is $N(n,b)$.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Proposition: the number of calls of a copy loop}
+  \textbf{Proposition.} The loop \texttt{while ((r = read(in, buf, b)) > 0) write(out, buf, r);} on a regular file of $n$ bytes with no short counts before EOF makes
+  \[
+    R(n,b) = \left\lceil \frac{n}{b} \right\rceil + 1 \ \text{ reads}, \qquad W(n,b) = \left\lceil \frac{n}{b} \right\rceil \ \text{ writes}.
+  \]
+  \textbf{Derivation.}
+  \begin{enumerate}
+    \item Each \texttt{read} before EOF returns $\min(b, \text{remaining})$: $q = \lfloor n/b \rfloor$ full reads, then one partial read if $b \nmid n$ --- together $\lceil n/b \rceil$ reads with data.
+    \item One more \texttt{read} returns 0 and ends the loop: $+1$.
+    \item Each data-carrying read is followed by one \texttt{write} (disk writes are not short): $\lceil n/b\rceil$ writes. $\square$
+  \end{enumerate}
+  \textbf{Check (TLPI \S13.1):} $n = 10^8$, $b = 1$: $10^8$ reads and $10^8$ writes; $b = 4096$: $\lceil 10^8/4096 \rceil = 24{,}415$ each (TLPI: ``around 24,000'').
+\end{frame}
+
+\begin{frame}{Consequences of the model}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, x=0.34cm, y=0.36cm]
+        \draw[->] (0,0) -- (17.5,0) node[below left]{$\log_2 b$};
+        \draw[->] (0,0) -- (0,9.5) node[left]{$T$};
+        \draw[thick, accent, domain=0:16, samples=60] plot (\x, {8*2^(-\x/1.6)+1.2});
+        \draw[dashed, ok] (0,1.2) -- (17,1.2) node[above left]{\tiny $n c$ (copy + device)};
+        \node[accent, font=\tiny, align=left] at (6.5,6) {$\approx \frac{n}{b}s + nc$\\shape only, not data};
+        \foreach \x/\l in {0/1, 4/16, 8/256, 12/4\,Ki, 16/64\,Ki} { \draw (\x,0.1) -- (\x,-0.1) node[below]{\tiny \l}; }
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item $b = 1$: $T \approx n(s + c)$, dominated by $s$ --- a trap costs far more than copying a byte.
+        \item Doubling $b$ halves $N$ and the $Ns$ term: big gains while $Ns \gg nc$.
+        \item Once $N s \ll n c$, larger buffers stop helping. TLPI Table 13-1 shows the curve flattening near $b = 4096$ on its test system (``near optimal performance is reached'').
+        \item A user-level buffer of $B$ bytes lets $B$ one-byte requests share \emph{one} call: $N$ falls by a factor of $B$ even if the program still asks byte by byte.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \pitfall{The curve is a sketch of the model, not a measurement. Plot your own sweep (lab) and say whether the page cache was warm or cold.}
+\end{frame}
+
+% ============================================================ KERNEL SIDE
+\section{The kernel side}
+
+\begin{frame}{The page cache: reads (TLPI \S13.1; CS:APP \S9.3)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, node distance=5mm]
+        \node[box, fill=ok!15, minimum width=34mm] (u) {user buffer};
+        \node[box, fill=accent!20, minimum width=34mm, below=12mm of u] (pc) {page cache (DRAM)};
+        \node[box, fill=gray!25, minimum width=34mm, below=12mm of pc] (d) {disk / SSD};
+        \draw[arr] (pc) -- node[right]{\tiny \texttt{read}: copy (hit)} (u);
+        \draw[arr, warn] (d) -- node[right]{\tiny miss: DMA, process sleeps} (pc);
+        \draw[dashed, gray] (-2.6,-1.05) -- (2.6,-1.05);
+        \node[font=\tiny, gray, anchor=south east] at (2.6,-1.05) {user / kernel};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item \texttt{read} and \texttt{write} do not touch the disk directly: they copy between a user buffer and the kernel's cache.
+        \item On a miss the kernel reads the page from the device first; the process blocks.
+        \item Later reads of that page, by any process, hit in DRAM.
+        \item Since Linux 2.4 the ``buffer cache'' is part of the \textbf{page cache}, which also backs memory-mapped files (TLPI).
+        \item No fixed size: it uses free memory and shrinks under pressure --- this is \S9.3's ``VM as a tool for caching'' applied to files.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The page cache: writes and write-back}
+  \begin{itemize}
+    \item \texttt{write(fd, "abc", 3)} copies 3 bytes into a cached page, marks it \textbf{dirty}, and returns. ``The system call is not synchronized with the disk operation'' (TLPI \S13.1).
+    \item Another process reading those bytes gets them from the cache: visibility is immediate.
+    \item The kernel writes dirty pages back later: under memory pressure, or by age. TLPI (kernel 2.6) describes a kernel thread that flushes buffers dirty for more than 30 seconds (\texttt{/proc/sys/vm/dirty\_expire\_centisecs}).
+    \item Fast: \texttt{write} does not wait for the device. Efficient: repeated writes to one page cost one device write.
+  \end{itemize}
+  \keyidea{Process crash after \texttt{write}: data safe (the kernel has it). Power loss before write-back: data gone. Only \texttt{fsync}-type calls close that window.}
+\end{frame}
+
+\begin{frame}[fragile]{Durability: \texttt{fsync}, \texttt{fdatasync}, \texttt{sync}, \texttt{O\_SYNC} (TLPI \S13.3)}
+\begin{lstlisting}[language=C]
+int fsync(int fd);     /* data + all metadata of fd's file, then return */
+int fdatasync(int fd); /* data + only the metadata needed to read it back */
+void sync(void);       /* all dirty buffers of the system */
+fd = open(path, O_WRONLY | O_SYNC);  /* every write() behaves like write + fsync */
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item SUSv3 terms: \textbf{synchronized I/O file integrity} (\texttt{fsync}, \texttt{O\_SYNC}) vs.\ \textbf{data integrity} (\texttt{fdatasync}, \texttt{O\_DSYNC}): the latter skips metadata such as timestamps, but not a changed file size.
+    \item \texttt{fsync} returns only after the transfer to the device ``(or at least its cache)'' has completed.
+    \item \texttt{O\_SYNC} makes every write wait for the device; TLPI Table 13-3 shows it raising elapsed time by more than a factor of 1000 for 1-byte writes on its system. Prefer large writes plus an occasional \texttt{fsync}.
+    \item A new file also needs its directory entry made durable: \texttt{fsync} on the directory (list L12, Q9).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Readahead and \texttt{posix\_fadvise} (TLPI \S13.5)}
+  \begin{itemize}
+    \item For sequential access the kernel reads pages \emph{ahead} of the requests, so the next \texttt{read} hits. Reverse and random patterns defeat it.
+    \item \texttt{posix\_fadvise(fd, offset, len, advice)} --- a hint; it never changes the program's semantics:
+      \begin{itemize}
+        \footnotesize
+        \item \texttt{POSIX\_FADV\_SEQUENTIAL}: TLPI (Linux) --- readahead window doubled from the 128\,kB default;
+        \item \texttt{POSIX\_FADV\_RANDOM}: readahead disabled;
+        \item \texttt{POSIX\_FADV\_WILLNEED}: start reading the range into the cache now;
+        \item \texttt{POSIX\_FADV\_DONTNEED}: the cached pages of the range may be freed (dirty ones only once written).
+      \end{itemize}
+    \item \texttt{madvise} gives the same kind of hints for a memory mapping.
+  \end{itemize}
+  \pitfall{Hints are not guarantees. Under memory pressure \texttt{WILLNEED} pages can be evicted before you read them.}
+\end{frame}
+
+\begin{frame}{Bypassing the cache: \texttt{O\_DIRECT} (TLPI \S13.6)}
+  \begin{itemize}
+    \item \texttt{open(path, O\_RDONLY | O\_DIRECT)} (Linux-specific, \texttt{\_GNU\_SOURCE}): transfers go straight between the user buffer and the device.
+    \item Restrictions, else \texttt{EINVAL}: the buffer address, the file offset and the length must all be multiples of the block size (typically 512 bytes).
+    \item It is \emph{not} a speed trick: you lose readahead, clustering of blocks, and sharing of cached pages between processes. TLPI: ``for most applications, using direct I/O can considerably degrade performance.''
+    \item Who uses it: databases that run their own cache and do not want the kernel to cache the same data twice.
+    \item Mixing \texttt{O\_DIRECT} and cached access to one file: no coherency between the two.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{\texttt{read} vs.\ \texttt{mmap} (CS:APP \S9.8; list L12, Q10)}
+  \centering
+  \footnotesize
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    & \texttt{read} into a buffer & \texttt{mmap} the file \\
+    \midrule
+    Copies & page cache $\to$ user buffer & none: page-cache pages mapped in \\
+    Per-access cost & a syscall per refill & a page fault per page first touched \\
+    Setup and teardown & none & \texttt{mmap}/\texttt{munmap}, page-table and TLB work \\
+    Works on & files, pipes, sockets, terminals & regular (seekable) files only \\
+    Random access & \texttt{lseek} + \texttt{read} per jump & pointer arithmetic \\
+    Errors & return value $-1$ & \texttt{SIGBUS} if the file shrinks \\
+    Empty file & \texttt{read} returns 0 & \texttt{mmap} of length 0 fails (\texttt{EINVAL}) \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+  \begin{itemize}
+    \item CS:APP Practice Problem 9.5 (\texttt{mmapcopy}) maps a file and \texttt{write}s it to stdout; list L12, Q10 adds the empty-file case and a short-write loop. Linux only: MinGW has no \texttt{<sys/mman.h>}.
+    \item Which wins depends on file size, access pattern and cache state: an experiment, not a rule.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{C++ streams sit on the same layers}
+\begin{lstlisting}[language=C++]
+#include <iostream>
+#include <string>
+int main() {
+    std::ios::sync_with_stdio(false);  // let iostreams buffer independently of stdio
+    std::cin.tie(nullptr);             // do not flush cout before every cin read
+    std::string line;
+    long lines = 0;
+    while (std::getline(std::cin, line)) ++lines;
+    std::cout << lines << '\n';        // '\n' does not flush; std::endl does
 }
 \end{lstlisting}
   \footnotesize
   \begin{itemize}
-    \item A \textbf{short count} is not an error: EOF on a file, a line from a terminal, whatever a pipe or socket holds now (CS:APP \S10.4).
-    \item Same idea as \texttt{rio\_readn} (CS:APP \S10.5); a \texttt{writen} loop is symmetric.
+    \item By default the standard streams are synchronized with C \texttt{stdio} so that mixed output stays in order; that can force them to give up their own buffering.
+    \item \texttt{std::endl} = \texttt{'\textbackslash n'} + flush: inside a loop it turns buffered output back into one \texttt{write} per line.
+    \item \texttt{std::filebuf} is the C++ user-level buffer (Guntheroth ch.~11 covers stream performance).
   \end{itemize}
 \end{frame}
 
-\begin{frame}{A cost model for I/O}
-  \small
-  For $n$ bytes moved in calls of $b$ bytes each, with per-call overhead $s$ and per-byte cost $c$:
-  \[
-    T(n, b) \;\approx\; \frac{n}{b}\, s \;+\; n\, c .
-  \]
+% ============================================================ CACHING I/O
+\section{Caching I/O: a single-slot cache}
+
+\begin{frame}{The task: \texttt{io61}, a faster \texttt{stdio} (CS 61 Pset 5)}
   \begin{itemize}
-    \item $b = 1$ (\texttt{read} one byte at a time): $T \approx n(s + c)$, dominated by $s$ since a system call costs far more than copying a byte.
-    \item As $b$ grows, the first term shrinks as $1/b$; past a few pages the copy term dominates and bigger buffers stop helping.
-    \item A user-level buffer of size $B$ makes \emph{one} system call serve $B$ single-byte requests: the cache hit costs a function call and a load.
-    \item $s$ and $c$ depend on your CPU, kernel and mitigations. \textbf{Measure them} in the lab: time \texttt{read} with $b = 1, 2, 4, \ldots, 2^{20}$ on a file already in the page cache, then on a cold cache.
+    \item \texttt{io61\_readc}, \texttt{io61\_read}, \texttt{io61\_writec}, \texttt{io61\_write}, \texttt{io61\_seek}, \texttt{io61\_flush}, \texttt{io61\_close}, \ldots: a small \texttt{stdio} on top of \texttt{read}/\texttt{write}/\texttt{lseek} (exact names and signatures: the handout).
+    \item The starting code is correct but slow: one system call per byte. The handout's test programs read and write in many patterns (sequential, reverse, strided, random); performance is compared with real \texttt{stdio}.
+    \item \textbf{Single-slot cache:} one buffer holding one contiguous, file-offset-named range of the file --- a cache with one line (Class 8 vocabulary: tag, hit, miss, fill, write-back).
+    \item Optional extras: \texttt{mmap} for seekable files, prefetching for predictable strides.
   \end{itemize}
-  \pitfall{Timing a second run measures the page cache, not the disk. Say which one you measured.}
-\end{frame}
-
-\begin{frame}{\texttt{stdio}: the C library's buffer}
-  \footnotesize
-  \begin{columns}[T]
-    \begin{column}{0.5\textwidth}
-      \textbf{Buffering modes} (\texttt{setvbuf}):
-      \begin{itemize}
-        \item \textbf{Fully buffered:} flush when the buffer fills. Default for files.
-        \item \textbf{Line buffered:} also flush at each \texttt{\textbackslash n}. Default for \texttt{stdout} on a terminal.
-        \item \textbf{Unbuffered:} every call writes. \texttt{stderr} is never fully buffered.
-      \end{itemize}
-      \texttt{fflush}, \texttt{fclose}, and normal \texttt{exit} flush. \texttt{\_exit} and a crash do not.
-    \end{column}
-    \begin{column}{0.48\textwidth}
-      \textbf{Consequences:}
-      \begin{itemize}
-        \item \texttt{./prog > out.txt} behaves differently from \texttt{./prog} on a terminal: output order with \texttt{stderr}, and lost lines on a crash.
-        \item \texttt{fork} with a non-empty buffer prints it twice (Class 11).
-        \item Mixing \texttt{fwrite(stdout)} and \texttt{write(1, \ldots)} interleaves out of order.
-        \item Each \texttt{getc} is a function call plus a buffer check (often a lock too, for thread safety); \texttt{getc\_unlocked} skips the lock.
-      \end{itemize}
-    \end{column}
-  \end{columns}
+  \keyidea{Same ideas as the CPU cache: a hit costs a load, a miss costs a fill; the access pattern decides the hit rate.}
 \end{frame}
 
 \begin{frame}{Designing a single-slot cache}
@@ -154,22 +1017,23 @@ ssize_t readn(int fd, void *buf, size_t n) {
     \draw[thick] (0,0) -- (12,0);
     \foreach \x in {0,3,6,9,12} { \draw (\x,-0.1) -- (\x,0.1); }
     \node[below] at (0,-0.1) {0};
-    \node[below] at (12,-0.1) {file offsets $\to$};
-    \draw[fill=accent!20] (3,0.2) rectangle (6,0.8) node[midway]{\texttt{cbuf}};
+    \node[below] at (3,-0.1) {\tiny 4096};
+    \node[below] at (6,-0.1) {\tiny 8192};
+    \node[below] at (11,-0.1) {file offsets $\to$};
+    \draw[fill=accent!20] (3,0.2) rectangle (6,0.8); \node[left] at (3,0.5) {slot \texttt{cbuf}:};
     \draw[fill=ok!30] (3,0.2) rectangle (4.6,0.8);
     \node at (3.8,0.5) {consumed};
     \draw[<-] (3,0.85) -- ++(0,0.4) node[above]{\texttt{tag}};
     \draw[<-] (4.6,0.85) -- ++(0,0.4) node[above]{\texttt{pos\_tag}};
-    \draw[<-] (5.6,0.85) -- ++(0,0.4) node[above]{\texttt{end\_tag}};
+    \draw[<-] (5.6,0.85) -- ++(0,0.9) node[above]{\texttt{end\_tag}};
     \draw[fill=gray!20] (5.6,0.2) rectangle (6,0.8);
   \end{tikzpicture}
   \vspace{2mm}
   \begin{itemize}
-    \item One buffer (``slot'') caches one contiguous range of the file, named by file offsets:\\
-      \texttt{tag} = offset of \texttt{cbuf[0]}; \texttt{end\_tag} = one past the last valid byte; \texttt{pos\_tag} = the next byte the program will read or write.
-    \item \textbf{Invariant:} $\texttt{tag} \le \texttt{pos\_tag} \le \texttt{end\_tag} \le \texttt{tag} + \texttt{bufsz}$.
+    \item \texttt{tag} = file offset of \texttt{cbuf[0]}; \texttt{end\_tag} = one past the last valid byte; \texttt{pos\_tag} = the next byte the program will read or write.
+    \item \textbf{Invariant:} $\texttt{tag} \le \texttt{pos\_tag} \le \texttt{end\_tag} \le \texttt{tag} + \texttt{bufsz}$, and \texttt{cbuf[0 .. end\_tag $-$ tag)} equals the file bytes $[\texttt{tag}, \texttt{end\_tag})$ (for writes: will equal them after the flush).
     \item A read \emph{hits} if $\texttt{pos\_tag} < \texttt{end\_tag}$; otherwise refill the slot with one \texttt{read}.
-    \item For writes, \texttt{cbuf[0 .. pos\_tag - tag)} holds bytes not yet written to the kernel.
+    \item For writes, \texttt{cbuf[0 .. pos\_tag $-$ tag)} holds bytes not yet given to the kernel.
   \end{itemize}
 \end{frame}
 
@@ -194,7 +1058,21 @@ int io61_readc(io61_file* f) {
     return ch;                                 // hit: no system call
 }
 \end{lstlisting}
-  \footnotesize The field names are this class's; the pset stencil defines its own \texttt{io61\_file} --- check it. A block read (\texttt{io61\_read}) should \texttt{memcpy} whole runs out of the slot, not loop on \texttt{readc}.
+  \footnotesize Compiled and tested here (\texttt{io61sketch.cc}, g++ 15.2). Field names are this class's; the pset defines its own \texttt{io61\_file}. A block \texttt{io61\_read} should \texttt{memcpy} whole runs, not loop on \texttt{readc}.
+\end{frame}
+
+\begin{frame}{Proposition: why \texttt{readc} keeps the invariant}
+  \textbf{Proposition.} If the invariant holds before \texttt{io61\_readc}, it holds after, and the byte returned is the file byte at the old \texttt{pos\_tag}.
+  \vspace{2mm}
+
+  \textbf{Proof.}
+  \begin{enumerate}
+    \item \emph{Hit} ($\texttt{pos\_tag} < \texttt{end\_tag}$): the byte at file offset \texttt{pos\_tag} is \texttt{cbuf[pos\_tag $-$ tag]} by the content part of the invariant; incrementing \texttt{pos\_tag} keeps $\texttt{pos\_tag} \le \texttt{end\_tag}$.
+    \item \emph{Miss} ($\texttt{pos\_tag} = \texttt{end\_tag}$): the kernel position equals \texttt{end\_tag} (every refill so far read exactly up to it). Set $\texttt{tag} := \texttt{pos\_tag}$; \texttt{read} returns $n \le \texttt{bufsz}$ bytes from that offset, so $\texttt{end\_tag} := \texttt{tag} + n$ satisfies $\texttt{end\_tag} \le \texttt{tag} + \texttt{bufsz}$ and the content clause.
+    \item If $n \ge 1$ we are now in case 1. If $n = 0$ (EOF) or $-1$, nothing was consumed and the state is unchanged except \texttt{tag}, which equals \texttt{pos\_tag} $=$ \texttt{end\_tag}. $\square$
+  \end{enumerate}
+  \vspace{1mm}
+  \textbf{Count:} reading $S$ bytes forward from offset 0 costs $\lceil S/4096 \rceil + 1$ calls. Observed: $S = 10{,}000$ $\Rightarrow$ \texttt{forward: 10000 bytes, 4 read() calls (last one returns 0), ok}.
 \end{frame}
 
 \begin{frame}[fragile]{Writing through the slot}
@@ -217,148 +1095,690 @@ int io61_writec(io61_file* f, int ch) {
     return 0;
 }
 \end{lstlisting}
-  \footnotesize \texttt{io61\_close} must flush before \texttt{close}; forgetting it loses the tail of every output file.
+  \footnotesize Observed: 10{,}000 \texttt{writec} calls $\to$ \texttt{wrote 10000 bytes with 3 write() calls} (two full slots, then the flush before close). \texttt{io61\_close} must flush before \texttt{close}; forgetting it loses the tail of every output file.
 \end{frame}
 
-\begin{frame}[fragile]{Seeks and access patterns}
+\begin{frame}[fragile]{Seeking: aligned refills}
 \begin{lstlisting}[language=C++]
-int io61_seek(io61_file* f, off_t pos) {       // read mode
-    if (pos >= f->tag && pos <= f->end_tag) {   // inside the slot: no syscall
+int io61_seek(io61_file* f, off_t pos) {       // read mode, aligned refill
+    if (pos >= f->tag && pos < f->end_tag) {   // hit: no system call
         f->pos_tag = pos;
         return 0;
     }
-    if (lseek(f->fd, pos, SEEK_SET) != pos) return -1;
-    f->tag = f->pos_tag = f->end_tag = pos;     // empty slot at pos
+    off_t t = pos - pos % f->bufsz;            // aligned block that holds pos
+    if (lseek(f->fd, t, SEEK_SET) != t) return -1;
+    ssize_t n = read(f->fd, f->cbuf, f->bufsz);
+    if (n < 0 || pos > t + n) return -1;
+    f->tag = t; f->end_tag = t + n; f->pos_tag = pos;
     return 0;
 }
 \end{lstlisting}
   \footnotesize
-  \begin{tabular}{@{}lll@{}}
-    \toprule
-    Pattern & This version & Better \\
-    \midrule
-    Sequential & 1 \texttt{read} per \texttt{bufsz} bytes & already good \\
-    Reverse (byte by byte) & 1 \texttt{read} per byte: slot starts \emph{at} \texttt{pos} & refill the \emph{aligned} block containing \texttt{pos} \\
-    Strided, stride $<$ \texttt{bufsz} & several hits per fill & aligned fills help \\
-    Random over a large file & mostly misses & \texttt{mmap}, or accept it \\
-    \bottomrule
-  \end{tabular}
-\end{frame}
-
-\begin{frame}{The kernel page cache}
   \begin{itemize}
-    \item \texttt{read} copies from the \textbf{page cache}; if the page is not there, the kernel reads it from the device first and the process sleeps. Later reads of the same page (by any process) hit in memory.
-    \item \textbf{Readahead:} when the kernel detects sequential access it reads pages ahead, so the next \texttt{read} hits. Reverse and random patterns defeat it.
-    \item \texttt{posix\_fadvise(fd, off, len, POSIX\_FADV\_SEQUENTIAL / RANDOM / WILLNEED / DONTNEED)} tells the kernel what to expect.
-    \item \texttt{write} copies into the page cache and marks pages \emph{dirty}; writeback happens later. \textbf{A returned \texttt{write} is not durable}: use \texttt{fsync} (or \texttt{fdatasync}) when it must survive a crash.
-    \item The page cache is why a second run of an I/O benchmark is much faster than the first, and why \emph{free} memory on a busy Linux box looks low.
+    \item The naive version empties the slot \emph{at} \texttt{pos}; reading backwards then refills on every byte.
+    \item Aligning \texttt{tag} to a multiple of \texttt{bufsz} makes the slot cover the bytes \emph{before} \texttt{pos} too. Observed: reading the 10{,}000-byte file backwards with seek + \texttt{readc} $\to$ \texttt{3 read() calls, ok}.
+    \item Write mode: flush \emph{before} moving, or the dirty bytes land at the wrong offset.
   \end{itemize}
-  \keyidea{Your single-slot cache and the page cache solve the same problem at different layers: yours saves system calls, the kernel's saves device accesses.}
 \end{frame}
 
-\begin{frame}{\texttt{read} vs.\ \texttt{mmap}}
-  \centering
+\begin{frame}{Access patterns and the slot}
   \footnotesize
+  \centering
   \begin{tabular}{@{}lll@{}}
     \toprule
-    & \texttt{read} into a buffer & \texttt{mmap} the file \\
+    Pattern & Slot at \texttt{pos} (naive) & Aligned slot \\
     \midrule
-    Copies & page cache $\to$ user buffer & none: page-cache pages mapped in \\
-    Per-access cost & a syscall per refill & a page fault per page first touched \\
-    Setup and teardown & none & \texttt{mmap}/\texttt{munmap}, page-table and TLB work \\
-    Works on & files, pipes, sockets, terminals & regular (seekable) files only \\
-    Random access & \texttt{lseek} + \texttt{read} per jump & pointer arithmetic \\
-    Errors & return value $-1$ & \texttt{SIGBUS} if the file shrinks \\
+    Sequential forward & 1 \texttt{read} per \texttt{bufsz} bytes & same \\
+    Reverse, byte by byte & 1 \texttt{read} per byte & 1 \texttt{read} per \texttt{bufsz} bytes \\
+    Strided, stride $<$ \texttt{bufsz} & several hits per fill & several hits per fill, no overlap \\
+    Strided, stride $\ge$ \texttt{bufsz} & 1 miss per access & 1 miss per access (prefetch could help) \\
+    Random over a large file & mostly misses & mostly misses: \texttt{mmap}, or accept it \\
     \bottomrule
   \end{tabular}
-  \vspace{3mm}
+  \vspace{2mm}
   \begin{itemize}
-    \item The CS 61 pset lists \texttt{mmap} and prefetching as optional optimizations: use \texttt{mmap} when the file is seekable, fall back to the slot otherwise.
-    \item Which wins depends on file size, access pattern and whether pages are cached. That is an experiment, not a rule: measure both on your inputs.
+    \item Aligned refills also coincide with page-cache pages and file-system blocks: each \texttt{read} touches whole pages once (worked example 3).
+    \item The kernel's readahead follows forward sequential access; your slot can follow other patterns because you see the program's requests.
+    \item \texttt{mmap} removes the slot altogether for seekable files: the page cache \emph{is} the cache.
+  \end{itemize}
+  \keyidea{Your slot saves system calls; the page cache saves device accesses. They solve the same problem one layer apart.}
+\end{frame}
+
+% ============================================================ WORKED EXAMPLES
+\section{Worked examples}
+
+\begin{frame}[fragile]{Worked example 1: \texttt{dup} vs.\ a second \texttt{open} --- problem}
+  \footnotesize\textbf{Source:} Kerrisk, TLPI, ch.~5, Exercise 5-6, p.~111 (list L12, Q4); answer in Appendix F, p.~1426.
+  \vspace{1mm}
+
+  ``After each of the calls to \texttt{write()} in the following code, explain what the content of the output file would be, and why:''
+\begin{lstlisting}[language=C]
+fd1 = open(file, O_RDWR | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+fd2 = dup(fd1);
+fd3 = open(file, O_RDWR);
+write(fd1, "Hello,", 6);
+write(fd2, "world", 6);
+lseek(fd2, 0, SEEK_SET);
+write(fd1, "HELLO,", 6);
+write(fd3, "Gidday", 6);
+\end{lstlisting}
+  \textbf{Method.} Draw the open-file entries, track one offset per entry, apply each \texttt{write} at its entry's offset. Watch the byte counts.
+\end{frame}
+
+\begin{frame}{Worked example 1: the tables and the trace}
+  \begin{columns}[T]
+    \begin{column}{0.4\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, y=0.65cm]
+        \node[cell] (a) at (0,0) {fd1}; \node[cell] (b) at (0,-1) {fd2}; \node[cell] (c) at (0,-2.6) {fd3};
+        \node[box, fill=gray!10] (e12) at (2.3,-0.5) {offset $o_{12}$\\refcnt 2};
+        \node[box, fill=gray!10] (e3) at (2.3,-2.6) {offset $o_3$\\refcnt 1};
+        \node[box, fill=accent!15] (v) at (4.3,-1.5) {one\\file};
+        \draw[->] (a.east) -- (e12.west); \draw[->] (b.east) -- (e12.west); \draw[->] (c.east) -- (e3.west);
+        \draw[->] (e12) -- (v); \draw[->] (e3) -- (v);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.58\textwidth}
+      \scriptsize
+      \begin{tabular}{@{}llrr@{}}
+        \toprule
+        Call & File after the call & $o_{12}$ & $o_3$ \\
+        \midrule
+        \texttt{write(fd1,"Hello,",6)} & \texttt{Hello,} & 6 & 0 \\
+        \texttt{write(fd2,"world",6)} & \texttt{Hello,world\textbackslash 0} & 12 & 0 \\
+        \texttt{lseek(fd2,0,SEEK\_SET)} & (unchanged) & 0 & 0 \\
+        \texttt{write(fd1,"HELLO,",6)} & \texttt{HELLO,world\textbackslash 0} & 6 & 0 \\
+        \texttt{write(fd3,"Gidday",6)} & \texttt{Giddayworld\textbackslash 0} & 6 & 6 \\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+  \end{columns}
+  \vspace{2mm}
+  \footnotesize
+  \begin{enumerate}
+    \item \texttt{dup} shares fd1's entry: one offset $o_{12}$. The second \texttt{open} creates its own entry, $o_3 = 0$.
+    \item \texttt{"world"} has 5 characters; writing 6 bytes also writes its terminating NUL --- the file is 12 bytes.
+    \item The \texttt{lseek} through fd2 moves the \emph{shared} offset, so fd1's next write overwrites bytes 0--5.
+    \item fd3 still sits at 0 and overwrites bytes 0--5 again.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 1: answer and interpretation}
+  \textbf{Answer.} \texttt{Hello,} $\to$ \texttt{Hello,world\textbackslash 0} $\to$ \texttt{HELLO,world\textbackslash 0} $\to$ \texttt{Giddayworld\textbackslash 0}.
+  \vspace{1mm}
+
+  \footnotesize Observed on this machine (\texttt{Listas/check/L12/tlpi5\_6.c}, prints the file after every write):
+\begin{lstlisting}[frame=none,basicstyle=\ttfamily\tiny]
+write(fd1, "Hello,")   "Hello," (6 bytes)
+write(fd2, "world")    "Hello,world\0" (12 bytes)
+write(fd1, "HELLO,")   "HELLO,world\0" (12 bytes)
+write(fd3, "Gidday")   "Giddayworld\0" (12 bytes)
+\end{lstlisting}
+  \begin{itemize}
+    \item Appendix F gives the same reasoning but prints the texts as \texttt{Hello, world} etc.: there is no space in the file, and byte 12 is a NUL.
+    \item \textbf{Interpretation:} the offset belongs to the open-file entry. \texttt{dup}, \texttt{dup2} and \texttt{fork} share it --- which is exactly what shell redirection relies on (\texttt{cmd > f 2>\&1} makes stdout and stderr append in turn instead of overwriting each other).
+    \item Two independent \texttt{open}s of a file are two writers that clobber each other unless they use \texttt{O\_APPEND}.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{C++ streams sit on the same layers}
-\begin{lstlisting}[language=C++]
-#include <iostream>
-#include <string>
-int main() {
-    std::ios::sync_with_stdio(false);  // let iostreams buffer independently of stdio
-    std::cin.tie(nullptr);             // do not flush cout before every cin read
-    std::string line;
-    long lines = 0;
-    while (std::getline(std::cin, line)) ++lines;
-    std::cout << lines << '\n';        // '\n' does not flush; std::endl does
+\begin{frame}[fragile]{Worked example 2: \texttt{printf} then \texttt{write} --- problem and method}
+  \footnotesize\textbf{Source:} Kerrisk, TLPI, ch.~13, Exercise 13-4, p.~250 (list L12, Q8); answer in Appendix F, p.~1428.
+  \vspace{1mm}
+
+  ``Explain why the output of the following code differs depending on whether standard output is redirected to a terminal or to a disk file.''
+\begin{lstlisting}[language=C]
+printf("If I had more time, \n");
+write(STDOUT_FILENO, "I would have written you a shorter letter.\n", 43);
+\end{lstlisting}
+  \textbf{Method.} For each line, name the layer it goes to and the moment it reaches the kernel.
+  \begin{itemize}
+    \item \texttt{printf} $\to$ \texttt{stdout} buffer (user space); it reaches the kernel at the next flush.
+    \item \texttt{write} $\to$ the kernel, immediately.
+    \item So the question is only: \emph{when is \texttt{stdout} flushed?} That depends on its buffering mode, which depends on what descriptor 1 is.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Worked example 2: steps, answer, interpretation}
+  \begin{enumerate}
+    \item \textbf{Terminal:} \texttt{stdout} is line buffered. The \texttt{\textbackslash n} flushes it inside \texttt{printf}; then \texttt{write} runs. Order = program order.
+    \item \textbf{Disk file:} \texttt{stdout} is fully buffered. The \texttt{printf} text waits; \texttt{write} reaches the file first; \texttt{exit} (return from \texttt{main}) flushes the buffer last.
+  \end{enumerate}
+  \textbf{Answer.} File: the \texttt{write} line first, then the \texttt{printf} line. Agrees with Appendix F. Observed here with stdout redirected to a file (\texttt{tlpi13\_4.c}): \texttt{I would have written you a shorter letter.} then \texttt{If I had more time,}. The terminal case was not run (the check is non-interactive).
+  \vspace{2mm}
+
+  \textbf{Interpretation.}
+  \begin{itemize}
+    \item Fixes: \texttt{fflush(stdout)} before any \texttt{write(1, \ldots)}, or use one layer only.
+    \item Same root cause as Class 11's doubled output after \texttt{fork}: data in a user buffer is invisible to the kernel until a flush.
+    \item Pipes behave like files here: \texttt{./prog | cat} shows the file order.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Worked example 3: reading a file backwards --- problem}
+  \footnotesize\textbf{Source:} list L12, Q11 --- an \emph{original} exercise (no book on disk has one on slot caches), built on \texttt{rules/12\_system-io.md} and this deck.
+  \vspace{1mm}
+
+  A program reads a file of $S = 10{,}000$ bytes backwards, one byte at a time (positions $9999, 9998, \ldots, 0$), through a single-slot read cache with $\mathrm{SLOT} = 4096$ bytes. The slot holds file bytes $[\mathit{tag}, \mathit{end})$. On a miss at position $p$ the cache seeks and issues one \texttt{read} for bytes $[t, \min(t + \mathrm{SLOT}, S))$, where the refill policy chooses $t$:
+  \begin{enumerate}
+    \item[(A)] $t = p$ (the policy that suits forward reading);
+    \item[(B)] $t = \max(0,\ p - \mathrm{SLOT} + 1)$ ($p$ becomes the last byte of the slot);
+    \item[(C)] $t = \lfloor p / \mathrm{SLOT} \rfloor \cdot \mathrm{SLOT}$ (aligned).
+  \end{enumerate}
+  (a) For each policy, give the number of refills (\texttt{read} calls), the number of bytes transferred from the kernel, and the number of 4\,KiB page-cache pages the refills touch. (b) Which policy would you implement, and why? (c) Refills under (C) for $S$ bytes read backwards, and under (A) read forwards from 0. (d) State the invariants of the slot.
+\end{frame}
+
+\begin{frame}{Worked example 3: the three policies on the file}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, x=0.11cm]
+    \draw[thick] (0,0) -- (100,0);
+    \foreach \x/\l in {0/0, 40.96/4096, 81.92/8192, 100/10000} { \draw (\x,0.1) -- (\x,-0.1) node[below]{\tiny \l}; }
+    \node[anchor=east] at (-2,0.6) {(B)};
+    \draw[fill=warn!20] (59.04,0.35) rectangle (100,0.85) node[midway]{\tiny 1st};
+    \draw[fill=warn!35] (18.08,0.95) rectangle (59.04,1.45) node[midway]{\tiny 2nd};
+    \draw[fill=warn!50] (0,1.55) rectangle (40.96,2.05) node[midway]{\tiny 3rd};
+    \node[anchor=east] at (-2,-1.3) {(C)};
+    \draw[fill=ok!20] (81.92,-1.05) rectangle (100,-1.55) node[midway]{\tiny 1st};
+    \draw[fill=ok!35] (40.96,-1.05) rectangle (81.92,-1.55) node[midway]{\tiny 2nd};
+    \draw[fill=ok!50] (0,-1.05) rectangle (40.96,-1.55) node[midway]{\tiny 3rd};
+    \draw[<-, thick] (100,2.4) -- (70,2.4) node[left]{\tiny reading direction};
+  \end{tikzpicture}
+  \vspace{1mm}
+  \footnotesize
+  \begin{enumerate}
+    \item \textbf{(A)} After a refill at $p$ the slot is $[p, \ldots)$; the next access $p-1$ is below \texttt{tag}: \emph{every} access misses. 10{,}000 refills. Bytes $= \sum_{p=0}^{9999} \min(4096, 10000 - p) = 5905 \cdot 4096 + \frac{4095 \cdot 4096}{2} = 32{,}573{,}440$.
+    \item \textbf{(B)} Misses at 9999, 5903, 1807: slots $[5904, 10000)$, $[1808, 5904)$, $[0, 4096)$. 3 refills, 12{,}288 bytes; bytes 1808--4095 are read twice; pages touched $2 + 2 + 1 = 5$.
+    \item \textbf{(C)} Misses at 9999, 8191, 4095: slots $[8192, 10000)$, $[4096, 8192)$, $[0, 4096)$. 3 refills, $1808 + 4096 + 4096 = 10{,}000$ bytes, one page each: 3.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 3: answer, run here}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \textbf{(a)} A: 10{,}000 refills, 32{,}573{,}440 bytes, 18{,}190 pages; B: 3, 12{,}288, 5; C: 3, 10{,}000, 3.
+
+      \textbf{(b)} C: ties B on system calls, beats it on bytes and pages, and serves forward, backward and strided access alike, since the tag depends only on $p$.
+
+      \textbf{(c)} $\lceil S/\mathrm{SLOT} \rceil$ in both cases (3 here).
+
+      \textbf{(d)} $\mathit{tag} \le \mathit{pos} \le \mathit{end}$, $\mathit{end} - \mathit{tag} \le \mathrm{SLOT}$, slot bytes = file bytes; under C, $\mathit{tag} \equiv 0 \pmod{\mathrm{SLOT}}$.
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize Real \texttt{read} calls, \texttt{slot.c} (lseek + read, MinGW):
+\begin{lstlisting}[frame=none,basicstyle=\ttfamily\tiny]
+policy A: 10000 read() calls, 32573440 bytes, contents ok
+policy B: 3 read() calls, 12288 bytes, contents ok
+policy C: 3 read() calls, 10000 bytes, contents ok
+\end{lstlisting}
+      Pages are from the list's simulation (\texttt{L12-check.py}); the page cache itself is not visible here.
+      \vspace{1mm}
+
+      \textbf{Interpretation.} (A) moves 3257 times the file through the kernel. The aligned tag is what the \texttt{io61\_seek} above implements, and what TLPI 13-5 (\texttt{tail}) needs.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 4: \texttt{fflush} then \texttt{fsync} --- problem and method}
+  \footnotesize\textbf{Source:} Kerrisk, TLPI, ch.~13, Exercise 13-3, p.~250 (list L12, Q9); answer in Appendix F, p.~1428.
+  \vspace{1mm}
+
+  ``What is the effect of the following statements?''
+\begin{lstlisting}[language=C]
+fflush(fp);
+fsync(fileno(fp));
+\end{lstlisting}
+  \textbf{Method.} Follow the bytes down the layers of TLPI Fig.~13-1:
+  \begin{center}
+    \begin{tikzpicture}[font=\scriptsize, node distance=14mm]
+      \node[box, fill=ok!25] (s) {\texttt{stdio} buffer};
+      \node[box, fill=accent!20, right=of s] (k) {kernel page cache};
+      \node[box, fill=gray!25, right=of k] (d) {device};
+      \draw[arr] (s) -- node[above]{\texttt{fflush}} node[below]{\tiny \texttt{write}} (k);
+      \draw[arr] (k) -- node[above]{\texttt{fsync}} node[below]{\tiny waits} (d);
+    \end{tikzpicture}
+  \end{center}
+\end{frame}
+
+\begin{frame}{Worked example 4: steps, answer, interpretation}
+  \begin{enumerate}
+    \item \texttt{fflush(fp)} hands the \texttt{stdio} buffer to the kernel with \texttt{write}: the data are now dirty pages, visible to other processes, not yet on the device.
+    \item \texttt{fileno(fp)} returns the descriptor under the stream; \texttt{fsync} makes the kernel write that file's dirty data \emph{and metadata} to the device and blocks until the device reports completion.
+    \item Order matters: \texttt{fsync} alone misses what is still in the \texttt{stdio} buffer; \texttt{fflush} alone stops at the page cache, which a power failure loses.
+  \end{enumerate}
+  \textbf{Answer.} Together they make everything written to \texttt{fp} so far durable. Agrees with Appendix F.
+  \vspace{2mm}
+
+  \textbf{Interpretation.}
+  \begin{itemize}
+    \item ``Durable'' means: on the device or its cache (TLPI). A volatile disk cache can still lose it; that is a device setting.
+    \item A newly created file also needs \texttt{fsync} on its directory so that the name survives.
+    \item On this machine the CRT's counterpart is \texttt{\_commit(fd)} (\texttt{io.h}); the durability itself cannot be observed by a program --- it needs a power-cut test.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Worked example 5: \texttt{tail} with system calls --- problem and method}
+  \footnotesize\textbf{Source:} Kerrisk, TLPI, ch.~13, Exercise 13-5, p.~250 (list L12, Q12); Appendix F gives no answer.
+  \vspace{1mm}
+
+  ``The command \texttt{tail [ -n \textit{num} ] \textit{file}} prints the last \textit{num} lines (ten by default) of the named file. Implement this command using I/O system calls (\texttt{lseek()}, \texttt{read()}, \texttt{write()}, and so on). Keep in mind the buffering issues described in this chapter, in order to make the implementation efficient.''
+  \vspace{2mm}
+
+  \textbf{Method.}
+  \begin{enumerate}
+    \item Do not read the whole file: \texttt{size = lseek(fd, 0, SEEK\_END)}.
+    \item Scan \emph{backwards} in 4096-byte blocks whose start is a multiple of 4096 (policy C of worked example 3): each byte read once, whole pages per \texttt{read}.
+    \item Count \texttt{\textbackslash n} from the end, skipping a final newline (it ends the last line). The $n$-th newline at offset $i$ means the tail starts at $i+1$; reaching offset 0 means the whole file.
+    \item \texttt{lseek} there and copy forwards in blocks, looping over short counts and \texttt{EINTR}.
+  \end{enumerate}
+  Cost: about (bytes in the last $n$ lines)/4096 \texttt{read} calls, independent of the file size.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 5: the backward scan and the test}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+/* Offset at which the last n lines of fd (size bytes long) start. A final '\n' ends the
+   last line, so the byte at size-1 is never counted as a line separator. */
+static off_t tail_start(int fd, off_t size, long n)
+{
+    char buf[BUF_SIZE];
+    long seen = 0;
+    off_t end = size;                                   /* [end, size) already scanned */
+
+    if (n == 0)
+        return size;
+    while (end > 0) {
+        off_t start = (end - 1) / BUF_SIZE * BUF_SIZE;  /* aligned block below end */
+        if (lseek(fd, start, SEEK_SET) < 0) die("lseek");
+        read_all(fd, buf, (size_t)(end - start));
+        for (off_t i = end - 1; i >= start; i--)
+            if (i != size - 1 && buf[i - start] == '\n' && ++seen == n)
+                return i + 1;
+        end = start;
+    }
+    return 0;                                           /* fewer than n lines: whole file */
 }
 \end{lstlisting}
-  \footnotesize
+  \footnotesize From \texttt{Listas/check/L12/tail.c}. \textbf{Test, run here:} built with \texttt{BUF\_SIZE} 4096 and 16 (to make lines straddle blocks), compared with a reference tail on 7 files (empty, no final newline, only newlines, a 10{,}000-byte line, \ldots) and 7 values of $n$: ``\texttt{Q12 tail matches the reference on 98 runs}''. \textbf{Interpretation:} the aligned slot of the \texttt{io61} lab is exactly what makes \texttt{tail} cheap.
+\end{frame}
+
+% ============================================================ THIS MACHINE
+\section{What this machine can show}
+
+\begin{frame}[fragile]{On this machine: Unix I/O yes, the POSIX extras no}
+  \footnotesize MSYS2 mingw64 gcc 15.2 on Windows (\texttt{msvcrt} C runtime). It provides \texttt{open}/\texttt{read}/\texttt{write}/\texttt{lseek}/\texttt{close}/\texttt{dup}/\texttt{dup2} (\texttt{unistd.h}, \texttt{io.h}: \texttt{\_open}, \texttt{\_read}, \ldots), \texttt{\_pipe}, \texttt{\_commit}, \texttt{stat}, an emulated \texttt{dirent.h}, and C \texttt{stdio}. Observed:
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+nofsync.c:2:23: error: implicit declaration of function 'fsync' [-Wimplicit-function-declaration]
+nosync.c:2:23: error: 'O_SYNC' undeclared (first use in this function)
+nommap.c:1:10: fatal error: sys/mman.h: No such file or directory
+long 4, size_t 8, ssize_t 8, off_t 4, st_size 4          <- gcc sizes.c
+long 4, size_t 8, ssize_t 8, off_t 8, st_size 8          <- gcc -D_FILE_OFFSET_BITS=64 sizes.c
+\end{lstlisting}
   \begin{itemize}
-    \item By default the standard streams are synchronized with C \texttt{stdio} so that mixed output stays in order; that can force them to give up their own buffering.
-    \item \texttt{std::endl} = \texttt{'\textbackslash n'} + flush: inside a loop it turns buffered output back into one \texttt{write} per line.
-    \item \texttt{std::filebuf} is the C++ user-level buffer; CS:APP \S10.11 gives the same advice for C: use \texttt{stdio} for files, Unix I/O where you need control (signal handlers, sockets, performance).
+    \item So system-call \emph{counts}, buffer-size sweeps, \texttt{stdio} buffering and short counts are observed here (next frames).
+    \item \texttt{fsync}, \texttt{O\_SYNC}, \texttt{O\_DIRECT}, \texttt{posix\_fadvise}, \texttt{mmap}, the Linux page cache and \texttt{strace} are \emph{described from CS:APP, TLPI and APUE}, not observed. The lab runs on Linux (WSL2 on a Linux file system, a VM, or the CS 61 Docker image).
+    \item \texttt{off\_t} is 4 bytes by default here: offsets above 2\,GiB overflow unless you build with \texttt{-D\_FILE\_OFFSET\_BITS=64} (TLPI \S5.10 covers the same issue on 32-bit Linux).
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Pitfalls}
-  \footnotesize
+\begin{frame}[fragile]{On this machine: a buffer-size sweep (counts, not times)}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \footnotesize Copy a 1{,}000{,}000-byte file with \texttt{read}/\texttt{write} of $b$ bytes; counters wrap both calls (\texttt{bufsweep.c}). Real output:
+\begin{lstlisting}[frame=none,basicstyle=\ttfamily\tiny]
+     b     reads    writes     bytes copy ok
+     1   1000001   1000000   1000000 yes
+     4    250001    250000   1000000 yes
+    16     62501     62500   1000000 yes
+    64     15626     15625   1000000 yes
+   256      3908      3907   1000000 yes
+  1024       978       977   1000000 yes
+  4096       246       245   1000000 yes
+ 16384        63        62   1000000 yes
+ 65536        17        16   1000000 yes
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item Every row matches the proposition: reads $= \lceil 10^6/b \rceil + 1$, writes $= \lceil 10^6/b \rceil$ (e.g.\ $b = 256$: $\lceil 3906.25 \rceil = 3907$).
+        \item From $b = 1$ to $b = 4096$ the calls fall by a factor of about 4000; from 4096 to 65536 by only 229 calls.
+        \item Turning this into time needs a timer, repeated runs and a stated cache state: the lab's job. Expect the TLPI shape (big gains, then a plateau), not its numbers.
+        \item What the counts \emph{cannot} show: time spent copying and on the device.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{On this machine: when does \texttt{stdio} call \texttt{write}?}
+  \footnotesize Write bytes one \texttt{fputc} at a time (\texttt{'\textbackslash n'} every 10th) and watch the file size through a \emph{second} descriptor (\texttt{lseek(fd2, 0, SEEK\_END)}) after each call (\texttt{stdiobuf.c}). Real output:
+\begin{lstlisting}[frame=none,basicstyle=\ttfamily\tiny]
+default (fopen "wb")   after 4097: 4096; after 8193: 8192; after fclose: 10000
+_IOFBF, 100 bytes      after 101: 100; after 201: 200; after 301: 300; after fclose: 1000
+_IOLBF, 100 bytes      after 101: 100; after 201: 200; after 301: 300; after fclose: 1000
+_IONBF                 after 1: 1; after 2: 2; after 3: 3; after fclose: 1000
+after one fgetc ('x'): descriptor offset = 1000
+BUFSIZ = 512
+\end{lstlisting}
   \begin{itemize}
-    \item \textbf{Treating a short count as EOF or error.} Only $0$ is EOF; only $-1$ is an error.
-    \item \textbf{Ignoring \texttt{EINTR}} when signal handlers are installed without \texttt{SA\_RESTART}.
-    \item \textbf{Losing the tail:} not flushing the write buffer on close, or calling \texttt{\_exit} with \texttt{stdio} data pending.
-    \item \textbf{Stale cache after a seek:} a seek outside the slot must either refill or empty it; in write mode, flush \emph{before} moving.
-    \item \textbf{Assuming \texttt{write} means on disk.} It means in the page cache.
-    \item \textbf{Reading one byte per syscall} on pipes or sockets where \texttt{lseek} is impossible; buffering still helps there.
-    \item \textbf{Benchmarking with a warm page cache} and reporting it as disk speed.
+    \item Default file buffer here: 4096 bytes --- the kernel sees nothing until the 4097th byte. (\texttt{BUFSIZ} is 512 but is not the buffer size.)
+    \item \texttt{\_IOLBF} behaved \emph{exactly like} \texttt{\_IOFBF}: newlines did not flush. Microsoft documents that line buffering is the same as full buffering on Win32; glibc flushes at each newline (TLPI). Portable code calls \texttt{fflush}.
+    \item One \texttt{fgetc} on the 1000-byte file moved the descriptor to 1000: \texttt{stdio} asked for a whole buffer and got a short count.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{On this machine: text mode rewrites your bytes}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+FILE *a = fopen("t.txt", "w");  fputs("a\nb\n", a);
+FILE *b = fopen("b.txt", "wb"); fputs("a\nb\n", b);
+int c = open("o.txt",  O_WRONLY|O_CREAT|O_TRUNC, 0644);
+write(c, "a\nb\n", 4);
+int d = open("ob.txt", O_WRONLY|O_CREAT|O_TRUNC|O_BINARY, 0644);
+write(d, "a\nb\n", 4);
+\end{lstlisting}
+      \footnotesize Real output (\texttt{textmode.c}, sizes via \texttt{stat}):
+\begin{lstlisting}[frame=none,basicstyle=\ttfamily\tiny]
+4 bytes "a\nb\n" -> fopen "w": 6, fopen "wb": 4,
+                    open: 6, open|O_BINARY: 4
+\end{lstlisting}
+      \footnotesize \texttt{od -c o.txt}: \texttt{a \textbackslash r \textbackslash n b \textbackslash r \textbackslash n}.
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item The Windows CRT opens in \emph{text mode} by default --- even raw \texttt{open}: \texttt{write} of 4 bytes put 6 in the file.
+        \item Binary data gets corrupted, byte counts stop matching file offsets, and \texttt{lseek} arithmetic breaks.
+        \item Fix: \texttt{"rb"}/\texttt{"wb"} and \texttt{O\_BINARY} (every program in this deck and in \texttt{Listas/check/L12/} does this; POSIX has no text mode, so \texttt{\#define O\_BINARY 0} there).
+        \item CS:APP's aside on end-of-line indicators is the same problem seen from Linux.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ============================================================ EMPIRICAL
+\section{Measuring and testing}
+
+\begin{frame}[fragile]{Counting system calls (Linux; described)}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny,frame=none]
+strace -c ./io61-cat big.txt > /dev/null      # summary: calls and errors per syscall
+strace -e trace=read,write -o t.txt ./prog    # every read/write with its size and return value
+ltrace -c ./stdio-cat big.txt > /dev/null     # library calls (fgetc, fwrite...)
+/usr/bin/time -v ./prog                       # page faults, context switches
+\end{lstlisting}
+  \begin{itemize}
+    \item \texttt{strace -c} tables count \texttt{read}/\texttt{write} per program: compare your \texttt{io61} build with the \texttt{stdio} build of the same test (lab task 4). Predict the counts with $\lceil n/b \rceil + 1$ first.
+    \item \texttt{strace -e} shows the \emph{sizes}: a \texttt{stdio} program's reads come in buffer-sized chunks; short counts and \texttt{EINTR} are visible.
+    \item \texttt{strace} itself slows every system call a lot: use it for counts and patterns, never for timing.
+    \item On this machine: wrap \texttt{read}/\texttt{write} in counting functions (as \texttt{bufsweep.c} and \texttt{riocount.c} do) --- portable, but blind to calls made inside the C library.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Timing I/O: method and threats}
+  \begin{itemize}
+    \item \textbf{Sweep:} for $b = 1, 2, 4, \ldots, 2^{20}$, copy a large file; time with \texttt{clock\_gettime(CLOCK\_MONOTONIC)}; median of $\ge 5$ runs; report elapsed, user and system time (TLPI Table 13-1 format; TLPI Exercise 13-1 asks exactly this).
+    \item \textbf{Warm vs.\ cold page cache:} a second run reads from DRAM. Cold runs need the cache emptied: TLPI unmounted and remounted the file system between runs; on Linux, \texttt{sync; echo 3 > /proc/sys/vm/drop\_caches} (root), or \texttt{posix\_fadvise(\ldots DONTNEED)} on the file.
+    \item \textbf{Writes lie:} \texttt{write} returns before the device is touched; a ``write benchmark'' without \texttt{fsync} measures memory copies (TLPI Table 13-2 vs.\ 13-1).
+    \item \textbf{Other threats:} file smaller than the cache's readahead; output to a terminal (slow) vs.\ \texttt{/dev/null}; WSL2 \texttt{/mnt/c} adds Windows file-system overhead; CPU frequency; other processes doing I/O.
+  \end{itemize}
+  \pitfall{Report I/O numbers only with: machine, file system, file size, buffer size, cache state, and how many runs. This deck quotes none.}
+\end{frame}
+
+\begin{frame}{Testing durability (described)}
+  \begin{itemize}
+    \item \textbf{What a test can check:} the program calls \texttt{fflush} then \texttt{fsync} (and \texttt{fsync} on the directory for new files) before it reports success. \texttt{strace -e trace=fsync,fdatasync,rename} shows the order.
+    \item \textbf{Process crash test:} \texttt{kill -9} right after \texttt{write} returns --- the data must be in the file (it is in the page cache). Data still in a \texttt{stdio} buffer is lost: that is what this test catches.
+    \item \textbf{Power-loss test:} only a real power cut, or a VM / block-device layer that drops un-synced writes, shows what \texttt{fsync} saved. Not reproducible on a laptop by a program.
+    \item \textbf{Atomic replace pattern:} write \texttt{f.tmp}, \texttt{fsync(f.tmp)}, \texttt{rename(f.tmp, f)}, \texttt{fsync(dir)}: readers see the old or the new file, never half.
+    \item \textbf{Cost:} measure with and without \texttt{fsync} per record vs.\ per batch (TLPI Exercise 13-1(b) asks for the \texttt{O\_SYNC} version).
+  \end{itemize}
+\end{frame}
+
+% ============================================================ PITFALLS
+\section{Pitfalls}
+
+\begin{frame}{Pitfalls: return values}
+  \begin{itemize}
+    \item \textbf{Treating a short count as EOF or error.} Only $0$ is EOF; only $-1$ is an error. Loop (\texttt{rio\_readn}, \texttt{rio\_writen}).
+    \item \textbf{Ignoring \texttt{EINTR}} when signal handlers are installed without \texttt{SA\_RESTART} (Class 11).
+    \item \textbf{\texttt{char c = getchar()}:} \texttt{EOF} does not fit in a \texttt{char}; the loop never ends where \texttt{char} is unsigned (in-class exercise 3).
+    \item \textbf{\texttt{while (!feof(fp))}:} \texttt{feof} becomes true only \emph{after} a read has failed, so the last item is processed twice. Test the read's return value instead.
+    \item \textbf{Ignoring \texttt{close} and \texttt{fclose} results:} on some file systems a write error is first reported there.
+    \item \textbf{\texttt{int} for sizes and offsets:} use \texttt{size\_t}, \texttt{ssize\_t}, \texttt{off\_t} --- and on this machine \texttt{-D\_FILE\_OFFSET\_BITS=64}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls: buffers and layers}
+  \begin{itemize}
+    \item \textbf{Mixing layers on one descriptor:} \texttt{printf} + \texttt{write(1, \ldots)}, or \texttt{fread} + \texttt{read}: order breaks, data is skipped. \texttt{fflush} at every switch, or use one layer.
+    \item \textbf{Losing the tail:} not flushing on close (\texttt{io61\_close}), or \texttt{\_exit} with \texttt{stdio} data pending.
+    \item \textbf{Stale slot after a seek:} a seek outside the slot must refill or empty it; in write mode, flush \emph{before} moving.
+    \item \textbf{Mixing buffered and unbuffered RIO} (\texttt{rio\_readlineb} then \texttt{rio\_readn}) on one descriptor: bytes in the \texttt{rio\_t} buffer are skipped.
+    \item \textbf{\texttt{scanf}/\texttt{rio\_readlineb} on binary data} (CS:APP G2).
+    \item \textbf{Text mode on Windows:} \texttt{\textbackslash n} $\to$ \texttt{\textbackslash r\textbackslash n} unless \texttt{"b"}/\texttt{O\_BINARY}.
   \end{itemize}
   \pitfall{An invariant you never check is an invariant you will break. Assert $\texttt{tag} \le \texttt{pos\_tag} \le \texttt{end\_tag} \le \texttt{tag} + \texttt{bufsz}$ at the top of every \texttt{io61} function while debugging.}
 \end{frame}
 
+\begin{frame}{Pitfalls and misconceptions: the kernel side}
+  \begin{itemize}
+    \item \textbf{``\texttt{write} returned, so it is on disk.''} It is in the page cache. Durable needs \texttt{fsync}/\texttt{fdatasync} (and the directory for new files).
+    \item \textbf{``\texttt{fsync} is enough''} --- not if data still sits in a \texttt{stdio} buffer: \texttt{fflush} first.
+    \item \textbf{``\texttt{O\_DIRECT} is faster.''} Usually slower: no readahead, no shared cache (TLPI \S13.6).
+    \item \textbf{``\texttt{mmap} is always faster than \texttt{read}.''} It trades copies for page faults and TLB work; measure.
+    \item \textbf{``Bigger buffers are always better.''} Past a few pages the copy and device terms dominate; huge buffers waste memory and cache.
+    \item \textbf{Benchmarking with a warm page cache} and reporting it as disk speed; comparing \texttt{io61} warm against \texttt{stdio} cold.
+    \item \textbf{\texttt{mmap} of an empty file} (\texttt{EINVAL}) or of a file that shrinks underneath (\texttt{SIGBUS}).
+  \end{itemize}
+\end{frame}
+
+% ============================================================ IN-CLASS EXERCISES
+\section{In-class exercises}
+
+\begin{frame}[fragile]{Exercise 1 (CS:APP Practice Problem 10.1 and Homework 10.6; list L12, Q1)}
+  \footnotesize ``What is the output of the following program?'' (pp.~931 and 950)
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \textbf{Practice Problem 10.1}
+\begin{lstlisting}[language=C]
+#include "csapp.h"
+
+int main()
+{
+    int fd1, fd2;
+
+    fd1 = Open("foo.txt", O_RDONLY, 0);
+    Close(fd1);
+    fd2 = Open("baz.txt", O_RDONLY, 0);
+    printf("fd2 = %d\n", fd2);
+    exit(0);
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Homework Problem 10.6}
+\begin{lstlisting}[language=C]
+#include "csapp.h"
+
+int main()
+{
+    int fd1, fd2;
+
+    fd1 = Open("foo.txt", O_RDONLY, 0);
+    fd2 = Open("bar.txt", O_RDONLY, 0);
+    Close(fd2);
+    fd2 = Open("baz.txt", O_RDONLY, 0);
+    printf("fd2 = %d\n", fd2);
+    exit(0);
+}
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Exercise 1 --- answer: \texttt{fd2 = 3} and \texttt{fd2 = 4}}
+  \begin{enumerate}
+    \item A process starts with 0, 1, 2 open, and \texttt{open} returns the \emph{lowest} descriptor not open.
+    \item 10.1: \texttt{foo.txt} gets 3; \texttt{Close} frees 3; \texttt{baz.txt} gets 3 again $\Rightarrow$ \texttt{fd2 = 3} (agrees with the book, p.~951).
+    \item 10.6: \texttt{foo.txt} gets 3 and stays open; \texttt{bar.txt} gets 4; \texttt{Close} frees 4; \texttt{baz.txt} gets 4 $\Rightarrow$ \texttt{fd2 = 4}.
+  \end{enumerate}
+  \vspace{2mm}
+  Observed on this machine: \texttt{Listas/check/L12/p10\_1.c} and \texttt{h10\_6.c} (plain \texttt{open}/\texttt{close}) print exactly these lines.
+  \vspace{1mm}
+
+  \textbf{Why it matters:} the shell's redirection code (Class 11) relies on this rule --- close 1, then \texttt{open} returns 1.
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 2 (CS:APP Practice Problem 10.5; list L12, Q3)}
+  \footnotesize ``Assuming that the disk file \texttt{foobar.txt} consists of the six ASCII characters \texttt{foobar}, what is the output of the following program?'' (p.~946)
+\begin{lstlisting}[language=C]
+#include "csapp.h"
+
+int main()
+{
+    int fd1, fd2;
+    char c;
+
+    fd1 = Open("foobar.txt", O_RDONLY, 0);
+    fd2 = Open("foobar.txt", O_RDONLY, 0);
+    Read(fd2, &c, 1);
+    Dup2(fd2, fd1);
+    Read(fd1, &c, 1);
+    printf("c = %c\n", c);
+    exit(0);
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{Exercise 2 --- answer: \texttt{c = o}}
+  \begin{enumerate}
+    \item Two \texttt{open}s: two open-file entries, both at position 0.
+    \item \texttt{Read(fd2, \ldots)} reads \texttt{f}; fd2's entry moves to position 1; fd1's stays at 0.
+    \item \texttt{Dup2(fd2, fd1)} closes fd1's entry (refcount 0, freed) and makes slot fd1 point to fd2's entry (refcount 2).
+    \item \texttt{Read(fd1, \ldots)} reads at the shared position 1: \texttt{o}.
+  \end{enumerate}
+  \vspace{2mm}
+  Agrees with the book (p.~952); \texttt{Listas/check/L12/p10\_5.c} prints \texttt{c = o} here. Without the \texttt{Dup2} the answer would be \texttt{c = f} (Practice Problem 10.2).
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 3 (APUE Exercise 5.4; list L12, Q6)}
+  \footnotesize Stevens and Rago, APUE 3e, ch.~5, Exercise 5.4, p.~175; answer in Appendix C, p.~913.
+  \vspace{1mm}
+
+  ``The following code works correctly on some machines, but not on others. What could be the problem?''
+\begin{lstlisting}[language=C]
+#include <stdio.h>
+
+int
+main(void)
+{
+    char c;
+
+    while ((c = getchar()) != EOF)
+        putchar(c);
+}
+\end{lstlisting}
+  Hint: what type does \texttt{getchar} return, and what values can it take?
+\end{frame}
+
+\begin{frame}{Exercise 3 --- answer: \texttt{c} must be an \texttt{int}}
+  \begin{enumerate}
+    \item \texttt{getchar} returns an \texttt{int}: a byte 0--255, or \texttt{EOF} (negative, $-1$ in practice). A \texttt{char} cannot hold all 257 values.
+    \item \textbf{Signed \texttt{char}} (x86): \texttt{EOF} becomes $-1$ and compares equal --- the loop stops; but a real \texttt{0xFF} input byte also stops it early.
+    \item \textbf{Unsigned \texttt{char}} (e.g.\ AArch64 Linux, PowerPC): \texttt{EOF} becomes 255, \texttt{255 != -1} always: endless loop printing \texttt{0xFF}.
+  \end{enumerate}
+  \vspace{1mm}
+  \textbf{Observed here} (\texttt{apue5\_4.c}): built normally it echoes and stops; with \texttt{-funsigned-char} gcc warns ``comparison is always true due to limited range of data type [-Wtype-limits]'' and the program writes \texttt{hello} then endless \texttt{0xFF} bytes (the check kills it). Agrees with Appendix C.
+\end{frame}
+
+\begin{frame}{Exercise 4 (APUE Exercise 3.6; list L12, Q5)}
+  Stevens and Rago, APUE 3e, ch.~3, Exercise 3.6, p.~91; answer in Appendix C, p.~908.
+  \vspace{2mm}
+
+  ``If you open a file for read--write with the append flag, can you still read from anywhere in the file using \texttt{lseek}? Can you use \texttt{lseek} to replace existing data in the file? Write a program to verify this.''
+  \vspace{2mm}
+
+  Plan the program: create \texttt{abcdefghij}; reopen with \texttt{O\_RDWR | O\_APPEND}; \texttt{lseek} to 4 and read 3 bytes; \texttt{lseek} to 0 and write \texttt{XY}; print the offset and the file. Predict all three lines.
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 4 --- answer: read anywhere, write only at the end}
+  \footnotesize Observed (\texttt{Listas/check/L12/apue3\_6.c}):
+\begin{lstlisting}[frame=none,basicstyle=\ttfamily\small]
+read at offset 4: "efg"
+offset after write: 12
+file: "abcdefghijXY"
+\end{lstlisting}
+  \begin{itemize}
+    \item \texttt{O\_APPEND} is a status flag of the open-file entry and changes only \texttt{write}: before every write the position is set to the end of file, atomically with the write.
+    \item Reads use the position set by \texttt{lseek}: reading anywhere works. A write after \texttt{lseek(fd, 0, SEEK\_SET)} still lands at the end and leaves the offset there.
+    \item Yes to the first question, no to the second. Agrees with Appendix C.
+    \item Caveat: the Windows CRT emulates \texttt{O\_APPEND} with a seek before each write in user space; on Linux the kernel does it atomically, which is what makes concurrent appenders safe (TLPI Exercise 5-3).
+  \end{itemize}
+\end{frame}
+
+% ============================================================ CLOSING
+\section{Wrap-up}
+
 \begin{frame}{Lab brief}
+  \footnotesize
   \labbox{
-    \textbf{Lab 12 --- \texttt{Labs/lab-12-system-io/}}
+    \textbf{Lab 12 --- \texttt{Labs/lab-12-system-io/}} (Linux: WSL2 on a Linux file system, VM, or CS 61 Docker)
     \begin{itemize}
-      \item CS 61 \textbf{Pset 5 Stdio}: \texttt{io61}, a buffered I/O library with a single-slot cache (5a), then optional \texttt{mmap} and prefetching, competing on a performance leaderboard (5b). \url{https://cs61.seas.harvard.edu/site/2026/Stdio/}
-      \item Equivalent: Brown CSCI 0300 Project 3 \emph{Caching I/O}.
-      \item Optional networking detour: CS:APP ch.~11 and CMU Proxy Lab (prepares Class 14).
+      \item CS 61 \textbf{Pset 5 Stdio}: \texttt{io61}, a buffered I/O library with a single-slot cache --- reads, then writes, then seeks (forward, reverse, strided); optional \texttt{mmap} and prefetching; performance leaderboard. \url{https://cs61.seas.harvard.edu/site/2026/Stdio/}
+      \item Equivalent: Brown CSCI 0300 Project 3 \emph{Caching I/O}. Optional: CS:APP ch.~11 and CMU Proxy Lab (prepares Class 14).
+      \item For each benchmark: time \texttt{io61} against the \texttt{stdio} build; count system calls of both with \texttt{strace -c}.
     \end{itemize}
-    Measurable output: the pset's correctness tests passing, plus, for each test program, the ratio of your \texttt{io61} time to the \texttt{stdio} baseline on your machine, with the page cache state (warm or cold) stated.
+    Measurable output: all correctness tests pass (record the command and count); per benchmark, time ratio \texttt{io61}/\texttt{stdio} (median of 5 runs, warm page cache for both) and syscall-count ratio; target ratio $\le 1$ on the sequential benchmarks. Deliverable: \texttt{io61.cc}, \texttt{RESULTS.md}.
   }
 \end{frame}
 
 \begin{frame}{Readings}
   \footnotesize
   \begin{itemize}
-    \reading{CS:APP 3e ch.~10 \emph{System-Level I/O} (\S10.1--10.5, \S10.10--10.11 first)}{main}
-    \reading{CS:APP 3e \S9.3 \emph{VM as a Tool for Caching}; \S1.5--1.6; ch.~6}{caching view}
-    \reading{Kerrisk, TLPI ch.~4--5 \emph{File I/O}, ch.~13 \emph{File I/O Buffering}, ch.~14 \emph{File Systems}}{reference}
-    \reading{Stevens \& Rago, APUE 3e ch.~3 \emph{File I/O}, ch.~5 (standard I/O library), ch.~14 (advanced I/O)}{reference}
+    \reading{CS:APP 3e ch.~10 \emph{System-Level I/O} (\S10.1--10.12; \S10.5 Rio, \S10.10 Standard I/O)}{main}
+    \reading{CS:APP 3e \S9.3 \emph{VM as a Tool for Caching}; \S1.5--1.6, \S6.1 (storage)}{caching view}
+    \reading{Kerrisk, TLPI ch.~4 \emph{File I/O: The Universal I/O Model}, ch.~5 \emph{File I/O: Further Details}}{reference}
+    \reading{Kerrisk, TLPI ch.~13 \emph{File I/O Buffering}, ch.~14 \emph{File Systems}}{buffering}
+    \reading{Stevens \& Rago, APUE 3e ch.~3 \emph{File I/O}, ch.~5 \emph{Standard I/O Library}, ch.~14 \emph{Advanced I/O}}{reference}
     \reading{Tanenbaum \& Bos, \emph{Modern Operating Systems} 4e ch.~4 \emph{File Systems}, ch.~5 \emph{Input/Output}}{OS view}
-    \reading{Guntheroth, \emph{Optimized C++} ch.~11 (optimize I/O)}{C++ streams}
     \reading{Love, \emph{Linux Kernel Development} 3e ch.~16 \emph{The Page Cache and Page Writeback}}{kernel view}
+    \reading{Guntheroth, \emph{Optimized C++} ch.~11 \emph{Optimize I/O}}{C++ streams}
+    \reading{CS:APP 3e ch.~11 \emph{Network Programming}}{optional}
   \end{itemize}
 \end{frame}
 
 \begin{frame}{Self-check questions}
   \begin{enumerate}
-    \item Give three situations in which \texttt{read} returns fewer bytes than requested without reaching EOF or failing.
-    \item Using $T(n, b) \approx (n/b)s + nc$, what happens to $T$ when $b$ doubles from 1 to 2? From $2^{16}$ to $2^{17}$?
-    \item Why does \texttt{./prog | cat} sometimes print lines in a different order than \texttt{./prog}?
-    \item With the seek shown in class, how many \texttt{read} calls does reading a 1\,MiB file backwards cost? With aligned refills of 4\,KiB?
-    \item Which invariant does a write-mode seek break if it does not flush first?
-    \item When would you expect \texttt{mmap} to lose to \texttt{read}?
-    \item What does \texttt{fsync} guarantee that \texttt{write} does not?
+    \item Name three situations in which \texttt{read} returns a short count in a correct program.
+    \item How many \texttt{read} calls does copying an $n$-byte file with a $b$-byte buffer make? Why the $+1$?
+    \item Why can \texttt{rio\_readlineb} and \texttt{rio\_readnb} be mixed on one descriptor, but not \texttt{rio\_readlineb} and \texttt{rio\_readn}?
+    \item Which calls share a file position: two \texttt{open}s, \texttt{dup}, \texttt{fork}?
+    \item Why does \texttt{./prog > out.txt} reorder \texttt{printf} and \texttt{write} output? What changes on this machine's CRT with \texttt{\_IOLBF}?
+    \item State the invariants of a single-slot cache. How should the tag be aligned for backward reading?
+    \item What does a successful \texttt{write} guarantee about durability? What do \texttt{fflush}, \texttt{fsync} and \texttt{fdatasync} add?
+    \item When would you expect \texttt{mmap} to lose to \texttt{read}? When is \texttt{O\_DIRECT} appropriate?
   \end{enumerate}
 \end{frame}
 
 \begin{frame}{Summary}
   \begin{itemize}
-    \item Unix I/O is five calls on descriptors; each call pays a fixed system-call cost and may return a short count.
-    \item Buffering layers (user buffer, page cache, device cache) each turn many small requests into few large ones.
-    \item A single-slot cache is a tag, a position and an end, kept consistent by one invariant.
-    \item Access pattern decides hit rate: sequential is easy, reverse and strided need aligned refills, random may want \texttt{mmap}.
-    \item \texttt{write} returning is not durability; the page cache decides when bytes reach the device.
-    \item C++ streams ride on the same machinery; flushes and \texttt{stdio} synchronization are their hidden costs.
+    \item Unix I/O is a handful of calls on descriptors; each pays a fixed system-call cost and may return a short count. Loop (RIO).
+    \item The number of calls is computable: $\lceil n/b \rceil + 1$ reads. Buffering (RIO, \texttt{stdio}, your slot) divides it by the buffer size.
+    \item The position lives in the open-file entry: \texttt{dup}/\texttt{fork} share it, a second \texttt{open} does not.
+    \item \texttt{stdio} flush rules decide when data reaches the kernel; the page cache decides when it reaches the device; \texttt{fsync} makes it durable.
+    \item A single-slot cache is a tag, a position and an end under one invariant; aligned refills make reverse and strided access cheap.
+    \item Measure counts first (exact), then times (with the cache state stated).
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Next class: C++ templates and the STL}
+  \begin{itemize}
+    \item Back to C++: template instantiation and its cost in compile time and code size; constraining templates with concepts.
+    \item The STL with a cost model: the memory layout of \texttt{vector}, \texttt{deque}, \texttt{list}, \texttt{map}, \texttt{unordered\_map}, and why a linear scan of a \texttt{vector} often wins (Class 8 revisited).
+    \item Smart pointers and lambdas as the compiler sees them.
+    \item Today's buffers reappear: \texttt{std::vector} is a growable buffer --- geometric growth, reallocation, iterator invalidation. Lab: a \texttt{small\_vector<T, N>}.
+  \end{itemize}
+  \vspace{2mm}
+  \footnotesize Prepare: \texttt{rules/13\_cpp-templates-stl.md} (Stroustrup, \emph{A Tour of C++} 2e ch.~6--13).
 \end{frame}
 
 \end{document}

@@ -18,7 +18,7 @@ Q: `main.c` calls `long sum(long *a, long n)`, which is defined in `sum.c`; each
 - Each object has a symbol table of definitions and undefined references, plus relocation entries marking holes; the linker binds each reference to one definition, then merges and patches
 <!-- YW5zOjM= -->
 > Definition: a relocatable object carries code and data in sections, a `.symtab` listing what it defines and what it references (`U` in `nm`), and `.rela.*` entries naming every place whose bytes depend on an address unknown at compile time. Condition: each reference must bind to exactly one definition. Result: the linker performs symbol resolution, then relocation (merge same-named sections, assign run-time addresses, patch each hole). It sees names, sections, sizes and bytes, never C types, which is why the `extern int *a;` versus `int a[10];` mismatch links silently. The compiler of `main.c` cannot know where `sum` will land, so it leaves a zero placeholder and a relocation entry.
-> Ref: rules/07_linking-loading.md, Key concepts (Symbols, Relocation); CS:APP3e ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Static linking"
+> Ref: rules/07_linking-loading.md, Key concepts (Symbols, Relocation); CS:APP3e Ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Static linking (CS:APP 7.2)" and "Anatomy of a relocatable ELF object (CS:APP 7.4, Figure 7.3)"
 
 Q: A shared library may be mapped at a different address in each process, and its code pages must stay read-only and shared between processes. How does its code read `extern int g`, which may be defined in another module?
 - The dynamic linker patches each instruction that reads `g` in `.text` with the absolute address of `g` at load time, then marks the pages read-only again, so each process keeps its own patched copy
@@ -27,7 +27,7 @@ Q: A shared library may be mapped at a different address in each process, and it
 - The code reaches `g` by RIP-relative addressing directly, since the distance between the library's code and the data of any other module is fixed at link time; no table of addresses is needed
 <!-- YW5zOjE= -->
 > Definition: position-independent code must run unchanged at any load address. Condition: the text pages stay read-only and shared, so no load-time patching of `.text` is allowed (patching would also make each page private). Result: the only distance known at link time is between a module's own code and its own data, so the code reads `g`'s address from a Global Offset Table slot in its data segment (`movq g@GOTPCREL(%rip), %rax`, then `movl (%rax), %eax`); the dynamic linker writes the slot, which is data. The tempting "RIP-relative directly" option works only for the module's own data: another module's data can be mapped anywhere relative to this one. Absolute 32-bit addresses fail at arbitrary load addresses.
-> Ref: rules/07_linking-loading.md, Key concepts (PIC, GOT, PLT); CS:APP3e ch. 7 *Linking* (§7.12 *Position-Independent Code (PIC)*); Aula/class-07 deck, "Position-independent code and the GOT"
+> Ref: rules/07_linking-loading.md, Key concepts (PIC, GOT, PLT); CS:APP3e Ch. 7 *Linking* (§7.12 *Position-Independent Code (PIC)*); Aula/class-07 deck, "Position-independent code (CS:APP 7.12): the problem" and "PIC data references: the Global Offset Table (Figure 7.18)"
 
 ## formal-setup
 
@@ -38,7 +38,7 @@ Q: A file `m.c` has at file scope `int buf[2] = {1, 2};`, `static int calls;` an
 - `buf` global in `.data`; `calls` local in `.bss`; `msg` global in `.data` with `"hi"` in `.rodata`; `once` global in `.data`, visible to other files; `i` an external symbol
 <!-- YW5zOjI= -->
 > Definition: the symbol table lists global symbols (defined here, visible), external ones (referenced, `U`) and local ones (`static`, invisible to other files); automatic variables like `i` live on the stack and are not symbols at all. Sections: initialised globals and `static` locals go to `.data`, zero or uninitialised ones to `.bss` (size only, no file bytes), string literals and `const` objects to `.rodata`. `msg` is a non-`const` pointer to `const char`, so the pointer is writable data while `"hi"` is read-only (PIC builds may use `.data.rel.local`, still `D` in `nm`). `once` keeps static storage but local linkage, with a decorated name such as `once.0`. `static` at file scope changes linkage, not lifetime.
-> Ref: rules/07_linking-loading.md, Key concepts (Object files, Symbols); CS:APP3e ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Symbols" and "Anatomy of a relocatable ELF object"
+> Ref: rules/07_linking-loading.md, Key concepts (Object files, Symbols); CS:APP3e Ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Symbols in one file" and "Where does msg live? .data vs .data.rel.local"
 
 Q: Which description of an x86-64 ELF relocation entry is correct?
 - It names a place as a section offset, a symbol, a type such as `R_X86_64_PC32` or `R_X86_64_64`, and an addend kept in the `.rela` entry; the linker computes the value and writes it there
@@ -47,7 +47,7 @@ Q: Which description of an x86-64 ELF relocation entry is correct?
 - It names a symbol and a type but no place: the linker scans `.text` for the four zero bytes the assembler left and patches each one in order of appearance, matching the entries in order
 <!-- YW5zOjA= -->
 > Definition: the assembler cannot know final addresses, so it emits a placeholder and a relocation entry with four fields: offset (where in the section), symbol, type (how to compute: PC-relative, absolute 32 or 64 bits, GOT- or PLT-relative) and addend. x86-64 uses `.rela` sections, which store the addend in the entry; CS:APP's `.rel` notation and IA32 kept it in the hole. Result: after assigning addresses the linker evaluates the type's formula and writes the value at the offset. Without the offset the linker could not tell a placeholder from genuine zero bytes in the code, so the "scan for zeros" option cannot work. A fully linked static executable needs no load-time relocation.
-> Ref: rules/07_linking-loading.md, Key concepts (Relocation); CS:APP3e ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Anatomy of a relocatable ELF object" and "Relocation entries"
+> Ref: rules/07_linking-loading.md, Key concepts (Relocation); CS:APP3e Ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Anatomy of a relocatable ELF object (CS:APP 7.4, Figure 7.3)" and "Relocation entries (CS:APP 7.7.1, Figure 7.9)"
 
 ## conditions
 
@@ -58,7 +58,7 @@ Q: With GCC 10 or later defaults, classify three links of `a.c` with `b.c`: (1) 
 - (1) multiple-definition error; (2) error too, since `-fno-common` makes both strong; (3) links, but references in `b.c` use its own weak `x = 5`
 <!-- YW5zOjI= -->
 > Condition: every global must resolve to one definition. Functions and initialised globals are strong; `__attribute__((weak))` definitions are weak. Rules: two strong definitions are an error; one strong plus weak ones resolve to the strong; only weak ones resolve to any one of them. Since GCC 10 the default is `-fno-common`, so the uninitialised `int x;` is a strong `.bss` definition rather than a COMMON symbol, and case (2) becomes a multiple-definition error instead of the old silent sharing (which once let `int x;` and `double x;` overlap). In case (3) resolution is global: references from `b.c` bind to the strong `x` too, which is the point of a weak default. Initialisation does not make a weak definition strong.
-> Ref: rules/07_linking-loading.md, Key concepts (Resolution); CS:APP3e ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Symbol resolution and duplicate names"
+> Ref: rules/07_linking-loading.md, Key concepts (Resolution); CS:APP3e Ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Strong and weak symbols: the three rules (CS:APP 7.6.1)" and "Since GCC 10: -fno-common is the default"
 
 Q: `main.o` calls `fx`, defined in a member of `libx.a`; that member calls `fy` in `liby.a`, whose member calls `gx`, defined in a different member of `libx.a`. Which link line is guaranteed to succeed with static archives, and why?
 - `gcc -lx -ly main.o`, because placing the libraries first puts all their symbols into the defined set before `main.o` asks for them, so every later reference is already resolved
@@ -67,7 +67,7 @@ Q: `main.o` calls `fx`, defined in a member of `libx.a`; that member calls `fy` 
 - `gcc main.o -lx -ly -lx`, because an archive adds only members that resolve a symbol undefined at that moment, and `gx` becomes undefined only after `liby.a` is scanned
 <!-- YW5zOjM= -->
 > Condition: scanning left to right, the linker keeps $E$ (objects to merge), $U$ (unresolved references) and $D$ (defined symbols). An archive contributes only the members that define something in $U$ when it is scanned, iterating until no change, and is not revisited. Here $U = \{fx\}$ when `libx.a` is first scanned, so only `fx`'s member is pulled; `liby.a` then pulls `fy`'s member, which adds `gx` to $U$; only a second `-lx` (or `--start-group`) can resolve it. With libraries first, $U$ is empty when they are scanned and nothing is pulled. With `-ly -lx`, `fy` is not yet needed when `liby.a` is scanned. GNU `ld` does not rescan earlier archives by default.
-> Ref: rules/07_linking-loading.md, Key concepts (Archives), Common pitfalls; CS:APP3e ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Static libraries and the order rule"
+> Ref: rules/07_linking-loading.md, Key concepts (Archives), Common pitfalls; CS:APP3e Ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "The archive algorithm (CS:APP 7.6.3)" and "Worked example 4: answers"
 
 ## assumptions
 
@@ -78,7 +78,7 @@ Q: The linker matches symbols by name only. One file declares `extern int *a;` a
 - The link succeeds only with `-fcommon`; with GCC 10 defaults the mismatch is reported as a multiple-definition error between the array `a` and the pointer declaration `*a`
 <!-- YW5zOjA= -->
 > Assumption: the linker trusts that equal names mean the same entity of the same type; it checks neither types nor sizes. What it buys: separate compilation with a simple, language-neutral object format. What breaks: a mismatched declaration binds anyway, so `a[0]` loads the first 8 bytes of the array (two `int`s) as a pointer and dereferences it, undefined behaviour with no diagnostic. The defence is at compile time: declare `extern int a[];` in a header that the defining file also includes, so the compiler sees both. Array-to-pointer decay is a compile-time conversion of an expression, not something the linker performs, and an `extern` declaration is not a definition, so no multiple-definition rule applies.
-> Ref: rules/07_linking-loading.md, Key concepts (Symbols, Resolution); CS:APP3e ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Pitfalls"
+> Ref: rules/07_linking-loading.md, Key concepts (Symbols, Resolution); CS:APP3e Ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Symbol resolution (CS:APP 7.6): the problem" and "Pitfalls (1): definitions and declarations"
 
 Q: Lazy binding defers resolving each imported function until its first call through the PLT. Which statement of what this buys and what it costs is correct?
 - It buys faster calls ever after, since a resolved PLT call becomes a direct call; it costs nothing at startup, because the loader binds every symbol before `main` anyway
@@ -87,7 +87,7 @@ Q: Lazy binding defers resolving each imported function until its first call thr
 - It buys faster startup when many imported functions are never called; the cost is that every call, not only the first one, enters the dynamic linker to look the name up again
 <!-- YW5zOjE= -->
 > Assumption: many imported functions are called rarely or never, so binding them at startup is wasted work. What it buys: startup skips those lookups; the first call to each function goes through `PLT[0]` to the resolver, which writes the real address into the GOT slot, and later calls cost one indirect jump. What it costs: the first call is slow, and the GOT must remain writable while the program runs, which an attacker who can write memory may exploit; hardened builds bind everything at load time (`-z now`) and make the GOT read-only (full RELRO). The "every call" option ignores the slot update. A PLT call stays an indirect jump through the GOT, and executables never contain library code.
-> Ref: rules/07_linking-loading.md, Key concepts (PIC, GOT, PLT); CS:APP3e ch. 7 *Linking* (§7.12 *Position-Independent Code (PIC)*); Aula/class-07 deck, "Function calls through the PLT"
+> Ref: rules/07_linking-loading.md, Key concepts (PIC, GOT, PLT); CS:APP3e Ch. 7 *Linking* (§7.12 *Position-Independent Code (PIC)*); Aula/class-07 deck, "Lazy binding step by step (CS:APP 7.12)" and "Lazy versus eager binding"
 
 ## formal-results
 
@@ -98,7 +98,7 @@ Q: For an `R_X86_64_PC32` relocation entry $r$ in a section $s$ placed at $\math
 - $\mathrm{ADDR}(r.\mathit{symbol}) + r.\mathit{addend} - \mathit{refaddr}$ with $\mathit{refaddr} = \mathrm{ADDR}(s) + r.\mathit{offset}$; the $-4$ is there because the CPU adds the field to the next instruction's address
 <!-- YW5zOjM= -->
 > Result: a PC-relative field must hold target minus the PC the CPU will use. The CPU adds the field to the address of the *next* instruction, which for a `call` whose 4-byte field ends the instruction is $\mathit{refaddr} + 4$. So the value is $\mathrm{ADDR}(\mathit{sym}) - (\mathit{refaddr} + 4) = \mathrm{ADDR}(\mathit{sym}) + (-4) - \mathit{refaddr}$, which is the formula with the addend carrying the $-4$. Each hypothesis matters: $\mathit{refaddr}$ needs both the section's final address and the entry's offset, and the addend depends on where the field sits in its instruction. The absolute formula $\mathrm{ADDR}(\mathit{sym}) + \mathit{addend}$ is for `R_X86_64_32`/`_64`. The call's first byte is the `e8` opcode, one byte before the field, so measuring from it would need an addend of $+1$, not $-4$.
-> Ref: rules/07_linking-loading.md, Key concepts (Relocation); CS:APP3e ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "Relocation entries" and "Worked exercise: patch the call"
+> Ref: rules/07_linking-loading.md, Key concepts (Relocation); CS:APP3e Ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "The relocation algorithm (CS:APP Figure 7.10)" and "Computing both references (CS:APP 7.7.2, Figure 7.12)"
 
 Q: A program run with `LD_PRELOAD=./mymalloc.so`, whose `malloc` calls `dlsym(RTLD_NEXT, "malloc")`, sees every call to `malloc` in the process go to the wrapper. Which statement of the run-time binding rule behind this is correct?
 - The dynamic linker binds each reference to the last definition loaded, so preloaded libraries, loaded after all others, win; `RTLD_NEXT` returns the definition loaded just before the caller's object
@@ -107,7 +107,7 @@ Q: A program run with `LD_PRELOAD=./mymalloc.so`, whose `malloc` calls `dlsym(RT
 - The dynamic linker searches preloaded libraries first, but only calls made from the executable itself are interposed; calls from inside libc always bind to libc's own `malloc`, fixed when libc was linked
 <!-- YW5zOjI= -->
 > Result: at run time each global reference resolves to the first definition found in the global search order: the executable, then the `LD_PRELOAD` libraries, then the `NEEDED` libraries. Hypotheses: the reference must be dynamically bound (an exported, interposable symbol, reached through the GOT/PLT), which covers calls from libc to `malloc`. `dlsym(RTLD_NEXT, "malloc")` searches the objects *after* the caller's own, which is how the wrapper finds libc's real `malloc` instead of recursing into itself. The wrapper must still avoid calling functions that call `malloc` (the `printf` trap) or guard against it. The executable stores only symbol names and `NEEDED` entries, not bindings; nothing is rewritten.
-> Ref: rules/07_linking-loading.md, Key concepts (Interposition), Common pitfalls; CS:APP3e ch. 7 *Linking* (§7.13 *Library Interpositioning*); Aula/class-07 deck, "Library interpositioning at run time"
+> Ref: rules/07_linking-loading.md, Key concepts (Interposition), Common pitfalls; CS:APP3e Ch. 7 *Linking* (§7.13 *Library Interpositioning*); Aula/class-07 deck, "Run-time interpositioning with LD_PRELOAD (Linux)" and "Library interpositioning (CS:APP 7.13): three moments"
 
 ## empirics
 
@@ -118,13 +118,13 @@ Q: A C++ program calling `int vec_sum(const int *a, int n)` from a C library fai
 - `readelf -r main.o` shows a relocation against `_Z7vec_sumPKii`, which proves the library was built without `-fPIC`; rebuilding it with `-fPIC` will add the mangled alias
 <!-- YW5zOjE= -->
 > Method: ask which object references the symbol, which one defines it, and under what name. `nm` on both sides shows the mismatch: the C++ compiler, seeing a declaration without `extern "C"`, emitted a reference to the mangled name `_Z7vec_sumPKii` (`c++filt` gives `vec_sum(int const*, int)`), while the C library defines plain `vec_sum`. The fix is the shared header guarded by `#ifdef __cplusplus` / `extern "C"`. Threats: `ldd` is a load-time tool and this failure happens at link time; putting the library *before* the object breaks the order rule rather than fixing it; `-fPIC` concerns position independence and never creates aliases under another name.
-> Ref: rules/07_linking-loading.md, Key concepts (C++ and the linker), Common pitfalls, Code patterns; CS:APP3e ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "C++ and the linker" and "Tools"
+> Ref: rules/07_linking-loading.md, Key concepts (C++ and the linker), Common pitfalls, Code patterns; CS:APP3e Ch. 7 *Linking* (§7.1–7.15); Aula/class-07 deck, "C++ and the linker (3): calling C from C++" and "Tools for manipulating object files (CS:APP 7.14)"
 
-Q: To measure what lazy binding saves, you link one program against a shared library of 5,000 functions twice, once with `-z lazy` and once with `-z now`, and compare their startup. Which method is sound?
+Q: To measure what lazy binding saves, you link a program that references all 5,000 functions of a shared library, but calls only one, in two builds (`-z lazy` and `-z now`) and compare their startup. Which method is sound?
 - Confirm the flag with `readelf -d`, where only the eager build shows `BIND_NOW`, count relocations with `LD_DEBUG=statistics`, and time many warm runs, reporting the spread
 - Time one run of each build: startup is deterministic, since the dynamic linker does the same work every time, so a single measurement per build already gives the exact ratio
 - Compare file sizes: the `-z now` executable stores the resolved addresses, so it is larger by 8 bytes per function, and that difference measures the binding work saved
 - Use `ldd` to count the resolved symbols in each build; `ldd` runs the program to completion and reports how many functions were bound lazily and how many eagerly
 <!-- YW5zOjA= -->
 > Method: first verify the treatment actually differs (`readelf -d` shows the `BIND_NOW` flag or `FLAGS NOW` only in the eager build), then measure the mechanism (`LD_DEBUG=statistics` reports relocations processed and time spent in the dynamic linker) and the outcome (startup time). Threats: a single run is dominated by noise, and the first run also pays for reading files into the page cache, so warm up, repeat and report the spread. Binding happens in memory at load time; nothing resolved is stored in the file, so file size measures nothing here. `ldd` lists the libraries the loader would use; it neither runs `main` to completion nor counts bindings.
-> Ref: rules/07_linking-loading.md, Key concepts (PIC, GOT, PLT), Code patterns; CS:APP3e ch. 7 *Linking* (§7.12 *Position-Independent Code (PIC)*); Aula/class-07 deck, "Function calls through the PLT", "Tools" and "Lab brief"
+> Ref: rules/07_linking-loading.md, Key concepts (PIC, GOT, PLT), Code patterns; CS:APP3e Ch. 7 *Linking* (§7.12 *Position-Independent Code (PIC)*); Aula/class-07 deck, "Empirical (4): measuring lazy vs eager startup — method" and "Lazy versus eager binding"

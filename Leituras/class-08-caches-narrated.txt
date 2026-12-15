@@ -1,357 +1,1237 @@
-Class 08. The memory hierarchy and caches. A narrated listening version.
+Class 08. The Memory Hierarchy and Caches. A narrated listening version.
+
+C and C plus plus through Computer Systems.
 
 How to listen.
 
-This is the listening version of class 08 of the course C and C++ through Computer Systems. It follows the class slides and the unit rules file, with the same examples and numbers, re-voiced for the ear.
+This is the listening version of class 08. It is built from the final class 08 slide deck and the unit rules file for the memory hierarchy and caches. It carries every frame of the deck: the motivation, every definition and mechanism, every proposition with its derivation step by step, every simulated cache trace, the real tool output from this course's machine described with the numbers that matter, all twelve worked examples and all five in-class exercises. Nothing is shown; everything is said.
 
-The body has ten parts: one, where this class sits, and same work in a different order; two, the memory hierarchy and locality; three, the generic cache organisation and splitting an address; four, a worked trace on a direct-mapped cache; five, the same trace on a two-way set-associative cache, and the kinds of misses; six, writes, and a real hierarchy; seven, matrix multiply and loop order; eight, blocking, with a worked exercise on conflicts in a blocked transpose; nine, measuring, prefetching and the TLB; ten, from the machine back to C and C plus plus. Then pitfalls, a spoken fact sheet, the routines described, the reading route, a self-test, a glossary, and the whole topic in five lines.
+Math is spoken in words. Code, assembly, shell commands and compiler flags are never read. Each listing is described as the order of operations: what the routine takes, the steps in sequence, and the one trap. Tables are never read as tables: they become spoken enumerations.
 
-Code is never read aloud. Formulas are dictated in words. Address bits in the worked traces are spoken in the groups the slides use: tag bits, then set bits, then offset bits. Hex values are spoken digit by digit.
+A few spoken conventions. A cache trace is spoken access by access: the address, then its split into tag, set index and block offset, then hit or miss, and for a miss, its kind. Address bits are spoken in the groups the deck uses: tag bits first, then set bits, then offset bits. Hexadecimal values are spelled in words only where the value itself is the point, digit by digit after the word "hex", usually with the decimal value next to it: hex one zero is 16. Elsewhere you hear plain decimal numbers. Sizes are said as the deck writes them: kibibytes and mebibytes where it uses the binary units, kilobytes and megabytes where a book does.
 
-Part one. Where this sits.
+Scope rules from the deck, said once here and again where they matter. First, every timing called measured is a real run on this course's machine, the Intel Core i7-9750H, six cores and twelve threads, running Windows 11, compiled with gcc 15.2 from MSYS2 targeting MinGW-w64, at optimisation level two. Timings are reported as medians of repeated, interleaved runs, and the comparison that matters is a ratio between variants in the same run on that machine. They hold for this CPU only: rerun them on yours, and never transplant another machine's ratio. Second, the data model there is L L P 64: the C type long is 4 bytes, so the deck's 64-bit code uses long long where CS APP uses long. CS APP is Computer Systems: A Programmer's Perspective, third edition. Third, perf and cachegrind are Linux tools: their commands are shown in the deck as typical Linux commands, not run here, and no output of theirs is quoted. Fourth, every hit and miss count in the deck was computed by the course's small cache simulator, the Python file sim dot py, and every number quoted from a book figure is attributed to that figure, not measured here.
 
-The previous class covered how a program is linked and loaded into memory. This class covers why memory is a hierarchy of caches, how a cache maps an address to a set and a line, and how to write C and C plus plus that the caches like. The next class, 09, covers dynamic memory allocation: writing a malloc.
+One difference between the deck and the unit rules file, mentioned once. The rules file lists inclusive multi-level caches among the goals of the unit; the final deck does not develop inclusion, so this narration follows the deck and leaves it out. The rules file also gives only the 32 kibibyte case of the first self-check question; the deck adds a second cache, and you hear both.
 
-The model course is Harvard CS 61, Unit 5, Storage, which is CS:APP third edition chapter 6 with sections 1.5 and 1.6, and the CMU 15-213 lectures Memory Hierarchy, sections 6.1 to 6.3, and Cache Memories, sections 6.4 to 6.7, with the Cache Lab. The class also mirrors MIT 6.172 lecture 14, Caching and Cache-Efficient Algorithms.
+The body has nineteen parts, in the order of the deck. Part one, orientation. Part two, motivation. Part three, the hierarchy and caching concepts. Part four, locality, with worked example 1. Part five, the generic cache organisation, with worked example 2. Part six, direct-mapped caches, with worked examples 3 and 4. Part seven, set-associative and fully associative caches, with worked examples 5, 6 and 7. Part eight, writes, with worked example 8. Part nine, a real cache hierarchy, including this machine's. Part ten, performance metrics and the average memory access time, with worked example 9. Part eleven, writing cache-friendly code. Part twelve, matrix multiply and its six loop orders. Part thirteen, blocking, with worked examples 10, 11 and 12. Part fourteen, the memory mountain. Part fifteen, the empirical side. Part sixteen, from the machine back to C and C plus plus. Part seventeen, pitfalls. Part eighteen, the five in-class exercises. Part nineteen, the lab, the readings, the self-check questions, the summary and the next class.
 
-The goals. Explain temporal and spatial locality and judge the locality of a loop nest. Describe a cache by its four parameters, S, E, B and m, and split an address into tag, set index and block offset. Simulate direct-mapped and set-associative caches by hand on an address trace, classifying misses as compulsory, conflict or capacity. Explain write-back with write-allocate, and the structure of a real hierarchy. Predict the miss rates of row-wise against column-wise traversal and of the six matrix-multiply loop orders, and apply blocking. Measure cache behaviour with perf stat and cachegrind.
+Then come the support parts: pitfalls said as error and correction, a spoken fact sheet, the routines described, the reading route, a self-test with pause cues, a glossary, and the whole topic in five lines, which is the last thing you hear.
 
-The motivation. A large two-dimensional array a of N by N doubles, and two functions that sum it. sum rows loops i over rows on the outside and j over columns on the inside, adding a of i, j: stride 1. sum cols swaps the loops, j outside and i inside: stride N.
+Worked examples and in-class exercises posed as questions come with a pause cue. When you hear "pause here and answer before you go on", stop the player, work it out, then listen to the answer.
 
-Four observations. Both do the same number of loads and additions; the sums may differ in the last bits, because the floating-point additions happen in a different order. sum rows walks memory in address order, because C is row-major. sum cols jumps 8 N bytes each step, so every access touches a new block. For large N, sum cols is typically several times slower; measure the ratio on your machine in the lab.
+The whole narration runs close to three hours at an ordinary pace, so it also comes as six separate files: parts one to four; parts five and six; parts seven to nine; parts ten to thirteen; parts fourteen to eighteen; and part nineteen with the support parts.
+
+Part one. Orientation: the agenda, where this class sits, the learning goals, and the machine and tools behind every listing.
+
+The agenda has thirteen items. One, motivation: the same work done in a different order. Two, storage technologies and the memory hierarchy, CS APP sections 6.1 and 6.3. Three, locality: the definitions and stride-k patterns, section 6.2. Four, caching concepts: hits, misses, placement, replacement, and the three Cs. Five, the generic cache organisation, described by four parameters, S, E, B and m, section 6.4.1. Six, direct-mapped caches, conflict misses and thrashing, section 6.4.2. Seven, set-associative and fully associative caches, sections 6.4.3 and 6.4.4. Eight, writes, section 6.4.5; a real hierarchy, section 6.4.6; and metrics and the average memory access time, section 6.4.7. Nine, cache-friendly code, section 6.5. Ten, the loop orders of matrix multiply and blocking, section 6.6.2. Eleven, the memory mountain, section 6.6.1. Twelve, the empirical side: timing on this machine, hardware counters and simulators. Thirteen, data layout in C and C plus plus, pitfalls, in-class exercises, the lab and the readings.
+
+Where this sits. The previous class, 07, showed how a program is linked and loaded into memory. The loader mapped segments; today we ask what a load from those addresses costs. This class explains why "memory" is really a hierarchy of caches, how a cache maps an address to a set and a line, and how to write C and C plus plus that the caches like. The next class, 09, is dynamic memory allocation: writing a malloc, where block layout and locality matter again.
+
+The model course is Harvard CS 61, Unit 5, Storage, which uses CS APP chapter 6 and sections 1.5 and 1.6, together with the CMU 15-213 lectures "Memory Hierarchy", covering sections 6.1 to 6.3, and "Cache Memories", covering sections 6.4 to 6.7, and the CMU Cache Lab. The class also mirrors MIT 6.172, lecture 14, Caching and Cache-Efficient Algorithms.
+
+The learning goals are seven. One, explain temporal and spatial locality and score a loop nest for both. Two, describe a cache by its parameters S, E, B and m, and split an address into tag, set index and block offset. Three, simulate direct-mapped and set-associative caches by hand on an address trace under least-recently-used replacement, classifying misses as compulsory, conflict or capacity. Four, explain write-back with write-allocate versus write-through, and a real multi-level hierarchy. Five, compute the miss rate and the average memory access time, level by level. Six, predict the misses of row-wise versus column-wise traversal and of the six matrix-multiply loop orders, and restructure code by loop interchange, blocking and data layout. Seven, measure cache behaviour: timing with repetitions, perf stat, cachegrind, and the memory mountain.
+
+The machine and tools behind every listing. The CPU is the Intel Core i7-9750H, with 6 cores and 12 threads, running Windows 11. Its caches, as the operating system reports them in real output you will hear later, are: a 32 kibibyte level-one data cache and a 32 kibibyte level-one instruction cache per core, a 256 kibibyte level-two cache per core, a 12 mebibyte level-three cache shared by all cores, and 64-byte lines throughout.
+
+The compiler is gcc 15.2 from MSYS2, targeting MinGW-w64. Every piece of assembly in the deck is real output of gcc at optimisation level two, asked to emit assembly with the System V calling convention, with the assembler directives removed.
+
+The data model is L L P 64: a long is 4 bytes, so 64-bit code here uses long long, and CS APP's arrays of long become arrays of long long.
+
+Timings are real runs on this machine, given with raw values and medians. They hold for this CPU only: rerun them on yours.
+
+perf and cachegrind are Linux tools. Their commands appear as typical Linux commands, not run here. Every hit and miss count on a slide was computed by a small cache simulator, sim dot py. The programs, their outputs and the simulator live in the c08 folder of the course build files.
+
+You should be able to: state the thirteen topics of the class in order; say what class 07 left open and what class 09 picks up; list the seven learning goals; and name the machine, compiler and data model behind every number, and which numbers are simulated rather than timed.
+
+Part two. Motivation: same work, different order; fast memory is small and big memory is slow; and six loop orders with six speeds.
+
+Motivation one. Same work, different order. Picture two C functions. The first, sum rows, takes a pointer to an n by n matrix of doubles and its side n. It sets a running sum to zero, runs an outer loop over the row index i and an inner loop over the column index j, and adds the element at position i times n plus j. In the inner loop consecutive elements are adjacent in memory: stride 1. The second, sum cols, has the same body with the two loops swapped: the column index j outside, the row index i inside. Now consecutive accesses are n elements apart: stride n.
+
+Both do the same loads and the same additions, n squared of each. The sums may differ in the last bits, because the floating-point additions happen in a different order.
+
+Sum rows walks memory in address order, because C stores arrays row by row: C is row-major. Sum cols jumps 8 n bytes at every step, so for large n every access touches a new 64-byte line.
+
+Measured on this machine, with n equal to 4096, which is a 128 mebibyte matrix, and the median of 9 runs: sum rows takes 21.2 milliseconds and sum cols takes 186.9 milliseconds, a ratio of 8.8. The details come in the empirical part.
 
 The key idea: the cost of a load depends on where the data is in the hierarchy, and that depends on your access pattern.
 
-Checklist for part one. You should be able to explain why sum cols is slower than sum rows although it does the same work.
+Motivation two. Fast memory is small, and big memory is slow. CS APP figure 6.2, characteristics of DRAM and SRAM memory, quoted from the book, not measured here, compares the two technologies in five dimensions. Transistors per bit: SRAM uses 6, DRAM uses 1. Relative access time: SRAM 1 times, DRAM 10 times. Persistent: SRAM yes, meaning it holds its value as long as it is powered, without refresh; DRAM no. Relative cost: SRAM 1,000 times, DRAM 1 times. Use: SRAM for caches, DRAM for main memory.
 
-Part two. The memory hierarchy.
+An excerpt of CS APP figure 6.23 gives orders of magnitude for one Core i7, also quoted, not measured. 64-byte blocks cached in the L1 cache cost about 4 cycles. 64-byte blocks in the L2 cache, 10 cycles. 64-byte blocks in the L3 cache, 50 cycles. 4-kilobyte pages in main memory, 200 cycles.
 
-Picture a pyramid, narrow at the top. From the top: registers; L1 cache, made of SRAM; L2 cache, SRAM; L3 cache, SRAM; main memory, DRAM; local SSD or disk; and remote storage over the network. Going up, levels are smaller, faster, and costlier per byte; going down, larger, slower and cheaper per byte.
+SRAM, with 6 transistors per bit in a bistable circuit, is fast and costly: it cannot be large. DRAM, one capacitor and one transistor per bit, is dense and cheap, but it must be refreshed and it is slower. CS APP figure 6.16 shows that the gap between the CPU cycle time and the access times of DRAM and disk widened for decades.
 
-Four facts. Each level holds a subset of the level below: level k caches level k plus 1. Data moves between levels in fixed-size blocks: 64-byte lines between the caches and DRAM on x86-64. Example latencies, for the Intel Core i7 in CS:APP figure 6.39: L1, 4 cycles; L2, 10 cycles; L3, 40 to 75 cycles. DRAM costs much more, and disks are orders of magnitude slower again. And the whole thing works because programs have locality.
+No single technology is both large and fast. The answer is a hierarchy, and the hierarchy works because programs have locality.
 
-The rules file adds a caution: latency grows and bandwidth per byte falls down the hierarchy, but check your own CPU's numbers with a memory-mountain benchmark, CS:APP section 6.6, rather than quoting them.
+Motivation three. Six loop orders, one result, six speeds. Matrix multiply, where C accumulates the product of A and B, with three nested loops over i, j and k, can be written in 3 factorial, which is 6, orders. That is CS APP figure 6.44. All six perform the same n cubed multiplies and adds; all six read each element of A and of B n times; and all six compute the same result, up to the rounding order of floating point.
 
-Two point one. Locality.
+CS APP section 6.6.2, on a Core i7, figure 6.46, says: "For large values of n, the fastest version runs almost 40 times faster than the slowest version."
 
-The slide's function sumvec takes an int array v and a count n, starts sum at 0, adds v of i for each i, and returns sum. The variable sum is used every iteration, which is temporal locality, and it lives in a register. v of i walks neighbouring addresses, which is spatial locality, at stride 1. The loop body's instructions have both kinds.
+On this machine, with n equal to 1000, the median of 5 runs, in nanoseconds per inner-loop iteration, real output: i j k, 1.97; j i k, 1.79; j k i, 11.87; k j i, 11.97; k i j, 0.83; i k j, 0.80. The orders come in pairs, and the pairs differ by a factor of about fifteen.
 
-The definitions. Temporal locality: a location used now is likely to be used again soon. Spatial locality: locations near a used one are likely to be used soon.
+Today we derive why the orders pair up and rank this way, from the cache's rules alone.
 
-A stride-k pattern touches every k-th element. With B-byte blocks and w-byte elements, stride 1 misses at most once per B over w accesses; a stride of B over w or more can miss every time.
+You should be able to: explain why sum rows and sum cols do identical work but run 8.8 times apart on this machine; compare SRAM and DRAM in transistors per bit, speed, persistence, cost and use; give CS APP's latency orders of magnitude for L1, L2, L3 and main memory; and recite the six measured matrix-multiply speeds and notice that they come in pairs.
 
-Linked structures, such as std list or trees of separately allocated nodes, scatter their elements: poor spatial locality, and unpredictable for prefetchers.
+Part three. The hierarchy and caching concepts: storage technologies, the memory hierarchy, caching between two levels, the definitions, the three kinds of misses, and caches everywhere.
 
-The rule of thumb, CS:APP section 6.2.3: repeated references to the same variables are good; stride 1 is best; larger strides are worse.
+Storage technologies, only as deep as we need, CS APP section 6.1. Five points.
 
-Checklist for part two. You should be able to list the levels of the hierarchy, state the line size on x86-64, define both kinds of locality, and score sumvec for each.
+First, random-access memory: SRAM for the caches, on the CPU chip, and DRAM for main memory. DRAM is organised in supercells that are read row by row through a row buffer, so a sequential stream of reads is cheaper than scattered reads even inside DRAM.
 
-Part three. Generic cache organisation.
+Second, nonvolatile memory, such as ROM and flash, keeps its contents without power: firmware, and solid-state drives.
 
-Picture S sets, numbered from set 0 to set S minus 1. Each set holds E lines. Each line has a valid bit, a tag of t bits, and a block of B bytes, where B is 2 to the b.
+Third, disks. Rotating disks are mechanical, with a seek time and a rotational latency. Solid-state drives are flash with a translation layer. Both are block devices, far slower than DRAM.
 
-The parameters. S is 2 to the s sets; E lines per set; B is 2 to the b bytes per block. The capacity C is S times E times B; tags and valid bits are not counted. When E is 1, the cache is direct-mapped. When E is between 1 and C over B, it is E-way set associative. When S is 1, it is fully associative. Addresses have m bits, and the tag has t equals m minus s minus b bits.
+Fourth, locality matters at every level. DRAM rows, disk sectors and SSD pages all reward sequential access, for the same reason caches do: they transfer in big units and amortise the setup cost.
 
-Three point one. Splitting an address.
+Fifth, we stop here. The rest of the class is about the SRAM caches between the registers and DRAM. Disks and the operating system's page cache come back with virtual memory in class 10, and with input and output.
 
-An m-bit address, from bit m minus 1 down to bit 0, splits into three fields: on the left, the tag, t bits; in the middle, the set index, s bits; on the right, the block offset, b bits.
+The memory hierarchy, CS APP section 6.3, figure 6.21. Picture a pyramid of seven levels, narrow at the top. Level zero, the registers. Level one, the L1 cache, SRAM. Level two, the L2 cache, SRAM. Level three, the L3 cache, SRAM. Level four, main memory, DRAM. Level five, local secondary storage, the disks. Level six, remote storage over the network. At the top: smaller, faster and costlier per byte. At the bottom: larger, slower and cheaper per byte.
 
-A lookup of address A takes three steps, CS:APP sections 6.4.2 to 6.4.3. First, set selection: the middle s bits pick one set. Second, line matching: compare the tag bits with the tags of all E lines of that set, in parallel in hardware; a hit needs a valid line with an equal tag. Third, word extraction: the low b bits select the bytes inside the block.
+Four facts about it. Each level holds a subset of the level below: level k caches level k plus one. Data moves between levels in fixed-size blocks: words between L1 and the registers, 64-byte lines between the caches and DRAM on x86-64, and pages or more between disk and DRAM. Lower levels have longer access times, so they use larger blocks to amortise them. And each level has a manager: the compiler manages the registers, hardware manages L1 to L3, and the operating system with the memory management unit manages DRAM as a cache of the disk.
 
-On a miss, fetch the block from the next level, place it in the set, evicting a victim if the set is full, by LRU or an approximation, and then extract.
+Caching between level k and level k plus one, CS APP figure 6.22. Level k plus one is partitioned into blocks, here 16 of them, numbered 0 to 15. Level k holds copies of a subset of them, here blocks 4, 9, 14 and 3. Transfers are always whole blocks. A request for an object in block 14 is a hit: it is served from level k. A request for an object in block 12 is a miss: level k fetches block 12, possibly evicting a victim block to make room.
 
-Why the middle bits for the set? With high bits, consecutive blocks of an array would all map to the same set; middle bits spread them over all sets.
+The definitions. Fix a cache at level k holding blocks of level k plus one, and a stream of references r 1, r 2 and so on, which are addresses.
 
-The rules file's simulator code computes these fields: the set is the address shifted right by b, then masked with s ones; the tag is the address shifted right by s plus b.
+A hit: the block containing reference r t is in the cache. A miss: it is not; the block is fetched and placed in the cache.
 
-Checklist for part three. You should be able to compute S, s, b and t from a cache's size, associativity, block size and address width, and describe the three lookup steps.
+The placement policy says which cache locations block i may occupy. It can be fully flexible, anywhere, or restricted: for example, block i only in slot i modulo 4. Figure 6.22 uses exactly this rule.
 
-Part four. Worked exercise: a direct-mapped cache.
+The replacement policy says which victim to evict when every allowed slot is full: random; L R U, least recently used; or L F U, least frequently used.
 
-The parameters: m is 8, B is 4 so b is 2, S is 4 so s is 2, and E is 1. So t is 4, and C is 16 bytes. An address is four tag bits, two set bits, two offset bits. The cache starts empty. Trace seven byte reads; try each before the answer.
+The working set of a program phase is the set of blocks the phase touches repeatedly.
 
-Read one, hex zero zero. Bits: tag zero zero zero zero, set zero zero, offset zero zero. Tag 0, set 0. Miss, compulsory. Set 0 now holds tag 0.
+The miss rate is the number of misses divided by the number of references; the hit rate is one minus the miss rate.
 
-Read two, hex zero four. Bits: tag zero zero zero zero, set zero one, offset zero zero. Tag 0, set 1. Miss, compulsory. Set 1 holds tag 0.
+The key idea: hardware caches restrict placement, because a block must be found in a few cycles; lower levels, such as DRAM acting as a cache of disk, can afford full flexibility.
 
-Read three, hex one zero. Bits: tag zero zero zero one, set zero zero, offset zero zero. Tag 1, set 0. Miss, compulsory. Set 0 now holds tag 1, evicting tag 0.
+The three kinds of misses, the three Cs. The definition comes from Hennessy and Patterson, sixth edition, appendix B, section B.3, page B-23, and CS APP section 6.3.1. Classify each miss of a cache, call it cache C, that has L lines.
 
-Read four, hex zero zero again. Tag 0, set 0. Miss, and this one is a conflict miss. Set 0 holds tag 0 again, evicting tag 1.
+One, compulsory, also called cold: the first reference ever to this block. It would miss even in an infinite cache.
 
-Read five, hex one four. Bits: tag zero zero zero one, set zero one, offset zero zero. Tag 1, set 1. Miss, compulsory. Set 1 holds tag 1.
+Two, capacity: not the first reference, and it also misses in a fully associative L R U cache with the same L lines. The working set is larger than the cache.
 
-Read six, hex two four. Bits: tag zero zero one zero, set zero one, offset zero zero. Tag 2, set 1. Miss, compulsory. Set 1 holds tag 2.
+Three, conflict: it would hit in that fully associative cache; it misses only because too many blocks map to the same set of cache C.
 
-Read seven, hex zero four again. Tag 0, set 1. Miss, conflict. Set 1 holds tag 0.
+The definition is operational. You run the trace through cache C and through the fully associative reference cache side by side, and compare. The simulator sim dot py does exactly this.
 
-Seven misses, no hits, although sets 2 and 3 were never used. Blocks whose addresses differ by a multiple of S times B, which is 16 bytes, fight for one set. That is thrashing.
+What helps each kind. Compulsory misses: larger blocks, and prefetching. Capacity misses: a smaller working set, through blocking or a better layout. Conflict misses: more ways, padding, or a different alignment.
 
-Checklist for part four. You should be able to redo this trace, field by field, and explain why reads four and seven are conflict misses.
+Caches are everywhere, an excerpt of CS APP figure 6.23, quoted, not measured. Seven rows, each with what is cached, where, the latency in cycles, and who manages it. CPU registers cache 4- or 8-byte words, in on-chip registers, latency 0, managed by the compiler. The T L B, the translation lookaside buffer, caches address translations, on chip, latency 0, managed by the hardware memory management unit. The L1, L2 and L3 caches hold 64-byte blocks, on chip, latencies 4, 10 and 50, managed by hardware. Virtual memory caches 4-kilobyte pages in main memory, latency 200, managed by hardware and the operating system. The buffer cache holds parts of files in main memory, latency 200, managed by the operating system. The disk cache holds disk sectors in the disk controller, latency 100,000, managed by firmware. The browser cache holds web pages on the local disk, latency 10,000,000, managed by the web browser.
 
-Part five. The same trace, two-way set associative.
+The same vocabulary, block, hit, miss, placement, replacement and working set, applies to every row. Today is about the L1 to L3 rows, managed entirely by hardware. The T L B row is class 10, virtual memory; the buffer cache belongs to the operating system.
 
-Same capacity: B is 4, E is 2, S is 2 so s is 1, and t is 5; LRU replacement. An address is five tag bits, one set bit, two offset bits.
+You should be able to: describe SRAM, DRAM, flash and disks in one sentence each and say why sequential access helps all of them; name the seven levels of the hierarchy and who manages each; define hit, miss, placement policy, replacement policy, working set and miss rate; define compulsory, capacity and conflict misses operationally against a fully associative L R U cache of the same size; and say what attacks each kind.
 
-Read one, hex zero zero: tag zero zero zero zero zero, set zero; tag 0, set 0. Miss. Set 0 holds tag 0.
+Part four. Locality, CS APP section 6.2, with worked example 1.
 
-Read two, hex zero four: tag zero zero zero zero zero, set one; tag 0, set 1. Miss. Set 1 holds tag 0.
+The definitions. Let r 1, r 2 and so on be the addresses a program references, in order.
 
-Read three, hex one zero: tag zero zero zero one zero, set zero; tag 2, set 0. Miss. Set 0 holds tags 0 and 2.
+Temporal locality: if reference r t equals some address x, then x is likely to be referenced again soon; that is, r at time t plus delta equals x for a small delta.
 
-Read four, hex zero zero: tag 0, set 0. Hit. Set 0 still holds 0 and 2.
+Spatial locality: if r t equals x, then addresses near x are likely to be referenced soon; that is, the absolute difference between r at time t plus delta and x is less than the block size B, for a small delta. Near means: in the same block.
 
-Read five, hex one four: tag zero zero zero one zero, set one; tag 2, set 1. Miss. Set 1 holds 0 and 2.
+A stride-k reference pattern visits every k-th element of a contiguous vector of w-byte elements: reference r t equals the base address a zero plus t times k times w. Stride 1 is a sequential pattern.
 
-Read six, hex two four: tag zero zero one zero zero, set one; tag 4, set 1. Miss, evicting the least recently used, tag 0. Set 1 holds 2 and 4.
+Three rules of thumb, CS APP section 6.2.3. One: programs that repeatedly reference the same variables enjoy good temporal locality. Two: for stride-k patterns, the smaller the stride, the better the spatial locality. Three: loops have good temporal and spatial locality with respect to instruction fetches; the smaller the loop body and the more iterations, the better.
 
-Read seven, hex zero four: tag 0, set 1. Miss, evicting the least recently used, tag 2. Set 1 holds 4 and 0.
+The locality of sum vec, CS APP figure 6.17. The function takes an array v of N ints, sets sum to zero, loops i from zero to N, adds v of i to sum, and returns sum.
 
-Associativity removed the first conflict. The last miss remains: set 1 needs three blocks, hex zero four, one four and two four, but holds two. More ways cost more tag comparators and power; real L1 caches use about 8 ways.
+Score each variable. The variable sum is referenced in every iteration: temporal locality, and it lives in a register. The array v has each element read once, in address order: spatial locality with stride 1, and no temporal locality. The instructions: the loop body repeats, which is temporal, and runs in sequence, which is spatial.
 
-Five point one. Kinds of misses.
+The reference pattern for v, with N equal to 8 and the array at address 0: elements v 0 to v 7 sit at addresses 0, 4, 8 and so on up to 28, and are accessed in order 1 to 8, the same order as they are stored. CS APP, page 642: "Since the function has either good spatial or temporal locality with respect to each variable in the loop body, we can conclude that the sumvec function enjoys good locality."
 
-Compulsory, or cold: the first reference to a block. Only bigger blocks or prefetching help.
+Rows versus columns: stride 1 versus stride N, CS APP figures 6.18 and 6.19. The function sum array rows takes a two-dimensional int array with M rows and N columns, loops i over the rows outside and j over the columns inside, and adds a of i, j. Sum array cols has the same body with the two loops interchanged: j outer, i inner. C stores a of i, j at byte offset i times N plus j, times the element size w: row-major.
 
-Conflict: the cache has room, but the blocks map to the same set. More ways reduce them; avoid power-of-two strides that align arrays with each other.
+Take M equal to 2 and N equal to 3. The six elements sit at addresses 0, 4, 8, 12, 16 and 20, in the order a 0 0, a 0 1, a 0 2, a 1 0, a 1 1, a 1 2. Sum array rows visits them in order 1, 2, 3, 4, 5, 6: stride 1. Sum array cols visits them in the order 1, 3, 5, 2, 4, 6: it computes the same sum but jumps by a whole row each time, a stride-N pattern with poor spatial locality. CS APP, page 643: "Seemingly trivial changes to a program can have a big impact on its locality."
 
-Capacity: the working set is larger than the cache. Only a smaller working set helps: blocking, better data layout, smaller types.
+Worked example 1: rank three loops. This is CS APP third edition Practice Problem 6.8, figure 6.20, page 645, with the answer on page 699; it is question 1 of list L08.
 
-The metrics. The miss rate is misses over references. Then the hit time and the miss penalty. The average access time is the hit time plus the miss rate times the miss penalty, applied level by level; the rules file calls it AMAT.
+The setup. N is 1000. A struct called point holds two arrays of three ints: vel, the velocity, and acc, the acceleration. A global array p holds N points. Three functions clear the array.
 
-The trade-offs. A larger B exploits more spatial locality but leaves fewer lines and a bigger miss penalty. A larger E gives fewer conflicts but a slower and costlier lookup.
+Clear 1 loops over the points; for each point it first sets the three vel entries to zero in order, then the three acc entries in order.
 
-Checklist for part five. You should be able to redo the two-way trace with LRU, define the three kinds of misses and what fixes each, and state the average access time formula.
+Clear 2 loops over the points; for each point it loops j from zero to two, and in each step sets vel of j and then acc of j to zero.
 
-Part six. Writes.
+Clear 3 loops j from zero to two outside; for each j it runs over all the points setting vel of j to zero, then runs over all the points again setting acc of j to zero.
 
-On a write hit there are two policies. Write-through updates the next level immediately; it is simple but generates lots of traffic. Write-back updates only the cache, sets a dirty bit, and writes the block out when it is evicted; less traffic, but it needs the dirty bit.
+The book's question: "Rank-order the functions with respect to the spatial locality enjoyed by each. Explain how you arrived at your ranking."
 
-On a write miss there are two policies. Write-allocate loads the block, then writes it, which exploits the spatial locality of later writes. No-write-allocate writes straight to the next level.
+The method: draw the layout of one point, then list the byte offsets each function writes, in order. The layout: vel 0 at offset 0, vel 1 at 4, vel 2 at 8, acc 0 at 12, acc 1 at 16, acc 2 at 20. The size of one point is 24 bytes.
 
-The typical pairing on modern x86-64 cores is write-back with write-allocate at all levels below the registers, and the CS:APP model assumes it. So a store is like a load for locality purposes: a memset of a big buffer first reads every line it writes, unless the core detects full-line writes or you use non-temporal stores. And in multicore systems, writes also have to be made visible to the other cores' caches; that is coherence, the MESI protocol, in class 15.
+Pause here and rank the three functions before you go on.
 
-Six point one. A real hierarchy: Intel Core i7, CS:APP section 6.4.6.
+The steps. Clear 1 writes, per struct, offsets 0, 4, 8, 12, 16, 20, then moves to the next struct: the whole array is written in address order, stride 1.
 
-The caches, one by one, with latency in cycles, capacity, ways, block size and sets.
+Clear 2 visits the structs in order, but inside each struct the offsets are 0, 12, 4, 16, 8, 20. It hops back and forth, although every write stays inside the same 24 bytes.
 
-The L1 instruction cache: 4 cycles, 32 kilobytes, 8 ways, 64-byte blocks, 64 sets.
+Clear 3 runs the inner loops over i: consecutive writes are 24 bytes apart, a stride of 6 ints, and the 24,000-byte array is swept six times, once per field.
 
-The L1 data cache: 4 cycles, 32 kilobytes, 8 ways, 64-byte blocks, 64 sets.
+The answer: clear 1 has better spatial locality than clear 2, which has better than clear 3. That is the book's solution on page 699 and list L08's.
 
-The L2 unified cache: 10 cycles, 256 kilobytes, 8 ways, 64-byte blocks, 512 sets.
+The interpretation. With 64-byte lines, clear 1 and clear 2 touch each line once, because the hops stay inside a line or two. Clear 3 brings the whole array through the cache six times if it does not fit. This is the array-of-structs question you meet again in the C plus plus part: which fields does one loop touch?
 
-The L3 unified cache, shared: 40 to 75 cycles, 8 megabytes, 16 ways, 64-byte blocks, 8192 sets.
+You should be able to: define temporal and spatial locality and a stride-k pattern with its address formula; state the three rules of thumb; score sum vec variable by variable; explain why sum array cols has stride N; and rank clear 1, clear 2 and clear 3 by listing their write offsets.
 
-These figures come from CS:APP figure 6.39, for one Core i7 generation. Check your own CPU with lscpu, or with getconf, filtering for CACHE.
+Part five. The generic cache organisation, CS APP section 6.4.1, figure 6.25: the four parameters, splitting an address, lookup in three steps, why the set index uses the middle bits, and worked example 2.
 
-Four points. For the L1 data cache, B is 64 so b is 6, and S is 64 so s is 6; s plus b is 12 bits, exactly the offset within a 4-kilobyte page. That lets L1 start the set lookup with virtual address bits while the TLB translates the tag in parallel; that is class 10. L1 and L2 are per core; L3 is shared by all cores. And separate instruction and data caches let one instruction fetch and one data access proceed in the same cycle.
+The generic organisation. Picture the cache as a column of sets: set 0, set 1, and so on down to set S minus 1. Each set holds E lines. Each line is three boxes side by side: a valid bit, a tag, and a block of B bytes.
 
-Checklist for part six. You should be able to explain the four write policies and the usual pairing, why a large memset reads memory, and why s plus b equals the page offset in the i7's L1.
+The parameters. Addresses have m bits, so memory has M equals 2 to the m bytes. There are S equals 2 to the s sets. Each set has E lines. Each line holds a valid bit, a tag of t bits, and a block of B equals 2 to the b bytes.
 
-Part seven. Matrix multiply: loop order decides the miss rate.
+The capacity C equals S times E times B. Tags and valid bits are not counted in it.
 
-The slide shows the kij version: k on the outside, i in the middle; for each i, load A of i, k into a scalar r; then j on the inside, adding r times B of k, j into C of i, j. In the inner loop, B and C are walked by rows at stride 1, and A of i, k is hoisted to a register.
+The tag width t equals m minus the sum of s and b.
 
-The six orders fall into three classes. The misses per inner-loop iteration, from CS:APP figure 6.45, assume n by n arrays of doubles, 32-byte blocks holding 4 doubles, and n large enough that a row does not fit in the cache.
+Three regimes. E equal to 1: a direct-mapped cache. E greater than 1 but less than C divided by B: an E-way set-associative cache. S equal to 1, which means E equals C divided by B: a fully associative cache.
 
-Class AB, the orders ijk and jik: A, 0.25 misses; B, 1.00; C, 0.00; total 1.25.
+The vocabulary, from a CS APP aside on page 670. A block is the data that moves. A line is the container: the valid bit, the tag and the block. A set is a group of E lines.
 
-Class AC, the orders jki and kji: A, 1.00; B, 0.00; C, 1.00; total 2.00.
+Splitting an address: tag, set index, block offset. Picture the m address bits as one long box, from bit m minus 1 on the left to bit 0 on the right, cut into three fields: the tag, t bits, on the left; the set index, s bits, in the middle; the block offset, b bits, on the right.
 
-Class BC, the orders kij and ikj: A, 0.00; B, 0.25; C, 0.25; total 0.50.
+The proposition. For an address A, define its block number beta as the floor of A divided by B. Then the offset equals A modulo B; the set equals beta modulo S; and the tag equals the floor of beta divided by S. The pair of tag and set identifies the block uniquely.
 
-Why those numbers: stride-1 access to a double array with 4 per block costs 0.25 misses per access; column access, at stride n, costs 1. All six versions do the same 2 n cubed floating-point operations, and CS:APP figure 6.46 shows class BC fastest for large n despite doing an extra store per iteration.
+The proof, in two steps. Step one: A equals beta times B, plus A modulo B, and A modulo B lies between zero and B minus 1, where B is 2 to the b. So A modulo B is exactly the low b bits. Step two, the same argument one level up: beta equals the floor of beta divided by S, times S, plus beta modulo S. So beta modulo S is the next s bits, and the floor of beta over S is the top t bits. Since division by a power of two is a right shift, in C the offset is A masked with B minus 1; the set is A shifted right by b, then masked with S minus 1; and the tag is A shifted right by s plus b. That ends the proof.
 
-The rules file gives the ikj routine: loop i, then k; load A of i, k into a scalar a once; then loop j, adding a times B of k, j into C of i, j, at stride 1 on both B and C.
+The corollary. Two addresses map to the same set if and only if their block numbers are congruent modulo S. For block-aligned data, that means: if and only if they differ by a multiple of S times B bytes. Keep this corollary in mind; almost every conflict in this class comes from it.
 
-Checklist for part seven. You should be able to rank the six orders by misses per inner iteration and explain each number from the strides.
+Lookup in three steps, CS APP section 6.4.2. Picture the address cut into tag, set i, and offset, and below it set i with its lines, each valid bit equal to one.
 
-Part eight. Blocking, or tiling.
+Step one, set selection: the s middle bits index the set.
 
-The slide's transpose of an N by N int matrix uses T by T tiles. Two outer loops step ii and jj over the matrix by T. Two inner loops walk i from ii and j from jj, each up to T steps and stopping at N, and copy A of i, j into B of j, i. So a tile of A is read by rows while the matching tile of B is written by columns.
+Step two, line matching: compare the address's tag with the tags of the E lines of that set. In hardware this happens in parallel. A hit needs a valid line with an equal tag.
 
-Four points. In the naive transpose, one of A and B is always accessed by column, so for large N nearly every access to it misses. Tiled, you work on one T by T tile of each matrix at a time; if both tiles fit in the cache, each block is loaded once and fully used before eviction. Choose T so the tiles fit, and so a tile row is a whole number of blocks. The same idea applies to matrix multiply: reuse a tile of B across many rows of A, CS:APP web aside MEM BLOCKING.
+Step three, word extraction: the b low bits select the bytes within the block.
 
-The rules file adds the asymptotics for matrix multiply: process b by b tiles so the tiles of all operands fit together, and misses drop from order n cubed blocks to roughly order n cubed over b times B.
+On a miss: fetch the block from the next level, place it in the set, evicting a victim if all E lines are valid, then extract.
 
-Eight point one. Worked exercise: conflicts in a blocked transpose.
+Why the set index uses the middle bits, CS APP figure 6.31. Picture a four-set cache and 16 consecutive memory blocks, numbered 0 to 15, each coloured by the set it maps to.
 
-A direct-mapped cache with s equal to 5 and b equal to 5: 32 sets of 32-byte blocks, 1 kilobyte, as in the Cache Lab transpose part. An int array A of 32 by 32 starts at hex one zero zero zero zero, and an int array B of 32 by 32 at hex one one zero zero zero; this placement is an assumption for the exercise. Three questions; think before each answer.
+With the high-order bits as the index, blocks 0 to 3 all map to the first set, 4 to 7 to the second, and so on. A sequential scan then uses one set at a time: the cache holds only one block of the array.
 
-Question one: which set holds A of i, j? Which holds A of 3, 17?
+With the middle bits as the index, adjacent blocks map to different sets: block 0 to set 0, block 1 to set 1, block 2 to set 2, block 3 to set 3, block 4 back to set 0. A scan can keep a whole cache-sized chunk of the array in the cache.
 
-Answer: the byte offset of A of i, j is 4 times the quantity 32 i plus j, which is 128 i plus 4 j. The set is the floor of that offset over 32, modulo 32, which simplifies to 4 i plus the floor of j over 8, all modulo 32. For A of 3, 17: 12 plus 2, which is set 14.
+CS APP Practice Problem 6.11 quantifies the bad case; it is in-class exercise 4, later.
 
-Question two: which elements of A and B compete for the same set?
+Worked example 2: cache parameters. This is CS APP third edition Practice Problem 6.9, page 652, answer on page 699, and question 2 of list L08. The book's instruction: "For each cache, determine the number of cache sets (S), tag bits (t), set index bits (s), and block offset bits (b)." The deck adds a fourth cache: this machine's L1 data cache, with m equal to 48 assumed.
 
-Answer: B starts hex one zero zero zero, which is 4 kilobytes, after A, a multiple of the 1-kilobyte cache. So B of i, j maps to the same set as A of i, j. Rows i and i plus 8 also collide.
+The method: S equals C divided by the product of B and E; s is log base 2 of S; b is log base 2 of B; t equals m minus s minus b.
 
-Question three: with 8 by 8 tiles, which tiles suffer conflicts between A and B?
+The four caches. Cache 1: m 32, C 1,024 bytes, B 4, E 1. Cache 2: m 32, C 1,024, B 8, E 4. Cache 3: m 32, C 1,024, B 32, E 32. Cache 4, the i7-9750H L1 data cache: m 48, C 32,768, B 64, E 8.
 
-Answer: a tile of A at rows i and columns j0 to j0 plus 7 uses sets 4 i plus j0 over 8. The B tile being written uses sets 4 j plus i0 over 8. These are equal only when i0 equals j0; otherwise the congruence 4 times the quantity i minus j, equal to i0 minus j0 over 8, modulo 32, has no solution. So only the diagonal tiles conflict. The classic fix is to copy a row of A into registers before writing B.
+Pause here and compute S, t, s and b for all four before you go on.
 
-Checklist for part eight. You should be able to explain why blocking helps transpose, compute the set of any element of A, and explain why only the diagonal tiles conflict.
+The answers. Cache 1: S equals 1,024 over 4 times 1, which is 256; s equals 8; b equals 2; t equals 32 minus 8 minus 2, which is 22.
 
-Part nine. Measuring, prefetching and the TLB.
+Cache 2: S equals 1,024 over 8 times 4, which is 32; s equals 5; b equals 3; t equals 32 minus 5 minus 3, which is 24.
 
-Two measurement routes. The first runs the program under perf stat, asking for cycles, instructions, cache references, cache misses, L1 data-cache loads and L1 data-cache load misses. The second runs it under valgrind's cachegrind tool, then annotates the output file with cg annotate.
+Cache 3: S equals 1,024 over 32 times 32, which is 1; s equals 0; b equals 5; t equals 32 minus 0 minus 5, which is 27.
 
-Four points. perf reads the CPU's hardware counters; the event names depend on the CPU and the kernel, and perf list shows them; run several times and report the spread. Cachegrind simulates a configurable cache hierarchy and attributes misses to source lines; it is deterministic and slow, and it is a model, a simplified L1 and last level, not your hardware. Hardware prefetchers detect sequential and strided streams and fetch ahead, so regular strides become cheaper than the simple model predicts, while pointer chasing does not benefit. And the TLB caches page-table translations; touching many pages, with large strides over big arrays, adds TLB misses on top of cache misses; that is class 10.
+The L1 data cache: S equals 32,768 over 64 times 8, which is 64; s equals 6; b equals 6; t equals 48 minus 6 minus 6, which is 36.
 
-The rules file's matrix-multiply measurement asks perf for cycles, instructions, L1 data-cache load misses and last-level-cache load misses on a 1024 run, and runs cachegrind on a 512 run.
+The interpretation. Cache 3 has S equal to 1: it is fully associative, with no index bits at all. In the L1 data row, s plus b equals 12: the set index and the offset come from the low 12 bits, which a 4 kibibyte page leaves unchanged by address translation. That matters in class 10. The values match the book's solution, and sim dot py asserts them.
 
-Checklist for part nine. You should be able to say what perf and cachegrind each measure, why prefetchers favour linear scans over pointer chasing, and how the TLB adds to cache misses.
+You should be able to: state the meaning of S, E, B, m, s, b and t and the formulas linking them; prove that the offset, set and tag are the low b bits, the next s bits and the top t bits; state the corollary about addresses that differ by a multiple of S times B; describe set selection, line matching and word extraction, and what happens on a miss; explain why middle-bit indexing beats high-bit indexing for a scan; and compute the parameters of any cache from its capacity, block size, associativity and address width.
 
-Part ten. From the machine back to C and C plus plus.
+Part six. Direct-mapped caches, CS APP section 6.4.2: a five-read simulation, worked example 3 with conflicts and a capacity miss, thrashing in dot prod, and worked example 4, a four by four transpose.
 
-The slide shows three layouts. An array of structs: a struct ParticleAoS of four floats, x, y, z and mass, stored in a std vector. A struct of arrays: ParticlesSoA, holding four std vectors of float, one each for x, y, z and mass. And a Counter struct aligned to 64 bytes, holding one atomic long, so there is one counter per cache line.
+The setup of the book's simulation. The cache has S equal to 4 sets, E equal to 1 line per set, B equal to 2-byte blocks, and m equal to 4-bit addresses, with 1-byte words. The book calls it "totally unrealistic", and it is exactly right for learning. So t equals 1 tag bit, s equals 2 set bits, b equals 1 offset bit.
 
-Four points. std vector is contiguous, while std list and std map nodes are scattered heap blocks, so traversal locality differs; the unit 13 lab measures it. Array of structs against struct of arrays: a loop that reads only x uses 4 of every 16 bytes in the array of structs, and all of them in the struct of arrays. Order struct members by use, and keep hot data small: int32 t rather than int64 t, indices rather than pointers. And threads writing different variables in the same line ping-pong it between cores: false sharing, class 15. C plus plus 17 offers the constant hardware destructive interference size for this.
+The sixteen addresses, CS APP figure 6.30, rows merged in pairs. Addresses 0 and 1: tag 0, set bits zero zero, offsets 0 and 1, block 0. Addresses 2 and 3: tag 0, set bits zero one, block 1. Addresses 4 and 5: tag 0, set bits one zero, block 2. Addresses 6 and 7: tag 0, set bits one one, block 3. Addresses 8 and 9: tag 1, set bits zero zero, block 4. Addresses 10 and 11: tag 1, set bits zero one, block 5. Addresses 12 and 13: tag 1, set bits one zero, block 6. Addresses 14 and 15: tag 1, set bits one one, block 7.
 
-Checklist for part ten. You should be able to explain when struct of arrays beats array of structs, why a list traverses slower than a vector, and what the 64-byte alignment of Counter prevents.
+So the tag and the index together identify the block. Eight blocks share four sets: blocks 0 and 4 share set 0, blocks 1 and 5 share set 1, and so on. Blocks in the same set differ by their tag.
 
-Pitfalls.
+The trace of reads is 0, 1, 13, 8, 0. The cache starts empty: all valid bits are zero.
 
-The error is iterating a C array column-wise, or a Fortran-order library's array row-wise. The correction is to put the last index in the inner loop for C.
+Pause here and simulate the five reads before you go on.
 
-The error is power-of-two leading dimensions, such as 1024 or 4096, that map rows to the same sets. The correction is to pad each row by one block, or pick another block size.
+The five reads, with the state after each.
 
-The error is benchmarking with data that fits in L1 and drawing conclusions about large inputs, or the reverse. The correction is to sweep the size.
+Read 1, address 0: block 0, set 0, tag 0. Set 0 is invalid: a miss, cold. Set 0 now holds valid 1, tag 0, and the bytes at addresses 0 and 1.
 
-The error is trusting a single run and ignoring frequency scaling, warm-up and other processes. The correction is repeated runs with the spread reported.
+Read 2, address 1: block 0 again, set 0, tag 0, and set 0 holds tag 0: a hit. Nothing changes.
 
-The error is pointer-heavy structures where an array would do. The correction is contiguous storage.
+Read 3, address 13: block 6, set 2, tag 1. Set 2 is invalid: a miss, cold. Set 2 now holds valid 1, tag 1, and the bytes at addresses 12 and 13.
 
-The error is assuming cachegrind's simulated numbers equal hardware counter numbers. The correction: it models a simplified L1 and last level.
+Read 4, address 8: block 4, set 0, tag 1. Set 0 holds tag 0: a miss, cold, since block 4 was never touched. Block 4 replaces block 0: set 0 now holds tag 1 and the bytes at 8 and 9.
 
-The error, in the Cache Lab, is counting a modify trace line, marked M, as one access. The correction: it is a load followed by a store.
+Read 5, address 0: block 0, set 0, tag 0. Set 0 holds tag 1: a miss. Block 0 comes back and replaces block 4. This miss is a conflict miss.
 
-Spoken fact sheet. Pause after each prompt, answer, then listen.
+The interpretation. Read 8, which is block 4, evicted block 0 from set 0, and the next read of 0 misses again. In the book's words, page 657, there is "plenty of room in the cache but" we "keep alternating references to blocks that map to the same set". A fully associative cache with 4 lines would still hold block 0 at step 5 and would hit there, which is the formal test of "conflict". The counts were checked by the cache simulator.
 
-Prompt: capacity. Answer: S times E times B.
+Worked example 3: a trace with conflicts and a capacity miss. Constructed for this class. The cache: m equals 8, B equals 4 so b equals 2, S equals 4 so s equals 2, E equals 1, so t equals 4 and the capacity C is 16 bytes. The address bits read: four tag bits, two set bits, two offset bits. The cache is cold. Trace these byte reads, given in hex with their decimal values: hex zero zero, which is 0; hex zero four, 4; hex one zero, 16; hex zero zero, 0; hex one four, 20; hex two four, 36; and hex zero four, 4. Classify every miss.
 
-Prompt: tag bits. Answer: m minus s minus b.
+Pause here and trace all seven reads before you go on.
 
-Prompt: direct-mapped and fully associative. Answer: E equals 1; S equals 1.
+The trace, access by access. After each access you hear the tag each set holds; sets 2 and 3 stay invalid throughout.
 
-Prompt: the three lookup steps. Answer: set selection, line matching, word extraction.
+Access 1, address 0. Bits: tag zero zero zero zero, set zero zero, offset zero zero. Tag 0, set 0. A miss, compulsory. Set 0 holds tag 0.
 
-Prompt: average access time. Answer: hit time plus miss rate times miss penalty.
+Access 2, address 4. Bits: tag zero zero zero zero, set zero one, offset zero zero. Tag 0, set 1. A miss, compulsory. Set 0 holds tag 0, set 1 holds tag 0.
 
-Prompt: the three Cs. Answer: compulsory, conflict, capacity.
+Access 3, address 16. Bits: tag zero zero zero one, set zero zero, offset zero zero. Tag 1, set 0. A miss, compulsory. Set 0 now holds tag 1.
 
-Prompt: what associativity fixes. Answer: conflict misses.
+Access 4, address 0 again. Tag 0, set 0. Set 0 holds tag 1: a miss, and a conflict miss. Set 0 holds tag 0 again.
 
-Prompt: what blocking fixes. Answer: capacity misses, by shrinking the working set.
+Access 5, address 20. Bits: tag zero zero zero one, set zero one, offset zero zero. Tag 1, set 1. A miss, compulsory. Set 1 now holds tag 1.
 
-Prompt: modern write policy. Answer: write-back with write-allocate.
+Access 6, address 36. Bits: tag zero zero one zero, set zero one, offset zero zero. Tag 2, set 1. A miss, compulsory. Set 1 now holds tag 2.
 
-Prompt: x86-64 line size. Answer: 64 bytes.
+Access 7, address 4 again. Tag 0, set 1. Set 1 holds tag 2: a miss, and a capacity miss. Set 1 holds tag 0 again. The simulator checked these counts.
 
-Prompt: i7 L1 data cache. Answer: 32 kilobytes, 8 ways, 64 sets, 4 cycles.
+The answer. Seven misses, no hits. Five are compulsory: the first touches of blocks 0, 1, 4, 5 and 9. One is a conflict miss, step 4. One is a capacity miss, step 7.
 
-Prompt: misses per inner iteration for classes AB, AC, BC. Answer: 1.25, 2.00, 0.50.
+Why step 4 is a conflict miss. Addresses 16 and 0 differ by 16 bytes, which is S times B, so both map to set 0. A fully associative 16-byte cache would still hold block 0 at that point: it would hit.
 
-Prompt: set of A of i, j in the transpose exercise. Answer: 4 i plus j over 8, modulo 32.
+Why step 7 is a capacity miss, not a conflict miss. By then the trace has touched five distinct blocks, 0, 1, 4, 5 and 9, and the cache has only four lines. A fully associative L R U cache evicts block 1 at step 6 and also misses at step 7.
 
-Implementation routines, described.
+Notice that sets 2 and 3 are never used. Blocks whose addresses differ by a multiple of 16 fight for the same set while half the cache sits idle: the start of thrashing.
 
-Routine one, the cache simulator, Cache Lab part A. Parse s, E and b. Allocate S sets of E lines, each with a valid flag, a tag and an LRU counter. For each trace line, compute the set and the tag by shifting and masking; search the set for a valid line with that tag; on a hit, update its LRU stamp; on a miss, use an invalid line, or evict the line with the oldest stamp and count an eviction. Treat a modify line as a load then a store. The trap: counting a modify as one access.
+The pitfall. "It missed although sets were free" does not by itself make a miss a conflict miss. Apply the definition: does a fully associative cache of the same size hit? The first version of this deck labelled step 7 a conflict miss; the simulator corrected it.
 
-Routine two, the blocked transpose, Cache Lab part B. Choose a tile size that fits both tiles in the cache. Loop over tiles, then within each tile copy rows of A into columns of B. On diagonal tiles, read the row of A into local variables first, then write B. The trap: diagonal conflicts when A and B are a multiple of the cache size apart.
+Conflict misses and thrashing: dot prod, CS APP section 6.4.2. The function dot prod takes two arrays x and y of 8 floats and sums x of i times y of i. Floats are 4 bytes; x is at address 0 and y at address 32. The cache is direct-mapped with 16-byte blocks and two sets, so C is 32 bytes.
 
-Routine three, loop order. For matrix multiply, put k in the middle and j in the inner loop, load A of i, k once into a scalar, and update a row of C from a row of B. The trap: the ijk order, which walks B by columns.
+The mapping. x 0 to x 3 occupy bytes 0 to 15 and map to set 0. x 4 to x 7 occupy bytes 16 to 31 and map to set 1. y 0 to y 3 occupy bytes 32 to 47 and map to set 0. y 4 to y 7 occupy bytes 48 to 63 and map to set 1.
 
-Routine four, measurement. Run sum rows and sum cols under perf stat several times, record cycles and cache misses, report the ratio and the spread, and look up your cache sizes. The trap: a working set that fits in L1.
+So x of i and y of i are 32 bytes apart, which equals S times B: the same set, every time. The access order is x 0, y 0, x 1, y 1, and so on, and each access evicts the block the next one needs. The result: 16 misses in 16 references, despite perfect stride-1 locality.
 
-Reading route and lab.
+Fix one, padding. Declare x with 12 floats instead of 8. Then y starts at 48, and y of i now maps to the other set. Four misses: three quarters of the references hit. That is Practice Problem 6.10's answer.
 
-Main book: CS:APP third edition, chapter 6, The Memory Hierarchy, sections 6.1 to 6.7, with section 6.4, Cache Memories, section 6.5, Writing Cache-Friendly Code, and section 6.6, Putting It Together: The Impact of Caches on Program Performance; plus sections 1.5 to 1.6.
+Fix two, associativity. Make the same 32 bytes one 2-way set: four misses. The simulator checked both counts.
 
-Hennessy and Patterson, Computer Architecture, sixth edition, chapter 2, Memory Hierarchy Design, and appendix B, Review of Memory Hierarchy.
+Worked example 4: a four by four transpose. This is CS APP third edition Homework 6.34 and 6.35, pages 689 and 690. The book gives no answer; the answer here is as in list L08, question 5.
 
-Stallings, Computer Organization and Architecture, eighth edition, chapter 4, Cache Memory, and chapter 5, Internal Memory.
+The code. A type array is a four by four int matrix. The function transpose 2 takes dst and src; for each row i and each column j, it reads src of i, j and writes it to dst of j, i.
 
-Drepper, What Every Programmer Should Know About Memory, sections 2 to 6; free, not on disk.
+The conditions. An int is 4 bytes. src starts at address 0 and dst at address 64. There is one L1 data cache: direct-mapped, write-through, write-allocate, with 16-byte blocks. It holds 32 data bytes in total and starts empty. The src and dst accesses are the only sources of read and write misses. The question: "For each row and col, indicate whether the access to src", of row and col, "and dst", of row and col, "is a hit (h) or a miss (m)." Homework 6.35 repeats it for a cache of 128 data bytes.
 
-Guntheroth, Optimized C plus plus, chapter 2, Computer Behavior Affecting Optimization.
+The method. A block is one row of 4 ints. src row i is block i; dst row j is block 4 plus j. With 32 bytes, S equals 2, so the set is the row number modulo 2, for both arrays.
 
-Fabian, Data-oriented design; on disk, not in the syllabus.
+Pause here and fill in the hits and misses for the first row of src, with the 32-byte cache, before you go on.
 
-Lab 08 is in the Labs folder under lab 08 caches. It is the CMU Cache Lab self-study handout: part A, a cache simulator called csim, driven by valgrind traces and checked against a reference simulator; part B, a cache-friendly matrix transpose scored by its miss count on the handout's cache. Optional: MIT 6.172 HW8, Caching and Cachegrind, and Cornell CS 3410 A8, Cache Simulator. Also measure sum rows against sum cols on your machine with perf stat, and report the ratio and your CPU's cache sizes. The lab readme gives the measurable target and deliverable.
+The steps for i equal to 0, with the 32-byte cache. src 0 0: miss. dst 0 0: miss, and it evicts src row 0, which shares set 0. src 0 1: miss. dst 1 0: miss, in set 1. src 0 2: hit, because set 0 still holds src row 0. dst 2 0: miss, in set 0, evicting src row 0. src 0 3: miss. dst 3 0: miss.
 
-Self-test. Pause after each question and answer it before moving on.
+The rule that falls out. A dst write never hits: between two writes to the same dst row, its set has been taken. And src of i, j, for j at least 1, hits if and only if the write just before it went to the other set.
 
-Question one. A cache has C equal to 64 kilobytes, E equal to 4, B equal to 64 bytes, and 48-bit addresses. Give S, s, b and t. Pause.
+The full answer for the 32-byte cache. dst: every one of the sixteen accesses misses. src: row 0 reads miss, miss, hit, miss. Row 1 reads miss, hit, miss, hit. Row 2 reads miss, miss, hit, miss. Row 3 reads miss, hit, miss, hit.
 
-Question two. A 32-kilobyte, 8-way cache with 64-byte blocks and 48-bit addresses: what are S, s, b and t? Pause.
+The answer for the 128-byte cache. There are 8 sets; the src rows land in sets 0 to 3 and the dst rows in sets 4 to 7. Only the first touch of each row misses. For both src and dst, every row reads miss, hit, hit, hit. The simulator checked both tables.
 
-Question three. Classify each miss in the direct-mapped trace as compulsory, conflict or capacity, and justify conflict. Pause.
+A note from list L08. The second-edition instructor's manual prints a different 32-byte table: for dst, rows beginning miss, hit, miss, hit, then miss, miss, hit, miss, and so on, and for src, all misses. The trace you just heard, the list, and the simulator agree with each other, not with that table.
 
-Question four. Why do caches index sets with the middle address bits? Pause.
+You should be able to: split any address of a small direct-mapped cache into tag, set and offset and run a trace by hand, saying the state after each access; classify each miss by comparing against a fully associative L R U cache of the same size; explain why dot prod misses on every reference and give two fixes with their miss counts; and derive the hit and miss pattern of the four by four transpose for 32-byte and 128-byte caches.
 
-Question five. Compute the miss rate of sum rows for doubles and 64-byte blocks, assuming no prefetching. Pause.
+Part seven. Set-associative and fully associative caches, CS APP sections 6.4.3 and 6.4.4, with worked examples 5, 6 and 7.
 
-Question six. Why is the kij matrix multiply faster than ijk although it does more memory operations? Pause.
+Set-associative caches. Picture an address whose tag bits are zero one one zero, whose set field selects set i, and whose offset bits are one zero zero. Set i holds two valid lines: line 0 with tag one zero zero one, and line 1 with tag zero one one zero. The address tag is compared with both stored tags at once; each comparison is combined with its valid bit, and the results go into an OR gate. Line 1 matches: a hit, in line 1.
 
-Question seven. Which kind of miss does blocking attack? Which kind does padding attack? Pause.
+Four points. First, with E greater than 1 and less than C divided by B, each set has E lines, and a block may go in any line of its set. Second, set selection is as before; line matching compares the tag with all E tags in parallel. Third, since any of the E lines may hold any block that maps to the set, the cache must also store which lines are valid and how recently each was used. Fourth, the cost: E comparators, a multiplexer, and the replacement state; that means a higher hit time and more power.
 
-Question eight. Give a two-address access pattern that misses on every access in a direct-mapped cache but hits in a two-way cache of the same size. Pause.
+Replacement on a miss, CS APP section 6.4.3. If the set has an empty line, use it. Otherwise choose a victim by one of three policies: random; L F U, least frequently used over a past window; or L R U, least recently used, which is our model and Cache Lab's. Further down the hierarchy misses cost more, so smarter replacement pays.
 
-Question nine. Why does blocking help transpose but not a simple sum over an array? Pause.
+The same trace in a 2-way cache. Take the same 16 bytes as worked example 3, now organised as S equal to 2 sets of E equal to 2 lines, so s equals 1 and t equals 5. The block size is still 4 bytes. The trace is the same: addresses 0, 4, 16, 0, 20, 36, 4.
 
-Question ten. Why is traversing a std list slower than a std vector of the same elements, even when both fit in L3? Pause.
+Pause here and run the trace through the 2-way cache before you go on.
 
-Question eleven. What does the memory mountain plot, and what do its ridges and slopes mean? Pause.
+The trace, access by access. For each set, the tags are said least recently used first.
 
-Glossary.
+Access 1, address 0: tag 0, set 0. A compulsory miss. Set 0 holds tag 0.
 
-Memory hierarchy: levels of storage where each caches blocks of the one below.
+Access 2, address 4: tag 0, set 1. A compulsory miss. Set 1 holds tag 0.
 
-Block, or line: the unit of transfer between levels, 64 bytes on x86-64.
+Access 3, address 16: tag 2, set 0. A compulsory miss, placed in the empty second line. Set 0 holds tag 0, then tag 2.
 
-Temporal locality: reuse of the same location soon.
+Access 4, address 0: tag 0, set 0. A hit. Set 0 now has tag 2 as least recently used, then tag 0.
 
-Spatial locality: use of nearby locations soon.
+Access 5, address 20: tag 2, set 1. A compulsory miss, placed in the empty line. Set 1 holds tag 0, then tag 2.
 
-Stride: the distance in elements between successive accesses.
+Access 6, address 36: tag 4, set 1. A compulsory miss. The set is full, so the least recently used tag, 0, is evicted. Set 1 holds tag 2, then tag 4.
 
-Set: a group of E lines selected by the set-index bits.
+Access 7, address 4: tag 0, set 1. A capacity miss. The least recently used tag, 2, is evicted. Set 1 holds tag 4, then tag 0.
 
-Tag: the high address bits stored with a line to identify its block.
+The result. Step 4 now hits: the conflict miss is gone. Step 6 evicts the least recently used tag 0, and step 7 evicts the least recently used tag 2. Six misses instead of seven. The simulator checked the counts.
 
-Valid bit: a flag saying the line holds real data.
+Fully associative caches, CS APP section 6.4.4. Picture the address cut into only two fields: a tag of t equals m minus b bits, and the offset. Below it, a single set of E equals C divided by B lines.
 
-Direct-mapped: one line per set.
+Three points. One set holds every line: there are no set index bits, s equals zero, and a block may go anywhere. There are no conflict misses by definition: this is the reference cache of the three Cs. And line matching must compare the tag with every line, which is hard to make large and fast. So fully associative caches are used for small structures such as T L Bs, class 10, and in software, where "placement anywhere" is a hash table: the operating system's page cache, web caches.
 
-Set associative: E lines per set, searched in parallel.
+The key idea: direct-mapped and fully associative are the two ends of one design axis, E equal to 1 and S equal to 1. Real L1, L2 and L3 caches sit in between: from 4 to 16 ways on this machine.
 
-Fully associative: a single set holding every line.
+Worked example 5: lookup in a 2-way cache. This is CS APP third edition Practice Problems 6.12 to 6.16, pages 664 to 666, with answers on pages 699 to 701; question 4 of list L08.
 
-LRU: least recently used, the replacement policy of the lab model.
+The setup. Memory is byte-addressable, words are 1 byte, and addresses are 13 bits. The cache is 2-way set associative, E equals 2, with B equals 4 and S equals 8. The deck shows the cache contents in hex. Here are the tags and valid bits of the eight sets, line 0 then line 1, with tags spelled in hex.
 
-Thrashing: blocks repeatedly evicting each other from the same set.
+Set 0: line 0, tag hex zero nine, valid; line 1, tag hex zero zero, invalid.
+Set 1: tag hex four five, valid; tag hex three eight, valid.
+Set 2: tag hex E B, invalid; tag hex zero B, invalid.
+Set 3: tag hex zero six, invalid; tag hex three two, valid.
+Set 4: tag hex C seven, valid; tag hex zero five, valid.
+Set 5: tag hex seven one, valid; tag hex six E, invalid.
+Set 6: tag hex nine one, valid; tag hex F zero, invalid.
+Set 7: tag hex four six, invalid; tag hex D E, valid.
 
-Working set: the data a computation touches over a period.
+Each valid line also holds four data bytes, B 0 to B 3; for example the valid line of set 3 holds hex one two, zero eight, seven B, A D. As you will hear, none of the lookups asked about here hits, so no data byte is returned.
 
-Write-back: writing a dirty block to the next level only on eviction.
+The questions. 6.12: label the fields C O, C I and C T, the cache offset, cache index and cache tag, in the 13-bit address. 6.13 to 6.15: for the addresses hex zero D five three, hex zero C B four and hex zero A three one, give C O, C I and C T, say whether the access hits, and give the byte returned. 6.16: list all the addresses that hit in set 3.
 
-Write-allocate: loading a block on a write miss before writing it.
+Pause here and answer all four questions before you go on.
 
-Blocking, or tiling: processing tiles small enough to stay in the cache.
+The field widths. b equals 2, s equals 3, and t equals 13 minus 5, which is 8. So C O is bits 1 and 0; C I is bits 4 down to 2; C T is bits 12 down to 5.
 
-Prefetcher: hardware that fetches upcoming blocks of detected streams.
+The split of hex zero D five three. Its 13 bits, from bit 12 down to bit 0, are: zero, one, one, zero, one, zero, one, zero; then one, zero, zero; then one, one. The first eight are the tag, zero one one zero one zero one zero, which is hex six A. The next three are the index, one zero zero, which is 4. The last two are the offset, one one, which is 3.
 
-False sharing: cores contending for one line while writing different variables in it.
+The three lookups. Hex zero D five three: C O 3, C I 4, C T hex six A. Set 4 holds the valid tags hex C seven and hex zero five, neither equal to six A: a miss.
 
-The whole topic in five lines.
+Hex zero C B four: C O 0, C I 5, C T hex six five. Set 5 has tag hex seven one, valid, and tag hex six E, invalid: a miss.
 
-One: memory is a hierarchy of caches, and each level holds blocks of the level below.
+Hex zero A three one: C O 1, C I 4, C T hex five one. Set 4 again holds C seven and zero five: a miss.
 
-Two: a cache is described by S, E and B, and an address splits into tag, set index and block offset.
+Problem 6.16. Set 3's only valid line has tag hex three two. A hit needs C T equal to hex three two, C I equal to 3, and any C O. The address is the tag shifted left by 5 bits, combined with the index shifted left by 2 bits, combined with the offset. That gives four addresses: hex zero six four C, hex zero six four D, hex zero six four E and hex zero six four F.
 
-Three: misses are compulsory, conflict or capacity, and associativity, layout and blocking attack different ones.
+All three misses return no byte. These are the same as the book's solutions, and sim dot py recomputes them.
 
-Four: modern caches have 64-byte lines, write-back with write-allocate, several levels, and a shared L3.
+Worked example 6: direct-mapped versus 2-way. This is CS APP third edition Homework 6.36, pages 690 and 691. The book gives no answer; the answer is as in list L08, question 6.
 
-Five: stride-1 access and small working sets are what the hardware rewards, loop order alone can change the miss rate several-fold, and you measure with perf and cachegrind instead of guessing.
+The code declares an int array x of 2 rows and 128 columns, an int i, and an int sum set to zero. A loop runs i from 0 to 127 and adds x of 0, i times x of 1, i to sum.
+
+The conditions. An int is 4 bytes; x starts at address 0, row-major; the cache is cold; only x lives in memory. Estimate the miss rate in five cases. A: a 512-byte direct-mapped cache with 16-byte blocks. B: a 1,024-byte direct-mapped cache. C: a 512-byte, 2-way L R U cache with 16-byte blocks. D: does a larger cache help case C? E: does a larger block help?
+
+Pause here and estimate all five before you go on.
+
+The method. x of 0, i is at byte 4 i, and x of 1, i is at 512 plus 4 i. Their block numbers differ by 512 divided by 16, which is 32.
+
+Case A: S equals 512 over 16, which is 32. The two blocks are 32 apart, and 32 is congruent to 0 modulo 32: the same set, and each access evicts the other. Miss rate 100 per cent.
+
+Case B: S equals 64. The two blocks are 32 sets apart, so both fit; there is one miss per block of 4 ints. Miss rate 25 per cent.
+
+Case C: S equals 16. The two blocks share a set, but the set has two lines: 25 per cent.
+
+Case D: no. The remaining misses are compulsory. A 4 kibibyte 2-way cache also gives 25 per cent.
+
+Case E: yes. There is one compulsory miss per block, so the rate is 4 divided by the block size in bytes: 12.5 per cent with 32-byte blocks, and 6.25 per cent with 64-byte blocks.
+
+The second-edition manual answers this problem with other parameters, 1,024 and 2,048 bytes and 32-byte blocks; list L08 explains the difference. The simulator checked these rates.
+
+Worked example 7: more ways, more misses. This is Hennessy and Patterson, sixth edition, appendix B, exercise B.9, page B-64, with a solution in the sixth-edition Solutions Manual; question 8 of list L08.
+
+The setup. A direct-mapped cache and a two-way set associative cache of equal size, L R U replacement, one-word blocks. The book's instruction: "Construct a trace of word accesses that would produce more misses in the two-way associative cache."
+
+The method. Take 32 one-word blocks. Direct-mapped: 32 sets, and the set of word w is w modulo 32. Two-way: 16 sets, and the set is w modulo 16. We want three words that fall in one 2-way set, but in only two direct-mapped sets, one of them owned by a single word.
+
+Pause here and construct such a trace before you go on.
+
+The answer: repeat the words 0, 16, 48 over and over.
+
+In the 2-way cache, 0, 16 and 48 are all in set 0, since each is a multiple of 16. The set holds two of them, and L R U always evicts the word needed next. Every access misses: 3,000 of 3,000.
+
+In the direct-mapped cache, word 0 goes to set 0 and is alone there, so after its first access it always hits. Words 16 and 48 both go to set 16, since 48 modulo 32 is 16, and evict each other. The miss rate tends to two thirds: 2,001 misses of 3,000.
+
+The interpretation. L R U with a cyclic pattern one block larger than the set is the worst case. "Statistically" more ways help, but not for every trace. This is the same trace as the solutions manual's, and the simulator checked it.
+
+You should be able to: describe line matching in an E-way set and what extra state the cache must keep; name three replacement policies; rerun the trace of worked example 3 in a 2-way cache and explain why the conflict miss vanishes but the capacity miss stays; say why a fully associative cache has no conflict misses and why it is used only for small caches; split a 13-bit address into C O, C I and C T and decide hit or miss from a cache table; compute the miss rates of the two-row sum for direct-mapped and 2-way caches; and construct a trace on which a 2-way L R U cache misses more than a direct-mapped one.
+
+Part eight. Writes, CS APP section 6.4.5, with worked example 8.
+
+Writes, first question: what to do on a write hit. Picture two cache lines side by side. On the left, write-through: the line is updated and every write also goes down to the next level. On the right, write-back: the line is updated and its dirty bit set to one; the block goes down only on eviction.
+
+Write-through: immediately write the block, or the word, to the next level. Simple, but every store costs bus traffic.
+
+Write-back: update only the cache line and set its dirty bit; write the block out when it is evicted. Less traffic, thanks to locality; the price is one more bit per line and more complex control.
+
+An eviction of a dirty line costs a write-back in addition to the fetch of the new block. Worked example 8 counts them.
+
+Writes, second question: what to do on a write miss.
+
+Write-allocate: load the block into the cache, then update it. This exploits the spatial locality of later writes, but every write miss costs a block transfer.
+
+No-write-allocate: bypass the cache and write the word to the next level.
+
+The typical pairs, CS APP page 666: write-through caches are typically no-write-allocate, and write-back caches are typically write-allocate.
+
+The model CS APP recommends: assume write-back with write-allocate at every level. Three reasons. Lower levels use write-back because transfers are slow; it is symmetric with reads; and it means locality reasoning for loads applies to stores too.
+
+Two consequences. First, a store to a line not in the cache first reads the line. A big memset reads every line it writes, unless the CPU detects whole-line writes or the code uses non-temporal, or streaming, stores. Second, in multicore systems, writes must also become visible to the other cores' caches: that is coherence, the M E S I protocol, in class 15.
+
+Worked example 8: write-back costs. This is Hennessy and Patterson, sixth edition, appendix B, exercise B.8 and figure B.32, page B-64, with a solution in the sixth-edition Solutions Manual, corrected in list L08, question 7.
+
+The setup. The loop computes d of i equals a of i plus b of i times c of i, for i from 0 to 511. Four arrays of 512 four-byte integers sit at bytes 0 to 2,047 for a, 2,048 to 4,095 for b, 4,096 to 6,143 for c, and 6,144 to 8,191 for d. The cache is 32 kilobytes, 4-way, with a 1-cycle access. The miss penalty is 100 cycles, and a write-back also costs 100 cycles. The cache is write-back and write-allocate.
+
+Four questions. a: cycles per iteration if all three loads and the store miss? b: the average with 16-byte lines, with the hint "Spatial locality!"? c: with 64-byte lines? d: with a direct-mapped cache of 2,048 bytes?
+
+The method. Let the base cost, called c, be the cycles of one iteration when all four accesses hit, as the manual does. Each miss adds 100 cycles; each write-back of a dirty victim adds 100.
+
+A layout check. 32 kilobytes, 4-way, 16-byte lines: 512 sets. All four arrays together are 8 kilobytes, which is 512 lines: they fit, with at most one line per set. So in cases b and c there are no evictions and no write-backs.
+
+For the direct-mapped 2,048-byte cache, the arrays are exactly 2,048 bytes apart, so a of i, b of i, c of i and d of i all map to the same line.
+
+Pause here and work out all four answers before you go on.
+
+Case a. Three load misses plus one store miss: c plus 400 cycles.
+
+Case b. A 16-byte line holds 4 elements, so each array misses once every 4 iterations. Over 4 iterations the cost is c plus 400 for the missing one, plus 3 c for the three that hit, all divided by 4: c plus 100 per iteration.
+
+Case c. With 64-byte lines each array misses once every 16 iterations: c plus 400 divided by 16, which is c plus 25.
+
+Case d. Every one of the 2,048 accesses misses, because all four arrays share the same line. Now count write-backs. The dirty line of d is evicted by the next load to its set, which is the load of a of i plus 1. That eviction writes back a dirty line only when a of i plus 1 lies in the same memory line as a of i; with line size L bytes, that happens in L over 4, minus 1, of every L over 4 iterations. So per iteration the cost is c plus 400, plus 100 times one minus 4 over L. With L equal to 16: c plus 475. With L equal to 64: c plus 493.75.
+
+The erratum noted in list L08. The manual answers case d with c plus 400 plus 511 over 512 times 100: a write-back in every iteration. That would need each a of i plus 1 to evict the line that d of i dirtied, which holds for a single 2,048-byte line but not for 16- or 64-byte lines. The simulator counts 384 write-backs for L equal to 16 and 480 for L equal to 64, which is 512 times one minus 4 over L.
+
+The interpretation. Write-back is cheap when dirty lines stay in the cache; in a thrashing cache every eviction of a dirty line doubles the miss cost.
+
+You should be able to: contrast write-through and write-back on a hit, and write-allocate and no-write-allocate on a miss; give the usual pairings and the model CS APP recommends, with its three reasons; explain why a store to an uncached line first reads it; and derive the per-iteration costs of worked example 8, including the write-back count 512 times one minus 4 over L and why the manual's answer is wrong.
+
+Part nine. A real cache hierarchy, CS APP section 6.4.6, figures 6.38 and 6.39, and this machine's caches.
+
+The Core i7 organisation. Picture a processor package with several cores. Each core has its registers, an L1 data cache and an L1 instruction cache side by side, and below them a unified L2 cache. Below all the cores sits one unified L3 cache shared by all cores, and below the package, main memory.
+
+The parameters CS APP figure 6.39 gives for its Intel Core i7, quoted, not measured here. L1 instruction cache: 4 cycles, 32 kilobytes, 8 ways, 64-byte blocks, 64 sets. L1 data cache: the same, 4 cycles, 32 kilobytes, 8 ways, 64-byte blocks, 64 sets. L2 unified: 10 cycles, 256 kilobytes, 8 ways, 64-byte blocks, 512 sets. L3 unified: 40 to 75 cycles, 8 megabytes, 16 ways, 64-byte blocks, 8,192 sets.
+
+Three observations. Separate instruction and data caches allow an instruction fetch and a data access in the same cycle, with no conflicts between code and data. L1 and L2 are per core, L3 is shared; all are SRAM on the CPU chip. And any row can be checked with S equals C divided by E times B: for the L3, 8 megabytes divided by 16 times 64 gives 8,192.
+
+This machine's caches, part one: asking the operating system from C. The program cache info dot c, compiled with gcc at optimisation level two with all warnings on, does the following. It calls the Win32 function Get Logical Processor Information once with no buffer, only to learn the required length. It allocates a buffer of that length and calls the function again to fill it, returning an error if either step fails. It then walks the array of records, skips every record whose relationship is not "cache", and for each cache record prints the level, the type, unified, instruction, data or trace, the size in kibibytes, the associativity, the line size, and the processor mask. Finally it frees the buffer.
+
+What the records mean. The Win32 call returns one record per cache, and also records per core, per package and per NUMA node; we keep only the cache records. Each cache descriptor gives the level, the type, the size, the associativity as a real way count, and the line size; the processor mask says which logical CPUs share the cache. The Linux equivalent is sysconf with the level-one data cache names that glibc provides, or the files under the sys devices system cpu, cpu 0, cache directory.
+
+This machine's caches, part two: the answer. The real output has 19 lines; the deck shows lines 1 to 6 and 16 to 19. The pattern is: for the first core, an L1 data cache of 32 kibibytes, 8 ways, 64-byte lines; an L1 instruction cache of 32 kibibytes, 8 ways, 64-byte lines; and an L2 unified cache of 256 kibibytes, 4 ways, 64-byte lines, all three with processor mask hex three. The same three lines repeat for the second core with mask hex C, and so on, up to the sixth core with mask hex C zero zero. The last line is the L3 unified cache, 12,288 kibibytes, 16 ways, 64-byte lines, with mask hex F F F.
+
+Reading it. There are six groups of L1 data, L1 instruction and L2, one per core. The mask hex three is binary one one: the core's two hardware threads. There is one L3 for all 12 threads, mask hex F F F, twelve one bits.
+
+The set counts. L1 data: S equals 32,768 divided by 8 times 64, which is 64. L2: S equals 262,144 divided by 4 times 64, which is 1,024. Note it is 4-way here, not CS APP's 8. L3: 12 mebibytes divided by 16 times 64 gives 12,288 sets in total, which is not a power of two. Intel splits the L3 into slices, typically one per core, chosen by a hash of the address, each slice with its own power-of-two number of sets.
+
+Reading cache sizes from the shell, on Windows and Linux. The deck runs two PowerShell queries, real output.
+
+The first asks the Win32 Processor class for the name, the number of cores and the L2 and L3 cache sizes. It reports the name Intel Core i7-9750H CPU at 2.60 gigahertz, 6 cores, an L2 cache size of 1,536, and an L3 cache size of 12,288.
+
+The second asks the Win32 Cache Memory class for the purpose, installed size, associativity and line size of each cache. It reports three rows. L1 cache: installed size 384, associativity 7. L2 cache: 1,536, associativity 5. L3 cache: 12,288, associativity 8. The line size column is empty.
+
+Read it carefully. Two traps. First, the sizes are kibibytes summed over cores: 384 equals 6 times the sum of 32 and 32, the L1 data plus the L1 instruction cache; and 1,536 equals 6 times 256. Second, the associativity is a code from the C I M standard, not a way count: 7, 5 and 8 here, compared with the 8, 4 and 16 ways the API gives. And the line size is empty. The older w m i c command reads the same data for L2 and L3 cache sizes; w m i c is deprecated.
+
+On Linux, typical commands, not run here: lscpu with the caches option lists the size, ways and line size per level; getconf, filtered for the word cache, lists names like the level-one data cache size, associativity and line size; and reading the files under sys devices system cpu, cpu 0, cache, index 0, gives the level, type, size, ways of associativity and coherency line size.
+
+You should be able to: draw the Core i7 hierarchy in words and give CS APP's parameters for each level; check a set count from C, E and B; describe the order of operations of cache info dot c; read this machine's real output, including what the processor masks mean and why the L2 here is 4-way; explain why the L3 has 12,288 sets in total and how slicing works; and avoid the two traps of the PowerShell output, summed sizes and associativity codes.
+
+Part ten. Performance metrics and the average memory access time, CS APP section 6.4.7 and Hennessy and Patterson appendix B, with worked example 9 and the design trade-offs.
+
+Cache performance metrics. Three of them.
+
+The miss rate, r: the fraction of references that miss, the number of misses divided by the number of references. The hit rate is one minus r.
+
+The hit time, t h: the time to deliver a word that is in the cache to the CPU, covering set selection, line matching and word selection. Several cycles for L1.
+
+The miss penalty, p: the additional time due to a miss. CS APP's orders of magnitude: about 10 cycles when served from L2, 50 from L3, 200 from main memory.
+
+The proposition: the average memory access time. If every access pays the hit time and a miss additionally pays the penalty, then the mean access time over a run, A M A T, equals t h plus r times p.
+
+The proof. Sum over N references, of which N times r miss. The total time is N times t h, plus N times r times p. Divide by N. That ends the proof.
+
+The sensitivity. The derivative of A M A T with respect to r is p. With p equal to 200, a miss rate moving from 1 per cent to 2 per cent costs 2 cycles per access, which is often more than the whole hit time.
+
+A M A T with several levels, Hennessy and Patterson sixth edition, appendix B, section B.3, page B-31. The proposition: the miss penalty of L1 is the average access time of L2 as seen by L1's misses. So p L1 equals t h of L2 plus r L2 times p L2, and therefore A M A T equals t h of L1, plus r L1 times the quantity t h of L2 plus r L2 times p L2. Here r L2 is the local miss rate of L2: the misses of L2 divided by the accesses that reach L2. Apply the same step recursively for L3. The global miss rate of L2 is r L1 times r L2: the fraction of all CPU accesses that go past L2.
+
+Hennessy and Patterson's example. 1,000 references, 40 L1 misses, 20 L2 misses; an L1 hit costs 1 cycle, an L2 hit 10 cycles, and memory 200 cycles.
+
+Pause here and compute the three miss rates and the A M A T before you go on.
+
+The L1 miss rate is 40 over 1,000, which is 4 per cent. The local L2 miss rate is 20 over 40, which is 50 per cent. The global L2 miss rate is 20 over 1,000, which is 2 per cent. A M A T equals 1 plus 4 per cent times the quantity 10 plus 50 per cent of 200; that is 1 plus 4 per cent of 110, which is 5.4 cycles.
+
+The interpretation. A 50 per cent local miss rate sounds awful but is normal: L1 "skims the cream", in Hennessy and Patterson's phrase. Judge L2 by its global rate. The simulator checked these numbers.
+
+Worked example 9: a cache without locality. This is Hennessy and Patterson sixth edition, appendix B, exercise B.1, page B-60, with a solution in the sixth-edition Solutions Manual, corrected in list L08, question 3.
+
+The setup. An L1 data cache and main memory; data accesses only. A cache hit costs 1 cycle; a cache miss costs 110 cycles; a memory access with the cache disabled costs 105 cycles. Four questions. a: with an overall miss rate of 3 per cent, what is the A M A T? b: with uniformly random accesses into a 1 gigabyte array and a 64 kilobyte cache, what is the A M A T? c: compare b with the cache disabled; what does it say about locality? d: a hit gains G equals 104 cycles and a miss loses L equals 5. Above which miss rate is the cache disadvantageous, in terms of G and L?
+
+The method. A M A T equals one minus r, times 1, plus r times 110; here the 110 cycles of a miss include the lookup. For b, the hit probability is at most the fraction of the array that fits in the cache. For d, compare the time with the cache on, T on, against T off, which is 105.
+
+Pause here and answer all four before you go on.
+
+Part a. A M A T equals 0.97 times 1, plus 0.03 times 110, which is 4.27 cycles.
+
+Part b. The hit probability h equals 64 kilobytes over 1 gigabyte, that is 2 to the 16 over 2 to the 30, which is 2 to the minus 14, about 6.1 times 10 to the minus 5. A M A T equals h plus one minus h times 110, which is about 109.99 cycles.
+
+Part c. 109.99 is greater than 105: without locality, the cache only adds its lookup to every access.
+
+Part d. T on equals one minus r times the quantity T off minus G, plus r times the quantity T off plus L. Then T on is at least T off if and only if minus one minus r, times G, plus r times L, is at least zero; that is, if and only if r is at least G divided by G plus L. With G equal to 104 and L equal to 5, that is 104 over 109, about 95.4 per cent.
+
+The erratum noted in list L08. The solutions manual derives the same formula but plugs in G equal to 109, giving 109 over 114, about 0.96. The statement defines G as 104: 105 cycles versus 1 cycle.
+
+The interpretation. A cache is a bet on locality. The break-even miss rate is high, 95 per cent, but a program with no locality loses the bet; real programs win it by a wide margin because of temporal and spatial reuse. The simulator checked these values.
+
+Choosing C, B, E and the write strategy, CS APP section 6.4.7. Four parameters, each a trade.
+
+The cache size C. Larger raises the hit rate but is harder to make fast: larger caches have longer hit times. Hence L1 is smaller than L2, which is smaller than L3.
+
+The block size B. Larger exploits more spatial locality, which means fewer compulsory misses, as in worked example 6, case E. But it means fewer lines for a given C, which hurts temporal locality, and a longer transfer, that is, a larger miss penalty. The Core i7 uses 64 bytes.
+
+The associativity E. Higher reduces conflict misses, that is, thrashing, but needs more tag bits, more L R U state and more logic: a higher hit time and possibly a higher miss penalty. So E is small at L1 and grows further down: 8, 8 and 16 ways on CS APP's i7; 8, 4 and 16 on this machine.
+
+The write strategy. Write-through is simpler, can use a write buffer, and read misses never trigger writes. Write-back makes fewer transfers, which matters more the further down the hierarchy you go.
+
+The key idea: every parameter trades hit time against miss rate or miss penalty, and the A M A T formula is the scoreboard.
+
+You should be able to: define miss rate, hit time and miss penalty; prove that A M A T equals t h plus r times p, and state its sensitivity to r; extend it to two levels with the local L2 miss rate, and distinguish local from global miss rates; recompute Hennessy and Patterson's 5.4 cycles; work through all four parts of worked example 9, including the break-even rate G over G plus L and the manual's erratum; and say what each of C, B, E and the write strategy trades.
+
+Part eleven. Writing cache-friendly code, CS APP section 6.5: the approach, the stride proposition, hit and miss patterns of rows and columns, and what the compiler made of the two loops.
+
+The approach, CS APP page 670, in two rules. One: make the common case go fast. Programs spend most of their time in a few inner loops of a few core functions; focus there. Two: minimise the misses in each inner loop. With the same number of loads and stores, the loop with the lower miss rate runs faster.
+
+The proposition on stride k, CS APP page 671. A cold scan with a stride of k words of w bytes each, through blocks of B bytes, misses on average the minimum of 1 and w times k divided by B, per access.
+
+Why. If w times k is less than B, the scan visits each block B divided by w k times, and misses only on the first visit. If w times k is at least B, every access lands in a new block. That ends the argument.
+
+The numbers for doubles, w equals 8, with B equals 64, checked by the simulator. Stride 1: 0.125 misses per access. Stride 2: 0.25. Stride 4: 0.5. Stride 8: 1. Stride 16: also 1.
+
+Hit and miss patterns of sum array rows and sum array cols. CS APP's assumptions: an int array a with 4 rows and 8 columns, block-aligned, 16-byte blocks, a cold cache; for the column version, the array is larger than the cache.
+
+Sum array rows: the 32 accesses go in order. In each row the pattern is miss, hit, hit, hit, then miss, hit, hit, hit: accesses 1, 5, 9 and so on miss, every fourth access. The miss rate is one quarter. One miss per block, then three hits: "the best we can do" with a cold cache.
+
+Sum array cols: the accesses go down the columns, a 0 0, a 1 0, a 2 0, a 3 0, then a 0 1, and so on. Every one of the 32 accesses misses: miss rate 1. Every access touches a new block, which is evicted before the scan returns to it. If the array fit in the cache, the rate would be one quarter again.
+
+CS APP reports sum array rows 25 times faster than sum array cols on its desktop for large arrays, page 672. The simulator checked the patterns.
+
+What the compiler made of the two loops: real assembly from gcc at optimisation level two, an excerpt with comments added; the full listing is in the file sum fun dot s.
+
+Sum rows. Before the loop it computes 8 n, the number of bytes in a row, into a register. The inner loop is unrolled twice: it adds the double at the current pointer to the accumulator; advances the pointer by 16 bytes, two doubles; adds the double just behind the new pointer, 8 bytes back; compares the pointer with the end of the row; and jumps back if they differ.
+
+Sum cols. It also computes 8 n. The inner loop increments a counter; adds the double at the current pointer to the accumulator; advances the pointer by 8 n bytes, to the next row; compares the counter with n; and jumps back if they differ.
+
+Four observations. Both inner loops do one load and one scalar double add, an add-s-d, per element: the instruction counts are essentially equal. The only difference is the address step: plus 8 bytes, stride 1, versus plus 8 n bytes, stride n. The cache sees that difference; the instruction count does not. There is no vectorisation, because reordering floating-point additions would change the rounding, so optimisation level two keeps the sequential sum; it would need the fast-math flag or an explicit reduction. And interchanging the loops changes the order of the floating-point additions, hence possibly the rounding, so the compiler will not do it for you.
+
+You should be able to: state CS APP's two rules for cache-friendly code; prove the stride proposition and give misses per access for doubles at strides 1, 2, 4, 8 and 16; give the hit and miss pattern of sum array rows and sum array cols on CS APP's example; and describe the two compiled inner loops and explain why the compiler will neither vectorise nor interchange them.
+
+Part twelve. Matrix multiply: three of the six versions, the inner-loop analysis of the three classes, checking it by simulation and in the real inner loops, and the six versions measured on this machine.
+
+Three of six versions, CS APP figure 6.44. All three multiply n by n matrices A and B, accumulating into C.
+
+Version a, i j k, of class A B. Loop i, then j. For each pair, set sum to zero; loop k, adding A of i, k times B of k, j into sum; then add sum into C of i, j.
+
+Version c, j k i, of class A C. Loop j, then k. For each pair, load r equal to B of k, j; then loop i, adding A of i, k times r into C of i, j.
+
+Version e, k i j, of class B C. Loop k, then i. For each pair, load r equal to A of i, k; then loop j, adding r times B of k, j into C of i, j.
+
+The other three: j i k has the same inner loop as i j k; k j i the same as j k i; and i k j the same as k i j. Each pair shares its inner loop, so it shares its misses. CS APP names the class by the two arrays used in the inner loop.
+
+The assumptions of the analysis, CS APP page 680: n by n arrays of doubles; one cache with 32-byte blocks, 4 doubles; n so large that one matrix row does not fit in L1; and local variables in registers.
+
+The inner-loop analysis of the three classes, CS APP figure 6.45, quoted, misses per inner-loop iteration.
+
+Class A B, versions i j k and j i k: 2 loads, 0 stores. Misses: A 0.25, B 1.00, C 0.00. Total 1.25.
+
+Class A C, versions j k i and k j i: 2 loads, 1 store. Misses: A 1.00, B 0.00, C 1.00. Total 2.00.
+
+Class B C, versions k i j and i k j: 2 loads, 1 store. Misses: A 0.00, B 0.25, C 0.25. Total 0.50.
+
+The derivation, per inner-loop iteration, from three cases. A row scanned with stride 1: one miss per 4 doubles, 0.25. A column scanned with stride n: the rows do not fit, so every access misses, 1. A loop-invariant element, r or sum, is in a register: 0.
+
+Picture it as three rows of three matrices. In class A B, the inner loop walks a row of A, stride 1, and a column of B, stride n, while C is a register. In class A C, it walks a column of A and a column of C, both stride n, while B is a register. In class B C, it walks a row of B and a row of C, both stride 1, while A is a register.
+
+Checking figure 6.45 by simulation, with sim dot py: doubles, B equals 32, a 256-byte fully associative L R U cache, and n equals 48, so a 384-byte row does not fit. Misses per inner-loop iteration. i j k: A 0.25, B 1.00, C 0.021. j k i: A 1.00, B 0.021, C 1.00. k i j: A 0.021, B 0.25, C 0.25. The 0.021 terms are 1 over n, the accesses outside the inner loop, which the figure rounds to 0.
+
+And in the real inner loops, gcc at optimisation level two, comments added; the full listing is in mm fun dot s.
+
+The i j k inner loop, 2 loads and 0 stores: it loads A of i, k and steps that pointer by 8 bytes; multiplies by B of k, j loaded from memory, stepping that pointer by 8 n bytes; adds the product into sum, which lives in a register; compares and loops.
+
+The k i j inner loop, 2 loads and 1 store: it loads B of k, j; advances both pointers by 8 bytes; multiplies by r, which is A of i, k, held in a register; adds C of i, j loaded from memory; stores the result back to C of i, j; compares and loops.
+
+The six versions measured on this machine. Nanoseconds per inner-loop iteration, that is, the run time divided by n cubed; the median of 5 runs after one warm-up run; real output, compiled at optimisation level two, with a last column compiled at level two with tree vectorisation turned off. The raw runs are in the file mm dot out. For each version, the values at n equal to 500, 512, 1000, and 1000 without vectorisation:
+
+i j k: 1.55, 1.74, 1.97, 2.29.
+j i k: 1.55, 1.83, 1.79, 1.89.
+j k i: 1.99, 4.89, 11.87, 12.08.
+k j i: 1.95, 5.74, 11.97, 13.31.
+k i j: 0.96, 0.97, 0.83, 0.84.
+i k j: 0.87, 0.80, 0.80, 0.79.
+
+Five readings. First, pairs with the same class run at almost the same speed, as CS APP observed. Second, the order, A C slowest, then A B, then B C fastest, follows the misses per iteration, 2.00, 1.25 and 0.50, not the number of memory operations: B C does one store more than A B. Third, at n equal to 1000 the slowest class is about 15 times slower than the fastest. Fourth, n equal to 512 versus 500: the column walks of class A C jump 8 times 512, which is 4,096 bytes, a power of two, so conflict misses add to capacity misses; this comes back in the pitfalls. Fifth, turning vectorisation off changes little: the inner loops were scalar anyway.
+
+You should be able to: describe the inner loops of i j k, j k i and k i j and say which arrays each walks and with which stride; derive the misses per iteration of the three classes from the three cases, row, column and register; explain the 1 over n terms in the simulation; describe the two real inner loops; and read the measured table: the pairs, the ranking by misses, the factor of about 15, and the power-of-two slowdown at n equal to 512.
+
+Part thirteen. Blocking, or tiling: the idea, how many misses it saves, and worked examples 10, 11 and 12.
+
+Blocking increases temporal locality. The code transposes an N by N int matrix A into B, with square tiles of side T. Two outer loops step the tile origin: ii from 0 to N in steps of T, and jj likewise. Two inner loops walk the tile: i from ii up to ii plus T, but not past N, and j from jj up to jj plus T, but not past N. The body writes A of i, j into B of j, i. Picture both matrices as grids of tiles: A's tile is read by rows, and the matching tile of B, mirrored across the diagonal, is written by columns.
+
+Four points. A naive transpose always accesses one of A and B by column, so for large N nearly every access to it misses. Tiled, the loop works on one T by T tile of each matrix at a time; if both tiles fit in the cache, each block is loaded once and fully used before eviction. Choose T so that the tiles fit and a tile row is a whole number of blocks. And a vocabulary note from CS APP's web aside on blocking, page 683: "In this context, 'block' refers to an application-level chunk of data, not to a cache block."
+
+How many misses blocking saves. A transpose of N by N ints, with 64-byte lines, which hold 16 ints.
+
+Naive: the reads are stride 1, one sixteenth of a miss per element; the writes are stride N, one miss per element once a column no longer fits. Total: about 1 plus one sixteenth, which is 1.0625 misses per element.
+
+With 16 by 16 tiles and 2 times 16 lines resident, every line touched is fully used: about 2 over 16, which is 0.125 misses per element.
+
+Simulated on this machine's L1 data cache, 32 kibibytes, 8-way, 64-byte lines, with N equal to 256: 1.0625 versus 0.125.
+
+For matrix multiply, from the rules file: with b by b tiles of all three operands resident, the misses drop from order n cubed blocks to roughly order n cubed divided by b times B, because each loaded tile is reused b times.
+
+The pitfall. CS APP's aside adds: "Blocking does not improve the performance of matrix multiply on the Core i7, because of its sophisticated prefetching hardware." Whether tiling pays depends on the machine: measure. The lab does, for transpose and matrix multiply.
+
+Worked example 10: conflicts in a blocked transpose. Constructed, in the shape of Cache Lab. A direct-mapped cache with s equals 5 and b equals 5: S equals 32 sets of 32-byte blocks, 1 kilobyte in all, as in Cache Lab Part B. An int matrix A of 32 by 32 at address hex one zero zero zero zero, and an int matrix B of 32 by 32 at hex one one zero zero zero, both addresses assumed.
+
+Three questions. One: which set holds A of i, j, and which holds A of 3, 17? Two: which elements of A and B compete for the same set? Three: with 8 by 8 tiles, which tiles suffer conflicts between A and B?
+
+Pause here and answer all three before you go on.
+
+Answer one. The byte offset of A of i, j is 4 times the quantity 32 i plus j, which is 128 i plus 4 j. The set is the floor of that over 32, modulo 32, which is 4 i plus the floor of j over 8, modulo 32. For A of 3, 17: 4 times 3 is 12, plus the floor of 17 over 8, which is 2: set 14.
+
+Answer two. B starts hex one zero zero zero bytes, that is 4 kilobytes, after A, a multiple of the 1 kilobyte cache. So B of i, j maps to the same set as A of i, j. Also rows i and i plus 8 collide, since 8 rows of 128 bytes are exactly 1 kilobyte.
+
+Answer three. A tile of A, covering rows i 0 to i 0 plus 7 and columns j 0 to j 0 plus 7, uses the sets 4 i plus j 0 over 8. The tile of B written from it uses the sets 4 j plus i 0 over 8. They share a set only when i 0 equals j 0: only the diagonal tiles conflict.
+
+The simulated misses for this cache; L R U is irrelevant, since the cache is direct-mapped. Naive: 1,180. With 8 by 8 tiles: 340. With 8 by 8 tiles that read each tile row into registers before writing: 284, under the 300 that the lab README quotes for full credit.
+
+Worked example 11: N equal to 64 versus 60. This is CS APP third edition Homework 6.37 and figure 6.47, pages 691 and 692. The book gives no answer; the answer is as in list L08, question 9.
+
+The setup. A type array t is an N by N int matrix. Three functions sum it. Sum A loops i outside and j inside, adding a of i, j. Sum B loops j outside and i inside, same body. Sum C steps j by 2 outside and i by 2 inside, and adds four elements per step: a of i, j; a of i plus 1, j; a of i, j plus 1; and a of i plus 1, j plus 1.
+
+An int is 4 bytes; the cache is 4 kilobytes, direct-mapped, with 16-byte blocks; only array data is in memory; and a starts at hex zero eight zero zero zero zero zero zero. The book asks you to "Fill in the table for the approximate cache miss rate" for N equal to 64 and N equal to 60.
+
+The method. 4,096 divided by 16 gives 256 sets of one line each, and a starts at set 0. A row is 4 N bytes: 16 blocks for N equal to 64, or 15 blocks for N equal to 60. The set of a of i, j is the number of blocks per row times i, plus the floor of j over 4, all modulo 256.
+
+The key step. For N equal to 64, rows i and i plus 16 map to the same set, since 16 times 16 is 256. For N equal to 60, the greatest common divisor of 15 and 256 is 1, so the 60 rows of one column land in 60 distinct sets.
+
+Pause here and fill in the six miss rates before you go on.
+
+The answer. Sum A: 25 per cent for N equal to 64, and 25 per cent for N equal to 60. Sum B: 100 per cent for 64, and 25 per cent for 60. Sum C: 50 per cent for 64, and 25 per cent for 60.
+
+The interpretation. Sum A is stride 1: one miss per block of 4 ints, for both sizes.
+
+Sum B with N equal to 64: by the time the column walk returns for column j plus 1, the block of row i has been evicted by rows i plus 16, i plus 32 and i plus 48. Every access misses. With N equal to 60, the 60 blocks loaded for column j survive for columns j plus 1 to j plus 3: 25 per cent.
+
+Sum C with N equal to 64: two of its four accesses hit, because the j plus 1 elements are in the same blocks; but the reuse at j plus 2 is lost to the same 16-row conflict: 50 per cent. With N equal to 60, every block is loaded once and used four times: 25 per cent.
+
+The key idea: a power-of-two row length, not the loop order alone, caused the conflict misses. Padding the row from 64 ints to 60, or to 68, removes them. The same effect made j k i 2.5 times slower at n equal to 512 than at n equal to 500 on this machine. The second-edition instructor's manual prints the same table, and sim dot py reproduces it exactly.
+
+Worked example 12: a fast transpose. This is CS APP third edition Homework 6.45, pages 695 and 696; the book gives no answer. The task: copy and transpose an N by N int matrix, where destination element j times dim plus i receives source element i times dim plus j, and, in the book's words, "devise a transpose routine that runs as fast as possible."
+
+The method, from list L08: tile the two loops, as in the code at the start of this part, choose the tile side, and check every variant against the naive result.
+
+The measurements, from list L08 question 10, the program transpose dot c in the Listas check L08 folder, compiled by gcc 15.2 at optimisation level two on this i7-9750H, the median of 7 runs, timed with the C clock function at 1 millisecond resolution.
+
+With dim equal to 2048: naive, 80 milliseconds; tile side 8, 23; tile side 16, 23; tile side 32, 18; tile side 64, 22.
+
+With dim equal to 2000: naive, 31 milliseconds; tile side 8, 11; tile side 16, 11; tile side 32, 11; tile side 64, 12.
+
+The interpretation. Tiling is 3.5 to 4.4 times faster at 2048 and about 2.8 times faster at 2000. The naive loop is 2.6 times slower at 2048 than at 2000 for only 5 per cent more elements. The cause is a power-of-two leading dimension, which brings conflicts, plus a new 4 kibibyte page on every write, which brings T L B misses.
+
+You should be able to: describe the tiled transpose as order of operations and say why tiles must fit together in the cache; derive 1.0625 and 0.125 misses per element for naive and tiled transpose; state the matrix-multiply blocking bound and CS APP's caveat about prefetching; compute set numbers for the Cache Lab matrices and explain why only diagonal tiles conflict; derive the six miss rates of homework 6.37 from the greatest common divisor of the blocks per row and 256; and quote the measured transpose times and their ratios.
+
+Part fourteen. The memory mountain, CS APP section 6.6.1: the benchmark, CS APP's mountain, and our mountain measured on this machine.
+
+The benchmark, CS APP figure 6.40. A global array, data, of long long elements; CS APP uses long, which is 8 bytes on Linux, and our port uses long long because of L L P 64. The function test takes the number of elements to read and a stride. Its order of operations: precompute two, three and four times the stride; set four accumulators to zero; set the loop limit to the length minus four strides. Then a main loop, unrolled four by four, steps i by four strides at a time, and in each trip adds data of i into the first accumulator, data of i plus one stride into the second, data of i plus two strides into the third, and data of i plus three strides into the fourth. A short tail loop then adds any remaining elements one by one into the first accumulator. Finally it returns the sum of the four accumulators, combined in pairs.
+
+Our port, the file mountain dot c, changes two things: long long for L L P 64, and a Query Performance Counter timer instead of CS APP's cycle-counting timer.
+
+Five points. The size, the working set in bytes, controls temporal locality: small sizes fit in L1 and are re-read from it. The stride controls spatial locality. The read throughput is the bytes read divided by the seconds taken, in megabytes per second, where a megabyte is 10 to the 6 bytes, as in CS APP. The driver, run of size and stride, calls test once to warm the cache, then times it; the four accumulators expose instruction-level parallelism, as in CS APP chapter 5. And the return value is used, so the loop cannot be deleted as dead code.
+
+CS APP's mountain: Core i7 Haswell, figure 6.41. Everything here is quoted from CS APP figures 6.41 to 6.43, not measured. The figure plots read throughput over sizes from 16 kilobytes to 128 megabytes and strides from 1 to 12 elements of 8 bytes, for a Core i7 Haswell at 2.1 gigahertz with a 32 kilobyte L1 data cache, a 256 kilobyte L2, an 8 megabyte L3, and 64-byte blocks. What the book reads from it, pages 677 to 679, in four points.
+
+One, ridges of temporal locality, perpendicular to the size axis: the working set fits in L1, in L2, in L3, or only in main memory. There is "more than an order of magnitude" between the L1 peak, over 14 gigabytes per second, and the lowest point of the memory ridge, 900 megabytes per second.
+
+Two, slopes of spatial locality on the L2, L3 and memory ridges: throughput falls as the stride grows. On the memory ridge the highest point is a factor of 8 above the lowest.
+
+Three, a flat stride-1 ridge near 12 gigabytes per second, even beyond L1 and L2: that is hardware prefetching of sequential streams.
+
+Four, the slice at 4 megabytes, figure 6.43: throughput falls from stride 1 to stride 8, then stays flat. At stride 8, which is 8 times 8 bytes, equal to B, every read misses in L2.
+
+Our mountain, part one: ridges of temporal locality, at stride 8. Real output: one run of the mountain program, best of 5 timings per point, data in the file mountain dot out. Read throughput in megabytes per second, by working-set size:
+
+16 kibibytes, 34,325. 32 kibibytes, 33,501. 64 kibibytes, 18,432. 128 kibibytes, 15,710. 256 kibibytes, 20,543. 512 kibibytes, 8,829. 1 mebibyte, 9,597. 2 mebibytes, 7,634. 4 mebibytes, 9,674. 8 mebibytes, 7,252. 16 mebibytes, 2,817. 32 mebibytes, 2,495. 64 mebibytes, 2,293. 128 mebibytes, 2,079.
+
+Three readings. Stride 8 is 64 bytes: one read per cache line, so each step down measures a level. The plateaus: about 33 gigabytes per second while the set fits in the 32 kibibyte L1; 16 to 21 gigabytes per second in L2; 7 to 10 in L3; and 2 to 3 from DRAM, beyond 12 mebibytes. From L1 to DRAM: more than an order of magnitude, as in CS APP.
+
+Our mountain, part two: slopes of spatial locality. Real output, read throughput in megabytes per second, for strides 1 to 12, in units of 8 bytes, at three sizes.
+
+At 256 kibibytes, in L2: 34,662; 30,662; 28,274; 28,177; 21,493; 22,813; 21,919; 20,543; 19,681; 19,216; 18,224; 19,634.
+
+At 4 mebibytes, in L3: 28,260; 21,017; 18,325; 16,597; 11,982; 11,367; 10,652; 9,674; 9,063; 8,816; 8,549; 7,731.
+
+At 128 mebibytes, from DRAM: 14,342; 7,816; 4,905; 3,981; 3,188; 2,700; 2,293; 2,079; 2,099; 1,904; 1,743; 1,630.
+
+Three readings. Every slope falls with the stride: fewer useful bytes per line fetched. From DRAM, stride 1 reads 14.3 gigabytes per second and stride 12 only 1.6: a factor of about 9, against CS APP's 8. Prefetching rescues the small strides. And unlike CS APP's figure 6.43, our 4 mebibyte slope keeps falling past stride 8: this CPU's prefetchers differ. Explaining it would need hardware counters, not guesses.
+
+You should be able to: describe the test function of the memory mountain as order of operations and say what the size and the stride each control; explain why the cache is warmed and why the result is returned; state CS APP's four readings of its Haswell mountain; give our measured plateaus for L1, L2, L3 and DRAM at stride 8; and state the factor of about 9 between stride 1 and stride 12 from DRAM and why our 4 mebibyte slope differs from the book's.
+
+Part fifteen. The empirical side: rows versus columns measured on this machine, method and threats to validity, counting misses instead of timing, and testing a cache simulator.
+
+Empirical one: rows versus columns, measured. The program sum r c takes n and a repetition count, here 9. It makes one untimed warm-up call of each function, then 9 interleaved runs, rows, cols, rows, cols and so on, timed with Query Performance Counter, in milliseconds, compiled at optimisation level two. All raw runs are in the file sum r c dot out.
+
+For each n: the bytes of the matrix, the median for rows, the median for cols, and the ratio cols over rows.
+
+n equal to 256: half a mebibyte; rows 0.07 milliseconds; cols 0.10; ratio 1.3.
+n equal to 1024: 8 mebibytes; rows 1.05; cols 1.52; ratio 1.5.
+n equal to 2000: 30.5 mebibytes; rows 4.18; cols 23.05; ratio 5.5.
+n equal to 2048: 32 mebibytes; rows 4.65; cols 33.68; ratio 7.2.
+n equal to 4096: 128 mebibytes; rows 21.23; cols 186.93; ratio 8.8.
+
+The raw runs for n equal to 4096, in milliseconds. Rows: 22.20, 21.23, 17.41, 18.51, 17.08, 18.17, 22.19, 25.22, 22.60. Cols: 186.93, 172.53, 164.95, 166.03, 167.35, 188.30, 187.30, 211.32, 215.54.
+
+Five readings. Half a mebibyte fits in the 12 mebibyte L3: little difference. 8 mebibytes still fits in L3: the column walk pays L3 latency, a ratio of 1.5. From 30 to 128 mebibytes the data exceeds L3: ratios of 5.5 to 8.8. n equal to 2048 versus 2000: 5 per cent more data, but 46 per cent more time for the columns. The likely cause: rows 16 kibibytes apart all map to the same few L1 and L2 sets, because the row length is a power of two. And CS APP's "25 times" was another machine: never transplant a ratio.
+
+Empirical two: method and threats to validity. The method used here: data initialised before timing, so first-touch page faults are not measured; one untimed warm-up call; interleaved repetitions; the median and the full list of raw runs; the result printed so that it is used; and the CPU and compiler named.
+
+The threats, and what each does to the numbers. Six of them.
+
+Prefetching: hardware prefetchers hide most of the cost of stride-1 streams, and of small constant-stride streams; a "miss" in the model may cost little in reality.
+
+The T L B: a stride of 8 n bytes touches a new 4 kibibyte page on every access once n is at least 512. Part of the column penalty is T L B misses, not cache misses; class 10.
+
+Frequency scaling: a laptop changes its clock speed with temperature and load, Turbo. Report time, not cycles; interleave the variants; show the spread.
+
+Dead-code elimination: if the sum is never used, optimisation level two may delete the loop and you time nothing. Use the result: print it, or store it into a volatile sink.
+
+Warm-up and timer resolution: the first run pays cold caches and page faults; a 0.07 millisecond run is close to the timer's noise, so repeat the work or grow it.
+
+Noise: other processes and interrupts. The spread tells you how much to trust a 10 per cent difference.
+
+Empirical three: counting misses instead of timing. Typical Linux commands, not run here; no output is shown because none was generated on this machine. The deck lists five. perf stat, repeated 10 times, recording cycles, instructions, cache references, cache misses, level-one data cache loads and level-one data cache load misses, while running sum r c with n equal to 4096. perf list cache, which shows which cache events this CPU and kernel expose. Valgrind's cachegrind tool with cache simulation on, running sum r c with n equal to 1024. cg annotate on the cachegrind output file, which gives misses per function and per source line. And cachegrind again with its D1 cache set to 32,768 bytes, 8 ways, 64-byte lines, which models this CPU's L1 data cache.
+
+Three points. perf stat reads the CPU's hardware counters during a real run. Event names and meanings depend on the CPU; "cache misses" is usually last-level misses; and with many events the kernel multiplexes the counters and scales the counts. Cachegrind instead simulates a two-level hierarchy, an I1 and D1 pair plus a last level, on every instruction, and attributes misses to source lines: deterministic and portable, much slower than a native run, and a model without prefetchers. On Windows, Intel VTune or AMD uProf read the same counters; or you count by simulation, as sim dot py and Cache Lab's csim do.
+
+Empirical four: testing a cache simulator. An excerpt of sim dot py, which runs with all its assertions passing, in three steps.
+
+First, calibrate against answers printed in the book. Run the three-C classifier on the book's direct-mapped cache, 4 sets, 1 line, 2-byte blocks, with the trace 0, 1, 13, 8, 0, and assert that the kinds come out compulsory, hit, compulsory, compulsory, conflict: CS APP section 6.4.2. Then run dot prod with x padded to 48 bytes and assert 12 hits and 4 misses: three quarters hit, Practice Problem 6.10.
+
+Second, a property: L R U is a stack algorithm, so a fully associative L R U cache with more lines never misses more. Run 300 trials; in each, draw a random trace of 400 references over 64 blocks, count the fully associative misses for 1 line, 2 lines, and so on up to 19, and assert that the counts never increase.
+
+Four points. Oracle tests compare with known answers: the book's worked trace, the practice-problem solutions, and Cache Lab's reference simulator, csim ref; Part A is graded by test csim on the handout's traces. Property tests check invariants: hits plus misses equals accesses; a fully associative cache has no conflict misses; and L R U's inclusion property, the one above. A property that is false: "more ways never hurt". Worked example 7 is a counterexample, so test only properties that are theorems. And a Cache Lab detail: a trace line marked M, for modify, is a load and a store.
+
+You should be able to: recite the sum r c ratios by size and explain each in terms of which level holds the matrix; list the six threats to validity and the remedy for each; say what perf stat and cachegrind each measure and how they differ; and describe the oracle and property tests of the simulator, including the one property that is false.
+
+Part sixteen. From the machine back to C and C plus plus: data layout, then prefetching, the T L B and pointer chasing.
+
+Data layout. The deck shows three C plus plus declarations. First, an array of structs: a struct Particle A o S with four floats, x, y, z and mass, held in a standard vector of such structs. Second, a struct of arrays: a struct Particles S o A holding four standard vectors of floats, one each for x, y, z and mass. Third, a struct Counter declared with an alignment of 64 bytes, holding one atomic long, so that each counter occupies its own cache line.
+
+Four points. A standard vector is contiguous, while the nodes of a standard list or a standard map are scattered heap blocks, so traversal locality differs; the Unit 13 lab measures it. Array of structs versus struct of arrays: a loop that reads only x uses 4 of every 16 bytes in the array of structs, and all of them in the struct of arrays. Order struct members by use, and keep hot data small: a 32-bit integer instead of a 64-bit one, indices instead of pointers. And threads writing different variables that share one line ping-pong that line between cores: false sharing, class 15. C plus plus 17 offers the standard constant hardware destructive interference size for exactly this padding.
+
+Prefetching, the T L B and pointer chasing. Four points.
+
+Hardware prefetchers detect sequential and constant-stride streams and fetch lines before they are requested. That is why stride-1 loops over arrays far larger than L3 still run fast: CS APP's flat stride-1 ridge, and our 14 gigabytes per second at 128 mebibytes.
+
+Pointer chasing, where p is replaced by p's next field: the next address is known only after the current load completes. The loads are serialised, each one pays the full latency, and no prefetcher can guess the address.
+
+The T L B caches page translations, class 10. Large strides touch a new page per access, and a working set spread over many pages adds T L B misses on top of cache misses.
+
+Software prefetch, through the GCC built-in prefetch, exists but rarely beats a better data layout; measure before and after.
+
+The key idea: prefer contiguous containers and linear scans; when you must link nodes, allocate them from a contiguous pool so that neighbours in the structure are neighbours in memory.
+
+You should be able to: compare array of structs and struct of arrays for a loop that reads one field; explain why a standard vector beats a standard list for traversal; say what false sharing is and how alignment to 64 bytes prevents it; and explain why prefetchers help linear scans but not pointer chasing, and what the T L B adds.
+
+Part seventeen. Pitfalls, in four groups.
+
+Pitfalls one: traversal order and layout. Iterating a C array column-wise in the inner loop, or a column-major library's matrix row-wise: stride n instead of 1. Interchanging loops "for readability" in a hot loop nest without checking which index is innermost. Using an array of structs when the hot loop reads one field of many records: most of every line fetched is wasted. Pointer-heavy structures, lists and trees of separately allocated nodes, where an array or a vector would do. And shrinking a structure's fields without thinking of alignment: padding can make the "smaller" struct the same size.
+
+Pitfalls two: powers of two and alignment. Power-of-two leading dimensions, such as 512, 1,024 or 4,096 elements, make rows map to the same few sets. Seen today three times: homework 6.37, 100 per cent versus 25 per cent; j k i at n equal to 512 versus 500; and the transpose at 2048 versus 2000. The fix: pad each row by a block, or a few elements, or choose tile sizes that do not align the arrays with each other. Two arrays whose distance is a multiple of S times B, for example large allocations that all start at the same offset within a page, thrash together, as in dot prod. And believing that more associativity always helps: worked example 7 shows a trace where 2-way L R U misses more than direct-mapped.
+
+Pitfalls three: benchmarking. Benchmarking a working set that fits in L1 and generalising to large inputs, or the reverse: sweep the size, as the mountain does. Trusting a single run, and ignoring frequency scaling, warm-up and other processes. Timing the first touch of freshly allocated memory: you measure page faults, not caches. Letting the optimiser delete the measured loop because its result is never used. Quoting another machine's ratio, "25 times faster", as if it were yours. And reading the Win32 cache sizes as per-core values, or the C I M associativity code as a way count.
+
+Pitfalls four: models and simulators. Calling every miss in a busy set a "conflict" miss: apply the definition, does a fully associative cache of the same size hit? Worked example 3 corrected exactly this. Treating cachegrind's simulated cache as the real one: it models a simplified I1, D1 and last level without the hardware's prefetchers and replacement details. In Cache Lab, counting a modify trace line, M, as one access instead of a load followed by a store; and forgetting that the offset bits never affect hit or miss. Confusing block, line and set, CS APP's aside on page 670, or using C divided by B as the number of sets in an associative cache. And assuming blocking always helps: on prefetching hardware a stride-1 loop order may already be near the bandwidth limit, as CS APP's aside says.
+
+You should be able to: name at least three pitfalls in each of the four groups and the correction for each.
+
+Part eighteen. The in-class exercises. Five of them. Each is read as a question, then a pause, then the answer.
+
+In-class exercise 1: split an address for this L1 data cache. This machine's L1 data cache is 32 kibibytes, 8-way, with 64-byte lines. Take m equal to 48-bit addresses. One: give S, s, b and t. Two: split the address hex seven F F E one two three four A B C D into tag, set index and offset. Three: which bits must another address share to land in the same set?
+
+Pause here and answer before you go on.
+
+Answer one. S equals 32,768 divided by 8 times 64, which is 64; s equals 6; b equals 6; t equals 48 minus 12, which is 36.
+
+Answer two. The set index and the offset live in the low 12 bits, which are hex B C D. In binary, B C D is one zero one one, one one zero zero, one one zero one. The top six of these twelve bits, one zero one one one one, are the set: hex two F, which is 47. The bottom six, zero zero one one zero one, are the offset: hex zero D, which is 13. The tag is the address shifted right by 12 bits: hex seven F F E one two three four A.
+
+Answer three. Bits 11 down to 6. Any two addresses that differ by a multiple of S times B, which is 4,096 bytes, share the set, and at most 8 such lines can be cached at once. The simulator checked these answers.
+
+In-class exercise 2: classify a ping-pong. Take the cache of worked example 3: B equals 4, S equals 4, E equals 1, 16 bytes, cold. The trace alternates hex zero zero and hex one zero, that is addresses 0 and 16, three times each: 0, 16, 0, 16, 0, 16. One: give the hits and misses, with each miss classified. Two: the same trace in the 2-way cache of the same size, S equals 2, E equals 2.
+
+Pause here and answer before you go on.
+
+Answer one. Both addresses map to set 0, since they differ by 16, which is S times B. Access 1, miss, compulsory. Access 2, miss, compulsory. Then accesses 3 to 6 all miss, and all four are conflict misses: a fully associative 4-line cache would hold both blocks and hit. So 2 compulsory plus 4 conflict.
+
+Answer two. The set is the address divided by 4, modulo 2: both addresses fall in set 0, which now has two lines. Two compulsory misses, then 4 hits.
+
+This is the shortest answer to the rule file's self-check question 2: "a pattern that misses on every access in a direct-mapped cache but hits in a 2-way cache of the same size." The simulator checked it.
+
+In-class exercise 3: two arrays, one set. Two float arrays, a and b, of 256 elements each; a at address 0, b at address 2,048. A 2 kibibyte direct-mapped cache with 32-byte blocks, cold. The loop reads a of i, then b of i, for i from 0 to 255. One: how many of the 512 reads miss? Two: b is moved 32 bytes later, by padding; now how many? Three: b is back at 2,048, but the cache is 2-way with the same capacity; now how many?
+
+Pause here and answer before you go on.
+
+Answer one. S equals 2,048 divided by 32, which is 64. a of i and b of i are 2,048 bytes apart, which is S times B: the same set, and they evict each other. 512 misses of 512: 100 per cent.
+
+Answer two. b of i's block moves to the next set. Only compulsory misses remain: one per 8 floats per array, so 32 for a plus 32 for b, 64 misses: 12.5 per cent.
+
+Answer three. S equals 32; a of i and b of i share a set, but the set has 2 lines: 64 misses, 12.5 per cent. The simulator checked all three.
+
+In-class exercise 4: high-order indexing. This is CS APP third edition Practice Problem 6.11, page 660, with the answer on page 699. "Imagine a hypothetical cache that uses the high-order s bits of an address as the set index." A: how many blocks are in each of the contiguous array chunks that map to one set? B: with S, E, B and m equal to 512, 1, 32 and 32, and an int array of 4,096 elements summed in order, what is the maximum number of array blocks in the cache at any time?
+
+Pause here and answer before you go on.
+
+The answers, from the book, page 699. A: 2 to the t blocks, where t is the number of tag bits. The first 2 to the t contiguous blocks map to set 0, the next 2 to the t to set 1, and so on.
+
+B: t equals 32 minus 9 minus 5, which is 18. The array is 4,096 times 4 divided by 32, which is 512 blocks, far fewer than 2 to the 18. So all of them map to set 0, and the cache holds at most 1 array block at a time, although the array, 16 kilobytes, is exactly the size of the cache.
+
+In-class exercise 5: make it stride 1. This is CS APP third edition Practice Problem 6.7, page 644, with the answer on page 698. The function product array 3 d takes a three-dimensional int array a of side N, sets product to 1, and runs three nested loops, all counting down from N minus 1 to 0: i outermost, then j, then k innermost. The body multiplies product by a of j, k, i: the first subscript is j, the second k, the last i. It returns product. The book asks: "Permute the loops ... so that it scans the three-dimensional array a with a stride-1 reference pattern."
+
+Pause here and answer before you go on.
+
+The answer, from the book: "The loops must be permuted so that the rightmost indices change most rapidly." The index used in the last subscript, i, goes innermost; then k; then j outermost. The body stays the same, and the loops still count down.
+
+Two observations. The element a of j, k, i is at byte offset j times N plus k, times N, plus i, all times 4: so i has stride 1. And running downwards is fine: a stride of minus 1 uses each block just as well.
+
+You should be able to: split any address for this machine's L1 data cache; classify a ping-pong trace in direct-mapped and 2-way caches; count the misses of two arrays a cache-size apart, with padding and with associativity; explain why high-order indexing holds at most one block of a scanned array; and permute a loop nest so that the rightmost subscript varies fastest.
+
+Part nineteen. The lab, the readings, the self-check questions with their answers, the summary and the next class.
+
+The lab brief. Lab 08 lives in the Labs folder, lab 08 caches. Five points.
+
+One: the CMU Cache Lab, from the self-study handout on the CS APP labs page. Part A is a cache simulator called csim, which takes the number of set bits, the associativity, the number of block bits and a trace file, uses L R U, is driven by valgrind traces, and must produce output identical to the reference simulator, csim ref. Part B is a cache-friendly transpose for the handout's three matrix sizes, scored by its miss count.
+
+Two: explain each Part B miss count as compulsory, capacity or conflict.
+
+Three: on your own machine, a memory-mountain benchmark, using CS APP's section 6.6 code, and perf stat on the naive versus the blocked transpose and on i j k versus i k j matrix multiply. Report ratios as medians of 10 runs, and record the CPU model and the cache sizes, for example with lscpu.
+
+Four, optional: MIT 6.172 homework 8, and Cornell CS 3410 assignment 8, the cache simulator. Use Linux, through WSL 2 or a virtual machine, for the traces and the driver.
+
+Five: the targets and the deliverables, the simulator source, the transpose source and a results file, are set out in the lab README.
+
+The readings. The main book is CS APP third edition, chapter 6, The Memory Hierarchy, sections 6.1 to 6.7; in particular section 6.4, Cache Memories, section 6.5, Writing Cache-Friendly Code, and section 6.6, Putting It Together: The Impact of Caches on Program Performance.
+
+Then: Hennessy and Patterson, Computer Architecture, sixth edition, chapter 2, Memory Hierarchy Design, and appendix B, Review of Memory Hierarchy. Stallings, Computer Organization and Architecture, eighth edition, chapter 4, Cache Memory, and chapter 5, Internal Memory Technology. Guntheroth, Optimized C plus plus, chapter 2, Computer Behavior Affecting Optimization. Drepper, "What Every Programmer Should Know About Memory", on disk: section 2, Commodity Hardware Today; section 3, CPU Caches; section 6, What Programmers Can Do. Bakhvalov, Performance Analysis and Tuning on Modern CPUs, second edition: chapter 3, CPU Microarchitecture, for the memory hierarchy, and chapter 8, Optimizing Memory Accesses. Herlihy and colleagues, The Art of Multiprocessor Programming, second edition, appendix B, Hardware basics, with exercises B.3 and B.4. And Fabian, Data-oriented design, on disk, not in the syllabus.
+
+The model courses: Harvard CS 61 Unit 5; the CMU 15-213 lectures Memory Hierarchy and Cache Memories; and the CMU Cache Lab.
+
+The exercises are list L08: CS APP Practice Problems 6.8, 6.9, and 6.12 to 6.16; Homework 6.34 to 6.37 and 6.45; Hennessy and Patterson B.1, B.8 and B.9; and Herlihy B.4. Questions 1 to 10 were worked today; question 11, Herlihy B.4, is left for you.
+
+The self-check questions. Eleven of them; each is followed by a pause cue and the deck's answer.
+
+Question 1. A 32 kibibyte, 8-way cache with 64-byte blocks and 48-bit addresses: what are S, s, b and t? And for a 64 kibibyte, 4-way cache with 64-byte blocks?
+
+Pause here and answer before you go on.
+
+Answer. S equals 32,768 divided by 8 times 64, which is 64; s equals 6, b equals 6, t equals 36. For 64 kibibytes, 4-way: S equals 256, s equals 8, b equals 6, t equals 34.
+
+Question 2. Give a two-line access pattern that misses on every access in a direct-mapped cache but hits in a 2-way cache of the same size.
+
+Pause here and answer before you go on.
+
+Answer. Alternate x and x plus C, where C is the capacity. Both fall in the same set in both caches; the direct-mapped cache evicts every time, and the 2-way cache keeps both. That is in-class exercise 2.
+
+Question 3. Rank the six loop orders of matrix multiply by inner-loop misses per iteration.
+
+Pause here and answer before you go on.
+
+Answer. k i j and i k j, 0.50, fewest; then i j k and j i k, 1.25; then j k i and k j i, 2.00, most. CS APP figure 6.45.
+
+Question 4. Why does blocking help transpose but not a simple sum over an array?
+
+Pause here and answer before you go on.
+
+Answer. Transpose reuses each destination line at different times, once per source row; tiles keep it resident until it is fully written. A sum uses each element once, in order: stride 1 already uses every byte of every line, so there is no reuse to capture.
+
+Question 5. What is the difference between a capacity miss and a conflict miss, and which one does associativity fix?
+
+Pause here and answer before you go on.
+
+Answer. Capacity: the working set exceeds the cache, so a fully associative cache misses too. Conflict: the fully associative cache would hit; too many blocks share a set. More ways fix some conflict misses; only a smaller working set fixes capacity misses.
+
+Question 6. Why is traversing a standard list slower than a standard vector of the same elements, even when both fit in L3?
+
+Pause here and answer before you go on.
+
+Answer. List nodes are scattered, and each address comes from the previous load: the loads serialise at full latency and prefetchers cannot help. A vector is a stride-1 stream that uses whole lines and is prefetched.
+
+Question 7. What does the memory mountain plot, and what do its ridges and slopes mean?
+
+Pause here and answer before you go on.
+
+Answer. Read throughput against working-set size, which is temporal locality, and against stride, which is spatial locality. The ridges show the level the working set fits in; the slopes show fewer useful bytes per line as the stride grows.
+
+Question 8. Why do caches index sets with the middle address bits?
+
+Pause here and answer before you go on.
+
+Answer. With the high bits, consecutive blocks share a set, so a scan holds one block at a time, Practice Problem 6.11. The middle bits spread consecutive blocks over all the sets.
+
+Question 9. Compute the miss rate of sum rows for doubles and 64-byte blocks, assuming no prefetching and a cold cache.
+
+Pause here and answer before you go on.
+
+Answer. The minimum of 1 and 8 over 64, which is one eighth: 12.5 per cent.
+
+Question 10. Why is k i j faster than i j k although it does more memory operations?
+
+Pause here and answer before you go on.
+
+Answer. It misses 0.5 times per iteration instead of 1.25, because both of its arrays are walked with stride 1. Misses, not memory operations, dominate: CS APP figures 6.45 and 6.46, and here 0.83 versus 1.97 nanoseconds per iteration.
+
+Question 11. A two-level cache: an L1 hit takes 1 cycle, 5 per cent of accesses miss L1, an L2 hit takes 10 cycles, 40 per cent of L2 accesses miss locally, and memory takes 200 cycles. What is the A M A T, and what is the global L2 miss rate?
+
+Pause here and answer before you go on.
+
+Answer. A M A T equals 1 plus 0.05 times the quantity 10 plus 0.4 times 200; that is 1 plus 0.05 times 90, which is 5.5 cycles. The global L2 miss rate is 0.05 times 0.4, which is 2 per cent.
+
+The summary, seven points. One: memory is a hierarchy of caches; each level holds blocks of the level below, and it works because programs have temporal and spatial locality. Two: a cache is described by S, E, B and m; an address splits into tag, set index and offset; lookup means select the set, match a valid tag, extract the bytes. Three: misses are compulsory, capacity or conflict, tested against a fully associative cache; associativity, padding, layout and blocking attack different ones. Four: for writes, write-back with write-allocate is the model to program against. Five: A M A T equals t h plus r times p, applied level by level; judge lower levels by their global miss rates. Six: stride-1 access and small working sets are what the hardware rewards; loop order alone changed matrix multiply 15-fold on this machine. Seven: measure with repetitions, warm-up and medians; count with perf or a simulator; never transplant another machine's numbers.
+
+The next class, 09: dynamic memory allocation. Malloc and free from the inside: heap layout, headers and footers, free lists, splitting and coalescing, CS APP section 9.9. Today's lessons return: an allocator's metadata and its placement policy decide the locality of everything you allocate, and a contiguous pool beats scattered nodes. Throughput and utilisation are measured with the same discipline as today's timings.
+
+Before the next class: Lab 08 Part A; list L08, questions 1 to 9, and question 11; and CS APP third edition section 9.9 as a preview.
+
+You should be able to: state the two parts of Cache Lab and what each is scored on; name the main book's sections for this unit and the other references; answer all eleven self-check questions; and say the seven-point summary from memory.
+
+Support part one. Pitfalls, said as error and correction.
+
+The error is iterating a C array column-wise in the inner loop. The correction is to put the last subscript in the innermost loop, so the scan is stride 1.
+
+The error is interchanging loops for readability in a hot loop nest. The correction is to check which index is innermost before and after, and to measure.
+
+The error is an array of structs when the hot loop reads one field of many records. The correction is a struct of arrays, or reordering fields so the hot ones share lines.
+
+The error is a list or tree of separately allocated nodes where an array would do. The correction is a contiguous container, or a contiguous pool for the nodes.
+
+The error is shrinking a struct's fields without thinking of alignment. The correction is to check the size after padding; reorder the fields if needed.
+
+The error is a power-of-two leading dimension, such as 512, 1,024 or 4,096. The correction is to pad each row by a block or a few elements, or to choose tile sizes that do not align the arrays.
+
+The error is placing two hot arrays a multiple of S times B apart. The correction is padding one of them, as in dot prod, or using more ways.
+
+The error is believing that more ways always help. The correction is worked example 7: a cyclic pattern one block larger than a set defeats L R U.
+
+The error is calling every miss in a busy set a conflict miss. The correction is the definition: it is a conflict miss only if a fully associative cache of the same size would hit.
+
+The error is benchmarking a working set that fits in L1 and generalising. The correction is to sweep the size, as the memory mountain does.
+
+The error is trusting a single run, or timing first touches. The correction is to initialise the data first, run an untimed warm-up, interleave repetitions, and report the median with the raw runs.
+
+The error is letting the optimiser delete the measured loop. The correction is to use the result: print it, or store it into a volatile sink.
+
+The error is quoting another machine's ratio, such as CS APP's 25 times. The correction is to measure on your own machine and name the CPU and compiler.
+
+The error is reading Windows cache sizes as per-core values, or the C I M associativity as a way count. The correction is to divide by the number of cores, and to take the way count from the Win32 API.
+
+The error is treating cachegrind's simulated cache as the real one. The correction is to remember it models a simplified I1, D1 and last level with no prefetchers.
+
+The error is counting a Cache Lab modify line as one access. The correction is to count it as a load followed by a store.
+
+The error is using C divided by B as the number of sets of an associative cache. The correction is S equals C divided by E times B.
+
+The error is assuming blocking always helps. The correction is to measure: on prefetching hardware, a stride-1 order may already be near the bandwidth limit.
+
+Support part two. The spoken fact sheet. For each item, pause after the name, say the fact, then hear it.
+
+The capacity. Pause. C equals S times E times B, tags and valid bits not counted.
+
+The tag width. Pause. t equals m minus s minus b.
+
+The three regimes. Pause. E equal to 1 is direct-mapped; S equal to 1 is fully associative; anything between is E-way set associative.
+
+The address split. Pause. With block number beta equal to the floor of A over B: the offset is A modulo B, the set is beta modulo S, the tag is the floor of beta over S.
+
+The same-set corollary. Pause. For block-aligned data, two addresses share a set if and only if they differ by a multiple of S times B bytes.
+
+The three Cs. Pause. Compulsory: first touch. Capacity: misses in a fully associative L R U cache of the same size too. Conflict: would hit in that cache.
+
+The miss rate. Pause. Misses divided by references; the hit rate is one minus it.
+
+The average memory access time. Pause. A M A T equals t h plus r times p; its derivative with respect to r is p.
+
+Two-level A M A T. Pause. t h of L1, plus r L1 times the quantity t h of L2 plus the local r L2 times p L2. The global L2 miss rate is r L1 times r L2.
+
+Hennessy and Patterson's example. Pause. 1 plus 4 per cent of 110 equals 5.4 cycles.
+
+The cache-break-even rate. Pause. The cache loses when r is at least G over G plus L: 104 over 109, about 95.4 per cent.
+
+The stride proposition. Pause. A cold stride-k scan misses the minimum of 1 and w times k over B per access; for doubles and 64-byte blocks, 0.125 at stride 1.
+
+The matrix-multiply classes. Pause. A B, i j k and j i k: 1.25 misses per iteration. A C, j k i and k j i: 2.00. B C, k i j and i k j: 0.50.
+
+The measured matrix multiply at n equal to 1000. Pause. i j k 1.97, j i k 1.79, j k i 11.87, k j i 11.97, k i j 0.83, i k j 0.80 nanoseconds per iteration: about 15 times between classes.
+
+The transpose miss counts. Pause. Naive about 1.0625 misses per element; 16 by 16 tiles about 0.125.
+
+The write policies. Pause. Write hit: write-through or write-back with a dirty bit. Write miss: write-allocate or no-write-allocate. Program against write-back with write-allocate.
+
+This machine's caches. Pause. Per core, 32 kibibyte L1 data and L1 instruction caches, 8-way, and a 256 kibibyte 4-way L2; a shared 12 mebibyte 16-way L3; 64-byte lines. The L1 data cache has 64 sets, s equals 6, b equals 6.
+
+The CS APP Core i7. Pause. L1 4 cycles, 32 kilobytes, 8-way, 64 sets; L2 10 cycles, 256 kilobytes, 8-way, 512 sets; L3 40 to 75 cycles, 8 megabytes, 16-way, 8,192 sets.
+
+The rows-versus-columns ratios here. Pause. 1.3, 1.5, 5.5, 7.2 and 8.8, for n equal to 256, 1024, 2000, 2048 and 4096.
+
+Our mountain at stride 8. Pause. About 33 gigabytes per second in L1, 16 to 21 in L2, 7 to 10 in L3, 2 to 3 from DRAM.
+
+Support part three. The routines, described as order of operations.
+
+Routine one, splitting an address. Take the address, the number of set bits s and the number of block bits b. The offset is the address masked with B minus 1. The set is the address shifted right by b, then masked with S minus 1. The tag is the address shifted right by s plus b. The trap: never let the offset bits influence the hit test.
+
+Routine two, a cache lookup with L R U. Split the address. In the selected set, compare the tag with every valid line. On a hit, mark that line most recently used. On a miss, take an invalid line if there is one, otherwise evict the least recently used line, install the new tag, and mark it most recently used; if the victim was dirty under write-back, count a write-back. The trap: a Cache Lab modify line is a load and then a store, two accesses.
+
+Routine three, classifying misses. Run the trace through the cache under study and, side by side, through a fully associative L R U cache with the same number of lines, and keep a set of blocks ever seen. A miss on a block never seen is compulsory. Otherwise, if the fully associative cache also misses, it is capacity; if it hits, it is conflict. The trap: a free set elsewhere in the cache does not make a miss a conflict miss.
+
+Routine four, the tiled transpose. Step the tile origin over the rows and columns in steps of the tile side. Inside each tile, read the source by rows and write the destination by columns, stopping at the matrix edge. Choose the tile side so that the source and destination tiles fit together and a tile row is a whole number of lines. The trap: diagonal tiles may conflict when the two matrices are a multiple of the cache size apart; reading a tile row into registers before writing avoids it.
+
+Routine five, a timing experiment. Initialise the data before timing. Run each variant once untimed. Interleave the timed repetitions of the variants. Use the result so the loop survives the optimiser. Report the median with all raw runs, and name the CPU and compiler. The trap: a run close to the timer's resolution measures noise; grow the work.
+
+Routine six, the memory-mountain point. For a given size and stride, call the four-accumulator read loop once to warm the cache, then time it, and divide the bytes read by the seconds. The trap: if the return value is not used, the loop can be deleted as dead code.
+
+Support part four. The reading route and exercises. Addresses only.
+
+CS APP third edition, chapter 6: section 6.1 storage technologies; 6.2 locality, including the sum vec discussion on page 642 and the rows-versus-columns remark on page 643; 6.3 the memory hierarchy and figure 6.23; 6.4 cache memories, with the vocabulary aside on page 670; 6.5 writing cache-friendly code, pages 670 to 672; 6.6 the memory mountain, pages 677 to 679, and the matrix-multiply analysis from page 680, with the blocking web aside cited on page 683.
+
+Exercises in CS APP: Practice Problem 6.7, page 644, answer page 698. Practice Problem 6.8, page 645, answer page 699. Practice Problem 6.9, page 652, answer page 699. Practice Problem 6.10, the dot prod padding. Practice Problem 6.11, page 660, answer page 699. Practice Problems 6.12 to 6.16, pages 664 to 666, answers pages 699 to 701. Homework 6.34 and 6.35, pages 689 and 690. Homework 6.36, pages 690 and 691. Homework 6.37, pages 691 and 692. Homework 6.45, pages 695 and 696.
+
+Hennessy and Patterson sixth edition, appendix B: the three Cs in section B.3, page B-23; multi-level A M A T on page B-31; exercise B.1 on page B-60; exercises B.8 and B.9 on page B-64.
+
+Then the other readings in the order given in part nineteen: Hennessy and Patterson chapter 2; Stallings chapters 4 and 5; Guntheroth chapter 2; Drepper sections 2, 3 and 6; Bakhvalov chapters 3 and 8; Herlihy appendix B, exercises B.3 and B.4. The worked solutions are in list L08.
+
+Support part five. The self-test. Ten questions, each with a pause cue.
+
+Question 1. A cache has 16 kilobytes, 4 ways, 32-byte blocks and 32-bit addresses. What are S, s, b and t?
+
+Pause here and answer before you go on.
+
+Answer. S equals 16,384 divided by 4 times 32, which is 128; s equals 7; b equals 5; t equals 32 minus 12, which is 20.
+
+Question 2. In the direct-mapped cache of the book's simulation, 4 sets of 2-byte blocks, why does the fifth read, address 0, miss, and what kind of miss is it?
+
+Pause here and answer before you go on.
+
+Answer. Address 8, block 4, was placed in set 0 and evicted block 0. It is a conflict miss: a fully associative 4-line cache would still hold block 0.
+
+Question 3. In worked example 3, why is the last access a capacity miss and not a conflict miss?
+
+Pause here and answer before you go on.
+
+Answer. Five distinct blocks had been touched and the cache has four lines; a fully associative L R U cache evicts block 1 at step 6 and also misses.
+
+Question 4. In dot prod, what padding fixes the thrashing and what miss count results?
+
+Pause here and answer before you go on.
+
+Answer. Declaring x with 12 floats moves y to address 48, into the other set: 4 misses in 16 references.
+
+Question 5. What makes a dirty line expensive in a thrashing cache?
+
+Pause here and answer before you go on.
+
+Answer. Its eviction adds a write-back on top of the fetch, doubling the miss cost; in worked example 8 case d, 100 times one minus 4 over L extra cycles per iteration.
+
+Question 6. Why is a 50 per cent local L2 miss rate not alarming?
+
+Pause here and answer before you go on.
+
+Answer. L1 has already absorbed the easy accesses; the global L2 rate, r L1 times r L2, is what matters, 2 per cent in Hennessy and Patterson's example.
+
+Question 7. For homework 6.37 with N equal to 64, why does the column sum miss on every access?
+
+Pause here and answer before you go on.
+
+Answer. A row is 16 blocks and the cache has 256 sets, so rows 16 apart share a set; rows i plus 16, i plus 32 and i plus 48 evict row i's block before the walk returns.
+
+Question 8. Why do the j k i and k j i orders slow down so sharply at n equal to 512?
+
+Pause here and answer before you go on.
+
+Answer. Their column walks step by 4,096 bytes, a power of two, so the column elements crowd into the same few sets: conflict misses on top of capacity misses.
+
+Question 9. Name two reasons why a measured column traversal penalty is not pure cache misses.
+
+Pause here and answer before you go on.
+
+Answer. T L B misses, since a stride of 8 n bytes touches a new page per access once n is at least 512; and prefetching, which hides part of the cost of a miss. Frequency scaling and noise also move the times.
+
+Question 10. Which fields of the address do you need to know to decide whether two addresses compete for the same set of this machine's L1 data cache?
+
+Pause here and answer before you go on.
+
+Answer. Bits 11 down to 6; addresses 4,096 bytes apart share a set, and at most 8 of them fit.
+
+Support part six. The glossary. One sentence per term.
+
+Block: the fixed-size unit of data that moves between two levels of the hierarchy, 64 bytes for the caches on x86-64.
+
+Line: the cache's container for one block, made of a valid bit, a tag and the block.
+
+Set: a group of E lines among which a block may be placed.
+
+Tag: the high address bits stored with a line to tell apart the blocks that map to the same set.
+
+Set index: the middle s bits of an address, which select the set.
+
+Block offset: the low b bits of an address, which select bytes within the block.
+
+Valid bit: the bit saying whether a line holds a real block.
+
+Dirty bit: the bit saying that a write-back line has been modified and must be written out on eviction.
+
+Direct-mapped cache: a cache with one line per set.
+
+Set-associative cache: a cache with E lines per set, more than one but fewer than all.
+
+Fully associative cache: a cache with a single set holding every line.
+
+Hit: a reference whose block is in the cache.
+
+Miss: a reference whose block must be fetched from the next level.
+
+Compulsory miss: the first reference ever to a block.
+
+Capacity miss: a miss that a fully associative L R U cache of the same size would also suffer.
+
+Conflict miss: a miss that a fully associative L R U cache of the same size would avoid.
+
+Thrashing: repeated mutual eviction of blocks that map to the same set.
+
+Working set: the blocks a program phase touches repeatedly.
+
+L R U: least recently used, the replacement policy that evicts the line unused for longest.
+
+Temporal locality: the tendency to reference the same address again soon.
+
+Spatial locality: the tendency to reference nearby addresses soon.
+
+Stride-k pattern: a scan that visits every k-th element of a contiguous array.
+
+Write-through: a policy that passes every write to the next level immediately.
+
+Write-back: a policy that writes a modified block to the next level only on eviction.
+
+Write-allocate: a policy that loads the block into the cache on a write miss.
+
+Miss rate: the fraction of references that miss.
+
+Hit time: the time to deliver a cached word to the CPU.
+
+Miss penalty: the additional time a miss costs.
+
+A M A T: the average memory access time, hit time plus miss rate times miss penalty.
+
+Local miss rate: the misses of a level divided by the accesses that reach it.
+
+Global miss rate: the misses of a level divided by all CPU accesses.
+
+Blocking, or tiling: restructuring loops to work on sub-matrices that fit in the cache together.
+
+Memory mountain: a plot of read throughput against working-set size and stride.
+
+Prefetcher: hardware that detects sequential or constant-stride streams and fetches lines ahead of use.
+
+Pointer chasing: a traversal whose next address comes from the current load, which serialises the loads.
+
+T L B: the translation lookaside buffer, a small cache of page translations.
+
+False sharing: threads writing different variables in the same cache line, which bounces the line between cores.
+
+Array of structs: a layout storing whole records one after another.
+
+Struct of arrays: a layout storing each field in its own contiguous array.
+
+Support part seven. The whole topic in five lines.
+
+One: memory is a hierarchy of caches, and it is fast only because programs reuse data and touch neighbours.
+
+Two: a cache splits every address into tag, set and offset; addresses a multiple of S times B apart compete for one set.
+
+Three: every miss is compulsory, capacity or conflict, and you decide which by asking whether a fully associative cache of the same size would hit.
+
+Four: A M A T equals hit time plus miss rate times miss penalty, so misses, not instructions, rank the six matrix-multiply orders, about 15-fold apart on this machine.
+
+Five: write stride-1 loops over contiguous data, avoid power-of-two strides, tile when reuse is spread out, and measure on your own machine before believing any ratio.

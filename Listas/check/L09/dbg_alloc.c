@@ -1,4 +1,4 @@
-/* L09 original exercise: a debugging allocator on top of malloc (CS 61 Pset 1 shape).
+/* L09: a debugging allocator on top of malloc (CS 61 Pset 1 shape), used in the solution of Q11.
    Detects invalid (wild) frees, double frees, boundary writes and leaks without ever
    reading memory that has been returned to the underlying allocator.
    Build: gcc -std=c17 -O2 -Wall dbg_alloc.c -o dbg_alloc */

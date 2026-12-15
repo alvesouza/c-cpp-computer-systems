@@ -1,0 +1,205 @@
+Class 10. Exceptions, the Kernel and Virtual Memory. File 1 of 6: Part one, motivation; Part two, exceptions and the kernel; and Part three, the formal setup of virtual memory.
+
+Class 10. Exceptions, the Kernel and Virtual Memory. A narrated listening version.
+
+C and C plus plus through Computer Systems.
+
+How to listen.
+
+This is the listening version of class 10. It is built from the final class 10 slide deck and the unit rules file for exceptions, the kernel and virtual memory. It carries every mechanism, every derivation, every observed number, all six worked examples and all four in-class exercises. Nothing is shown; everything is said.
+
+The body has ten parts, in the order of the deck. Part one, motivation: many programs, one physical memory, and two observed programs. Part two, exceptions and the kernel: the four classes, the system call path, error handling and context switches. Part three, virtual memory, the formal setup: address spaces, pages, page tables, hits and faults, and virtual memory as a tool. Part four, the translation mechanism: the basic split, multi-level tables, x86-64's four levels, canonical addresses, the page table entry and its bits, the TLB, and how caches and translation run in parallel. Part five, the Linux view: areas, the page-fault handler, memory mapping, copy-on-write fork, execve, mmap, and an observed fault that is handled and restarted. Part six, six worked examples. Part seven, measuring virtual memory. Part eight, pitfalls. Part nine, the in-class exercises. Part ten, the wrap-up: the lab, the readings, the self-check questions, the summary and the next class.
+
+Then come the support parts: pitfalls said as error and correction, a spoken fact sheet, the routines described in words, the reading route and exercises, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+The whole narration runs about two hours and twenty minutes at an ordinary speaking pace, so it also comes as six separate files, one per major part of the class. File one holds parts one to three. File two holds part four. File three holds part five. File four holds part six. File five holds parts seven to ten. File six holds the support parts.
+
+Math is spoken in words. Code and assembly are never read aloud; you hear the order of operations instead: what the routine takes, the steps in sequence, and the one trap. Hexadecimal values are spelled in words, digit by digit, after the word hex. Register names are said as letters, like R A X.
+
+Three scope rules from the deck. First, the observed programs ran on this course's Windows x86-64 machine, compiled with MSYS2 GCC 15.2 at optimisation level two; their numbers are quoted exactly as printed. Second, anything that needs Linux, such as the raw system call, the mmap examples, strace, perf and getrusage, is described, not run here, because the MinGW toolchain has no POSIX memory-mapping or system-call headers; you run those on Linux or WSL2. Third, the TLB timing harness runs here, but the deck deliberately quotes no times from it: measure it yourself, on the machine you care about, with the threats in part seven controlled.
+
+Part one. Motivation.
+
+This part covers the opening frames: the agenda, where the class sits in the course, the learning goals, the problem that virtual memory solves, and two programs observed on this machine.
+
+Where this sits. In class 09, the allocator asked for memory with sbrk and mmap. Who answers? This class does: the kernel, through exceptions, system calls, and the page tables that give each process its own address space. Next, in class 11, come processes, signals and the shell, built on fork, exec and wait.
+
+The model courses. Harvard CS 61, Unit 3, the kernel unit, reads CS APP, the textbook Computer Systems: A Programmer's Perspective, sections 1.7, 8.1 to 8.3, 9 to 9.3, and 9.5 to 9.8, and sets Pset 3a, WeensyOS, and Pset 3b, Fork. Carnegie Mellon's 15-213 covers the same ground in its exceptional control flow and virtual memory lectures, CS APP sections 8.1 and 9.1 to 9.8. Brown's CSCI 0300 uses the same WeensyOS codebase in its Lab 4 and Project 4, with a public schedule.
+
+The learning goals. By the end of this class you can do seven things. One, classify exceptions as interrupt, trap, fault or abort, and say where control returns. Two, trace a system call on x86-64 Linux from the syscall instruction to the return value and errno. Three, explain virtual addressing: pages, page tables, page table entries, page hits and page faults. Four, translate an address by hand, both on CS APP's small system with a TLB, a page table and a cache, and through x86-64's four-level table. Five, reason about the TLB: what it caches, its reach, and what a miss costs. Six, explain how the kernel handles a fault, how copy-on-write makes fork cheap, and use mmap. Seven, measure virtual memory behaviour, meaning fault counts and TLB misses, and name the threats to such measurements.
+
+The problem: many programs, one physical memory. Four observations set it up. Every program is linked as if it owned the machine: code near the bottom, stack near the top, the same addresses in every copy. Now run three of them at once. Who gets address hex four zero one zero zero zero? Third, one buggy or hostile program must not read or overwrite another's memory, or the kernel's. Fourth, together they may want more memory than the machine has.
+
+The picture on the slide shows three processes, A, B and C, each believing it owns addresses from zero up to 2 to the 48. Arrows run from each process to scattered blocks of DRAM, two blocks each, and one of process C's arrows is dashed, going to a block that lives on disk or swap.
+
+The key idea: give each process a private virtual address space, and let hardware translate every address through a per-process map that only the kernel can change.
+
+Observed: the address space of a process on this machine. A small program, vminfo dot c, kept in the scratch folder and compiled as C 17 at optimisation level two with MSYS2 GCC 15.2 on Windows x86-64, asks Windows for its system information and then prints the addresses of the code, two globals, a heap block, a VirtualAlloc block, a system library, and a local variable. Each address is also split into four 9-bit table indices and the page offset.
+
+What it printed. The page size is 4096 bytes. The allocation granularity is 65536. The large page minimum is 2097152 bytes, which is 2 mebibytes. The user virtual address range runs from hex one zero zero zero zero up to hex seven f f f, f f f e, f f f f; that is, just below 2 to the 47.
+
+Then the seven addresses with their indices, given as the level four, level three, level two and level one index, and the offset.
+
+The function main, in the code, sits at hex seven f f seven, eight a zero three, eight eight five zero. Its indices are L4 255, L3 478, L2 80, L1 56, offset hex eight five zero.
+
+The initialised global sits at hex seven f f seven, eight a zero three, nine zero zero zero: L4 255, L3 478, L2 80, L1 57, offset zero.
+
+The zero-initialised global sits at hex seven f f seven, eight a zero three, e zero three zero: L4 255, L3 478, L2 80, L1 62, offset hex zero three zero.
+
+A malloc of 32 bytes returned hex two one a, two a a c, two four four zero: L4 4, L3 104, L2 341, L1 194, offset hex four four zero.
+
+The VirtualAlloc block sits at hex two one a, two a d three, zero zero zero zero: L4 4, L3 104, L2 342, L1 304, offset zero.
+
+The system library kernel32 dot dll is loaded at hex seven f f eight, seven f six c, zero zero zero zero: L4 255, L3 481, L2 507, L1 192, offset zero.
+
+And a local on the stack sits at hex seven eight, a eight one f, f c six c: L4 0, L3 482, L2 320, L1 511, offset hex c six c.
+
+Two readings follow. Pages are 4096 bytes, and the largest user address is just below 2 to the 47: user space is the lower half of a 48-bit space. And a second run printed the same code and library addresses but a different heap, at hex two three two, c two a three, two four four zero, and a different stack, at hex four six, nine one nine f, f seven four c. The layout is randomised from run to run: address space layout randomisation, or ASLR.
+
+Observed: memory you were given is not memory you have. A second program, faults dot c, commits 1000 pages with VirtualAlloc, then writes one byte per page, twice, reading the process's page-fault counter, which Windows reports through GetProcessMemoryInfo, around each step.
+
+The order of operations is this. Read the fault counter. Reserve and commit 1000 pages of read-write memory. Read the counter again. Loop over the pages, storing the value 1 into the first byte of each page: the first touch. Read the counter. Loop again, storing the value 2 into the same bytes: the second touch. Read the counter a last time. The pointer is declared volatile so the compiler keeps every store.
+
+Three runs on this machine, compiled at optimisation level two and linked with the process status library, printed the following. Faults during VirtualAlloc: 2, then 2, then 0. Faults during the first touch of the 1000 pages: 1002, then 1021, then 1008. Faults during the second touch: 0, 0 and 0.
+
+The reading. Allocating is almost free. The first touch of each page costs one fault. The second touch costs none. The few extra faults are the process's own other activity. This class explains each of those 1000 faults: who raises it, who handles it, and why the store then succeeds.
+
+You should be able to state the problem virtual memory solves in four sentences; to read the vminfo output and say why user addresses end just below 2 to the 47; to say what ASLR changed between the two runs and what it did not change; and to explain the faults dot c result: about one fault per page on the first touch, zero on the second.
+
+Part two. Exceptions and the kernel.
+
+This part covers CS APP sections 8.1 to 8.3 and 8.2.4 to 8.2.5: why a kernel needs hardware help, the definition of an exception and the exception table, how an exception differs from a procedure call, the four classes, the Linux exception numbers, the system call path, the system call table, error handling, and the timer interrupt and context switches.
+
+Why a kernel? Protection needs hardware help. Processes must not read each other's memory, touch devices directly, or stop the scheduler. Software alone cannot enforce this; the CPU has to.
+
+The CPU runs in user mode or kernel mode. CS APP section 8.2.4 describes a mode bit in a control register. Privileged instructions, such as loading the page-table base register C R 3, disabling interrupts, or talking to devices, fault in user mode.
+
+The only ways into kernel mode are exceptions: the hardware jumps to a handler the kernel registered at boot. And the kernel is not a process. It is code that runs on behalf of processes, entered through those gates.
+
+The key idea: isolation is built from two hardware pieces. A mode bit that guards privileged instructions, and an MMU, the memory management unit, that checks every memory access against page tables only the kernel can change.
+
+Definition: exception, and exception table. An exception is an abrupt change in control flow in response to a change in processor state, called an event; this is CS APP section 8.1. Each event type has an exception number, k. Some numbers are fixed by the processor, such as the divide error and the page fault; others are assigned by the kernel, such as system calls and device interrupts.
+
+At boot the kernel fills an exception table: entry k holds the address of handler k. A special register holds the table's base. On event k, the processor makes an indirect call through entry k.
+
+The diagram shows the address computation. The table base register and the exception number k meet at an adder; k is first multiplied by 8, the size of an entry. The sum selects entry k in the exception table, and that entry points to handler k, which is kernel code.
+
+On x86-64, the table is the IDT, the interrupt descriptor table. The syscall instruction has its own fast entry point, stored in a model-specific register.
+
+An exception is like a procedure call, except in four ways, which CS APP section 8.1.1 lists. First, the pushed return address is either the current instruction or the next one, depending on the class. Second, the processor also pushes the state needed to resume; on x86-64 that includes the flags register, among others. Third, when control passes from user to kernel, all of this goes on the kernel's stack, not the user stack. Fourth, the handler runs in kernel mode, with full access to the machine.
+
+After the handler, a special return-from-interrupt instruction pops the state and restores user mode. On x86-64 that is i-ret-q, or sys-ret-q after a syscall.
+
+The pitfall on this frame: the user stack pointer may be anything, even garbage, when the exception happens. The kernel never trusts it, which is why it switches stacks first.
+
+The four classes of exceptions, from CS APP section 8.1.2. Take them one at a time, in five dimensions: the class, its cause, whether it is synchronous, where it returns, and an example.
+
+An interrupt is caused by an input or output device or the timer. It is asynchronous. It returns to the next instruction. Examples: a timer tick, a packet arriving at the network card.
+
+A trap is intentional, requested by the program. It is synchronous. It returns to the next instruction. The example is the syscall instruction.
+
+A fault is a maybe-recoverable error. It is synchronous. It returns to the same instruction, or the process is aborted. Examples: a page fault, a protection fault.
+
+An abort is a fatal hardware error. It is synchronous. It never returns. The example is a machine check.
+
+Three consequences. A page fault that the kernel fixes, by loading the page, re-executes the faulting instruction: the program never notices. A fault the kernel cannot fix becomes a signal to the process, SIGSEGV or SIGFPE, which is class 11's topic. And the timer interrupt is what lets the kernel take the CPU back and switch processes.
+
+Where control returns: the four shapes. The slide draws, for each class, the current instruction, the next instruction, and a handler box. For an interrupt, the device signals a pin, the processor notices after the current instruction ends, runs the handler, and returns to the next instruction. For a trap, the current instruction is the syscall itself; the handler returns to the next instruction. For a fault, the handler returns to the current instruction to retry it, or, along a dashed path, aborts. For an abort, the handler hands control to an abort routine and never comes back.
+
+So: interrupts and traps return to the next instruction, because the interrupted instruction completed, in the interrupt case, or was itself the request, in the trap case. A fault returns to the current instruction, which runs again; that is how demand paging stays invisible. And an abort never returns to the program.
+
+Exceptions on x86-64 Linux, from CS APP figure 8.9 and section 8.1.3. Five rows. Exception number 0 is the divide error, a fault; Linux does not recover, and the shell reports Floating exception. Number 13 is the general protection fault, a fault; no recovery, and the shell reports Segmentation fault. Number 14 is the page fault, a fault; Linux maps the page and restarts the instruction. Number 18 is the machine check, an abort; it never returns to the program. Numbers 32 to 255 are defined by the operating system, as interrupts or traps: device interrupts and system calls.
+
+Numbers 0 to 31 are defined by Intel and identical on every x86-64 system; 32 to 255 are chosen by the operating system, for up to 256 types in all. Exception 14 is the one this class lives on: most page faults are normal events, not errors.
+
+The system call path on x86-64 Linux. This frame is described, not run here.
+
+The deck shows two listings. The first writes a message to standard output without the C library, in the spirit of CS APP figure 8.11. In order: load the system call number for write, which is 1, into register R A X. Load the first argument, the file descriptor 1, into R D I. Load the address of the message buffer, relative to the instruction pointer, into R S I. Load the byte count into R D X. Execute syscall, which traps into the kernel. On return, R A X holds the number of bytes written, or a negative error number.
+
+The second listing does the same from C, through the generic syscall library function, passing the write number, descriptor 1, a three-byte string, and the count 3.
+
+The register convention. The system call number goes in R A X. The arguments go in R D I, R S I, R D X, R 10, R 8 and R 9, in that order. R 10 replaces R C X, the register an ordinary function call would use for the fourth argument, because the syscall instruction itself overwrites R C X.
+
+On return, R C X and R 11 are destroyed, and R A X holds the result. A value from minus 4095 to minus 1 is minus errno; this is CS APP section 8.1.3. The libc wrapper stores the positive error number in errno and returns minus 1.
+
+Two tools and a scope note. strace, run on a program, shows every system call it makes. And there is no POSIX here: MinGW has no system-call header, so you run this on Linux or WSL2.
+
+Inside the kernel: from syscall to the handler. The diagram is a pipeline of five boxes. The syscall instruction, in user mode. Then the entry stub, which saves the registers and switches to the kernel stack. Then the dispatch, which indexes a table by the number in R A X. Then the handler itself, for example sys write. Then the result goes in R A X and sys-ret returns to user mode.
+
+Three facts about it. The number in R A X is an index into the kernel's system-call table, a jump table separate from the exception table; CS APP section 8.1.3 describes it, and Love, chapter 5, calls it sys call table. The kernel validates every argument: a file descriptor that is open, a buffer that lies in user memory and is readable. A bad pointer gives minus E-FAULT, not a kernel crash. Invalid numbers return minus E-NO-SYS. Numbers are part of the application binary interface, and they never change meaning.
+
+Linux x86-64 system-call numbers, from CS APP figure 8.10. Sixteen entries. Number 0, read, read a file. 1, write, write a file. 2, open, open a file. 3, close, close a file. 4, stat, get information about a file. 9, mmap, map a memory page to a file. 12, brk, reset the top of the heap. 32, dup2, copy a file descriptor. 33, pause, suspend until a signal. 37, alarm, schedule an alarm signal. 39, getpid, get the process ID. 57, fork, create a process. 59, execve, execute a program. 60, underscore exit, said "exit", terminate the process. 61, wait4, wait for a process. 62, kill, send a signal.
+
+Today, 9, mmap, and 12, brk, are how class 09's allocator gets pages. Class 11 uses 57, 59, 61 and 62. Windows has system calls too, but their numbers are private and change between builds; programs call documented library functions, such as VirtualAlloc, instead.
+
+System-call error handling, CS APP section 8.3. The deck shows two routines. The first, unix error, takes a message; it prints the message and the text for the current errno to standard error, then exits. The second, a capitalised Fork wrapper, calls fork, and if the result is negative calls unix error with the message Fork error; otherwise it returns the process ID.
+
+Three rules. Every system-level call can fail, so check every return value; CS APP's convention is a capitalised wrapper, Fork, Mmap and so on, that checks and exits. Errno is only meaningful right after a call that reported failure; a successful call may leave any value in it. And the Windows analogue: functions return false or a null pointer, and the reason comes from GetLastError.
+
+The timer interrupt and context switches, CS APP section 8.2.5. The timeline on the slide has three rows: process A, the kernel, and process B. Process A runs user code. It makes a read system call, a trap, and control drops into the kernel. The read must wait for the disk, so the kernel switches to process B, which runs its own user code. Later a disk interrupt arrives; control enters the kernel again, which switches back to process A, and A continues its user code.
+
+A context switch saves A's context, meaning its registers, its kernel stack, and its page-table base, restores B's, and passes control to B. It happens inside the kernel, after a trap that must wait, such as a read from disk, or after an interrupt, such as the timer or the disk finishing. Restoring B's context includes loading B's page-table base into C R 3: the switch of address space. That is where the TLB story starts.
+
+You should be able to say why protection needs a mode bit and an MMU; define an exception, an exception number and the exception table; list the four ways an exception differs from a procedure call; classify interrupts, traps, faults and aborts by cause, synchrony and return point; name exceptions 0, 13, 14 and 18; state the system call register convention and why R 10 replaces R C X; explain minus errno versus minus 1 and errno; and say what a context switch saves and restores, including C R 3.
+
+Part three. Virtual memory: the formal setup.
+
+This part covers CS APP sections 9.1 to 9.5: physical and virtual addressing, address spaces, pages and their three states, page tables, hits and faults, a page fault step by step, locality and the working set, and virtual memory as a tool for memory management and protection.
+
+Physical and virtual addressing, sections 9.1 and 9.2. With physical addressing, the CPU sends the address straight to DRAM; early PCs and embedded controllers work this way. With virtual addressing, the CPU issues a virtual address, the MMU translates it to a physical address, using a table in memory managed by the kernel.
+
+An address space is an ordered set of addresses: zero, one, and so on up to N minus 1. A virtual space with n-bit addresses has N equals 2 to the n addresses; physical memory has M equals 2 to the m bytes. Each byte has one physical address, and it may have several virtual addresses, in one process or many.
+
+On x86-64, n equals 48, which gives 256 tebibytes of virtual space. CS APP section 9.7 quotes a 52-bit physical space for the Core i7.
+
+The figure draws two pictures. Above, the CPU sends a physical address straight to DRAM. Below, the CPU sends a virtual address to the MMU, the MMU sends a physical address to DRAM, and the MMU consults a page table that itself lives in DRAM.
+
+Pages and their three states, section 9.3. Conceptually, virtual memory is an array of N bytes on disk; DRAM caches it in blocks of P equals 2 to the p bytes. These blocks are virtual pages, and in DRAM, physical pages, also called frames.
+
+At any time each virtual page is in one of three states. Unallocated: no data, and it takes no space. Cached: allocated, and in DRAM. Uncached: allocated, but only on disk.
+
+The DRAM cache is fully associative, write-back, and uses large pages, because a miss, which means a disk read, is very expensive.
+
+The figure lists seven virtual pages. Virtual pages 0 and 3 are unallocated. Pages 1, 4 and 6 are cached, mapped to physical pages 2, 0 and 3 respectively. Pages 2 and 5 are uncached.
+
+Page tables, page table entries, hits and faults. A page table is an array of page table entries, PTEs, one per virtual page, in DRAM. A PTE holds a valid bit, a physical page number or a disk address, and permission bits.
+
+A page hit happens when the PTE is valid: the MMU forms the physical address from the physical page number and the offset. A page fault happens when the PTE is invalid: exception 14, to the kernel.
+
+The figure shows six PTEs. Virtual page 0: valid, physical page 3. Virtual page 1: invalid, null. Virtual page 2: valid, physical page 0. Virtual page 3: invalid, on disk. Virtual page 4: valid, physical page 5. Virtual page 5: invalid, on disk. A null PTE, like virtual page 1, is an unallocated page; on disk means allocated but uncached.
+
+Demand paging means nothing is loaded until it is touched. That is exactly the 1000 faults of faults dot c.
+
+A page fault, step by step, from CS APP sections 9.3.4 and 9.3.5. Six steps.
+
+Step one. The program loads from virtual page 3. The MMU reads its PTE: the valid bit is 0. Page fault.
+
+Step two. The kernel's handler picks a victim frame, say physical page 3, which holds virtual page 4.
+
+Step three. If virtual page 4 is dirty, meaning modified, the kernel writes it back to disk first.
+
+Step four. It marks virtual page 4's PTE invalid; that page is now on disk.
+
+Step five. It reads virtual page 3 from disk into physical page 3, and sets virtual page 3's PTE: valid, physical page number 3.
+
+Step six. It returns from the exception. The same load runs again, and now it hits.
+
+Two definitions follow. Allocating a page, for example malloc growing the heap, only creates the page on disk and points a PTE at it; no frame yet. Swapping pages in and out is called paging; waiting until a miss to bring a page in is demand paging, which is what all modern systems do.
+
+Why it works: locality and the working set, section 9.3.6. At any time a program touches a smaller set of active pages: its working set, also called the resident set. After the first faults bring the working set in, accesses hit, and only the rare page change costs a fault.
+
+If the working set exceeds physical memory, pages are swapped in and out continuously. That is thrashing, and the program slows to the speed of the disk. The same logic applies one level up, to the TLB: a working set of pages larger than the TLB's reach misses there, as you will see later in this class.
+
+The key idea: virtual memory works for the same reason caches work, which is locality. And it fails the same way: a working set larger than the level that is supposed to hold it.
+
+Virtual memory as a tool for memory management and protection, sections 9.4 and 9.5.
+
+Management first. Separate page tables give separate spaces, and that buys four things. Linking: every program uses the same layout, code at the same place, the stack at the top. Loading: the loader just creates PTEs pointing at the file, and pages arrive on demand. Sharing: map the same frame, for example the C library's code, into many processes. Allocation: contiguous virtual pages can live in scattered frames.
+
+The diagram shows process i and process j, each with virtual pages 1 and 2. Process i maps to physical pages 2 and 7; process j maps to physical pages 7 and 10. Physical page 7, holding the C library, is shared between them.
+
+Protection. Each PTE carries permission bits; CS APP's example uses three, SUP, READ and WRITE. The MMU checks them on every access, and a violation is a fault.
+
+The deck's table, with illustrative values, gives three PTEs of process i. Virtual page 1, code: supervisor-only no, read yes, write no. Virtual page 2, data: supervisor-only no, read yes, write yes. A kernel page: supervisor-only yes, read yes, write yes.
+
+You should be able to define physical and virtual addressing and an address space with N equals 2 to the n; name the three states of a virtual page; say what a PTE holds and what a page hit and a page fault are; walk the six steps of a page fault, including the dirty write-back; define the working set and thrashing; and list the four management benefits of separate page tables and how permission bits give protection.

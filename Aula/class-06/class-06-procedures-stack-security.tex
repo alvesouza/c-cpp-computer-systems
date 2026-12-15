@@ -5,16 +5,63 @@
 \author{Self-study course}
 \date{}
 
+% captions for real tool output in this deck
+\newcommand{\realasm}{{\footnotesize gcc 15.2 \texttt{-O2 -mabi=sysv} (MSYS2), directives removed.}}
+\newcommand{\realasmo}[1]{{\footnotesize gcc 15.2 \texttt{#1 -mabi=sysv} (MSYS2), directives removed.}}
+\newcommand{\realrun}{{\footnotesize Real output, MSYS2 gcc 15.2 (MinGW-w64), Intel Core i7-9750H.}}
+\newcommand{\typlinux}{{\footnotesize Typical Linux output, not generated here.}}
+\newcommand{\simpl}{{\footnotesize Simplified (Linux ELF form), not compiler output.}}
+% stack cells for figures
+\tikzset{slot/.style={draw, minimum width=30mm, minimum height=5.2mm, inner sep=1pt, font=\ttfamily\scriptsize},
+         lbl/.style={font=\scriptsize}}
+% listings at 7pt: two-column frames hold ~44 characters per code line
+\lstset{basicstyle=\ttfamily\fontsize{7}{8.2}\selectfont}
+\lstdefinestyle{tiny}{basicstyle=\ttfamily\fontsize{6}{7}\selectfont}
+
 \begin{document}
 
 \frame{\titlepage}
 
+% ==================================================================
+% 1. OPENING
+% ==================================================================
+\begin{frame}{Agenda}
+\small
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{enumerate}
+  \item Motivation: an unchecked copy, a value that must survive a call, what a call costs
+  \item The run-time stack and stack frames (CS:APP \S3.7.1)
+  \item Control transfer: \texttt{call}, \texttt{ret} and \texttt{\%rip} (\S3.7.2)
+  \item Data transfer: System V argument and return registers; Windows x64 contrast (\S3.7.3)
+  \item Local storage on the stack and in registers; caller- vs callee-saved (\S3.7.4--3.7.5)
+  \item Recursion, frame by frame (\S3.7.6); alignment of \texttt{\%rsp}; red zone
+\end{enumerate}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{enumerate}\setcounter{enumi}{6}
+  \item Aggregates and floating-point values in procedures (\S3.8--3.9, \S3.11.2)
+  \item C++: virtual calls, multiple inheritance, \texttt{this} adjustment, thunks
+  \item Buffer overflow, code injection, ROP (\S3.10.3)
+  \item Defences: ASLR, NX, stack protector, \texttt{\_FORTIFY\_SOURCE} (\S3.10.4);
+        variable-size frames and \texttt{\%rbp} (\S3.10.5)
+  \item Empirical side: gdb, trap runs, ASan, checksec, fuzzing, call overhead
+  \item Pitfalls, in-class exercises, lab, readings
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
 \begin{frame}{Where this sits}
 \begin{itemize}
-  \item \textbf{Previous class (05):} registers, operands, arithmetic, branches, loops, switches.
+  \item \textbf{Previous class (05):} registers, operands, data movement, arithmetic,
+        condition codes, branches, loops, switches. Today assumes all of it; only
+        \texttt{push}/\texttt{pop} are recapped.
   \item \textbf{This class:} how functions call each other --- the run-time stack, the
-        System V calling convention, objects and virtual calls in assembly --- and how
-        attackers abuse the stack, and the defences.
+        System V calling convention, objects and virtual calls in assembly --- how attackers
+        abuse the stack, and the defences.
+  \item \textbf{Class 04 left us:} \texttt{this} adjustment and thunks under multiple
+        inheritance. They are here.
   \item \textbf{Next class (07):} compilation, linking and loading.
   \item \textbf{Model course:} Harvard CS 61, Unit 2 \emph{Assembly \& machine programming}
         (CS:APP3e \S3.7); CS:APP \S3.8--3.11 for data, security and floating point.
@@ -25,190 +72,733 @@
 
 \begin{frame}{Learning goals}
 \begin{enumerate}
-  \item Draw a stack frame and explain what \texttt{call}, \texttt{ret}, \texttt{push} and
-        \texttt{pop} do to \texttt{\%rsp} and memory.
+  \item Draw a stack frame and say what \texttt{call}, \texttt{ret}, \texttt{push} and
+        \texttt{pop} do to \texttt{\%rsp}, \texttt{\%rip} and memory.
   \item Apply the System V AMD64 convention: argument and return registers, caller- vs
-        callee-saved registers, stack alignment, red zone.
-  \item Explain why a local lives on the stack (address taken, too big, arrays) or only in a
-        register.
-  \item Trace a virtual call through the vptr and vtable at the instruction level.
-  \item Explain stack buffer overflows, code injection and return-oriented programming, and
-        what canaries, NX and ASLR each stop.
+        callee-saved registers, 16-byte stack alignment, red zone; name the Windows x64
+        differences.
+  \item Explain why a local lives on the stack (address taken, aggregate, out of registers)
+        or only in a register.
+  \item Trace a recursive function frame by frame, on paper and in gdb.
+  \item Trace a virtual call through the vptr and vtable, including \texttt{this}
+        adjustment and thunks.
+  \item Explain stack buffer overflows, code injection and ROP, and what ASLR, NX, canaries
+        and \texttt{\_FORTIFY\_SOURCE} each stop --- and what they miss.
   \item Contrast x86-64 procedure linkage with AArch64.
 \end{enumerate}
 \end{frame}
 
-\begin{frame}[fragile]{Motivation: one unchecked copy}
+\begin{frame}{The toolchain behind every listing in these slides}
+\small
+\begin{itemize}
+  \item Compiler: \textbf{gcc/g++ 15.2} from MSYS2, target \textbf{MinGW-w64} (Windows x64),
+        on an Intel Core i7-9750H. Every listing and program output was produced there unless it
+        is labelled \emph{simplified}, \emph{typical Linux output}, or a CS:APP figure.
+  \item Data model \textbf{LLP64}: \texttt{sizeof(long) == 4}. CS:APP's 64-bit \texttt{long} is
+        written \texttt{long long} (\texttt{i64}) in the sources compiled here.
+  \item Listings: \texttt{gcc -O2 -S -mabi=sysv -fno-asynchronous-unwind-tables -masm=att};
+        \texttt{-mabi=sysv} switches only the calling convention, to the one CS:APP uses.
+        \texttt{.def/.scl/.endef/.p2align/.globl/.seh\_*} directives removed; \texttt{\#}
+        comments added by hand.
+  \item Programs that \emph{run} call the Windows C runtime, so they are built with the default
+        Windows x64 ABI (or mark one function \texttt{sysv\_abi}).
+  \item Security on Windows differs in detail: the canary is the global
+        \texttt{\_\_stack\_chk\_guard} (Linux: \texttt{\%fs:40}); images are PE/COFF, not ELF.
+  \item Programs, listings, runs: \texttt{c06/src/} in the course build files.
+\end{itemize}
+\end{frame}
+
+% ==================================================================
+% 2. MOTIVATION
+% ==================================================================
+\begin{frame}[fragile]{Motivation (1): one unchecked copy}
 \begin{columns}[T]
 \begin{column}{0.45\textwidth}
 \begin{lstlisting}[language=C]
-/* Echo a line: classic and broken */
-void echo(void) {
-    char buf[8];      /* way too small */
-    gets(buf);        /* no length limit */
+/* Read input line and write it back */
+void echo()
+{
+    char buf[8]; /* Way too small! */
+    gets(buf);
     puts(buf);
 }
 \end{lstlisting}
+{\footnotesize CS:APP3e \S3.10.3, code before Figure 3.40.}
+\begin{lstlisting}[style=tiny]
+$ echo AAAAAAAAAAAAAAA  | ./echo_nosp   (15 chars)
+AAAAAAAAAAAAAAA
+returned normally
+$ echo AAAAAAAAAAAAAAAA | ./echo_nosp   (16 chars)
+                     (nothing printed; status 139: crash)
+\end{lstlisting}
+\realrun
+\end{column}
+\begin{column}{0.52\textwidth}
 \small
 \begin{itemize}
-  \item \texttt{gets} writes until newline, however long the line.
-  \item It was removed from the language in C11; \texttt{fgets} or
-        \texttt{getline} take a size.
+  \item \texttt{gets} writes until newline, however long the line. It was removed from
+        C11; \texttt{fgets} and \texttt{getline} take a size.
+  \item One more character turns ``works'' into ``crashes''. Why exactly 16 on this compiler
+        (and 24 in CS:APP)? Because of what sits next to \texttt{buf}: saved registers and
+        the \textbf{return address}.
+  \item A chosen line does not crash --- it redirects \texttt{ret}. The 1988 Internet worm
+        used exactly this bug in \texttt{fingerd} (CS:APP \S3.10.3).
+  \item To understand the attack and the defences we need the stack discipline that every
+        call follows.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Motivation (2): a value that must survive a call}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+i64 g(i64);
+i64 f(i64 x) { return x + g(x); }
+\end{lstlisting}
+\begin{itemize}\small
+  \item \texttt{x} arrives in a register. \texttt{g} also gets its argument in that register
+        and may overwrite any register it likes \dots
+  \item \dots{} yet \texttt{f} needs \texttt{x} after \texttt{g} returns.
+  \item Who saves \texttt{x}: \texttt{f} or \texttt{g}? Where? And how does \texttt{g} know
+        where to return to?
 \end{itemize}
 \end{column}
 \begin{column}{0.52\textwidth}
 \small
 \begin{itemize}
-  \item \texttt{buf} sits on the stack just below the saved registers and the
-        \textbf{return address} of \texttt{echo}.
-  \item A long enough line overwrites the return address; \texttt{ret} then jumps wherever
-        the attacker's bytes say.
-  \item The 1988 Internet worm spread partly through exactly this bug in the
-        \texttt{fingerd} daemon (CS:APP \S3.10.3).
-  \item To understand the attack and the defences we first need the stack discipline that
-        every call follows.
+  \item Separate compilation: \texttt{f} and \texttt{g} may be compiled years apart by
+        different compilers. They can only cooperate through a \textbf{contract} fixed in
+        advance --- the \emph{calling convention} of the ABI.
+  \item The contract answers: where arguments go, where results come back, which registers
+        survive a call, how the stack is laid out and aligned.
+  \item Today's answer for \texttt{f}: five instructions, one \texttt{push}/\texttt{pop}
+        pair (frame ``Callee-saved registers in action'').
 \end{itemize}
+\keyidea{A procedure call is a protocol between two pieces of code that never see each
+other's source.}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{The run-time stack}
-\begin{columns}[c]
-\begin{column}{0.47\textwidth}
-\centering
-\begin{tikzpicture}[font=\scriptsize, >=Stealth,
-  s/.style={draw, minimum width=34mm, minimum height=5.5mm}]
-  \node[s, fill=gray!10] (a) at (0,3.3) {\dots earlier frames \dots};
-  \node[s, fill=gray!20] (c1) at (0,2.75) {argument $n$ (if $n > 6$)};
-  \node[s, fill=gray!20] (c2) at (0,2.2) {argument 7};
-  \node[s, fill=warn!25] (ra) at (0,1.65) {return address};
-  \node[s, fill=accent!12] (sv) at (0,1.1) {saved registers};
-  \node[s, fill=accent!12] (lv) at (0,0.55) {local variables};
-  \node[s, fill=accent!12] (ab) at (0,0.0) {argument build area};
-  \node[anchor=east] at (ab.west) {\texttt{\%rsp}$\to$};
-  \draw[decorate, decoration={brace}] (1.85,3.0) -- (1.85,1.4) node[midway, right] {caller};
-  \draw[decorate, decoration={brace}] (1.85,1.37) -- (1.85,-0.27) node[midway, right] {callee};
-  \draw[->, thick] (-2.3,3.3) -- (-2.3,1.0) node[below, align=center] {lower\\addr.};
-\end{tikzpicture}
+\begin{frame}{Motivation (3): what does a call cost?}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+run & inline & direct call & indirect call\\
+\midrule
+1 & 0.609 & 1.573 & 2.015\\
+2 & 0.435 & 1.877 & 2.503\\
+3 & 0.493 & 1.922 & 2.312\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3em}
+{\footnotesize ns per iteration of \texttt{x = add1(x)}, median of 11 trials. Real, Core
+i7-9750H, Windows 11 (\texttt{c06/src/callbench.out}). Method and threats: Empirical side.}
 \end{column}
-\begin{column}{0.5\textwidth}
+\begin{column}{0.49\textwidth}
 \small
 \begin{itemize}
-  \item The stack grows toward \textbf{lower} addresses; \texttt{\%rsp} points to the
-        top element (lowest address in use).
-  \item Each active call owns a \emph{frame}; frames are created and destroyed in strict
-        LIFO order --- which is why recursion works.
-  \item Many frames are only partial: leaf functions with all variables in registers need
-        no frame at all besides the return address.
-  \item gcc normally uses \texttt{\%rsp}-relative addressing; \texttt{\%rbp} becomes a frame
-        pointer only when the frame size varies (VLA, \texttt{alloca}) or with
-        \texttt{-fno-omit-frame-pointer}.
+  \item The callee does one \texttt{add}. Calling it, instead of inlining it, cost
+        roughly 3--4$\times$ in these runs; calling through a pointer cost more again.
+  \item Where does the time go? \texttt{call} pushes, \texttt{ret} pops and predicts,
+        arguments move into fixed registers, the caller keeps live values in callee-saved
+        registers.
+  \item This is why compilers inline small functions, why virtual calls that cannot be
+        devirtualised cost more, and why \texttt{-O2} turns some recursion into loops.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{\texttt{call} and \texttt{ret}}
-\begin{columns}[T]
-\begin{column}{0.5\textwidth}
+% ==================================================================
+% 3. FORMAL SETUP
+% ==================================================================
+\begin{frame}{Recap from Class 05: \texttt{push}, \texttt{pop} and \texttt{\%rsp}}
+\begin{columns}[c]
+\begin{column}{0.52\textwidth}
 \footnotesize
 \begin{tabular}{@{}ll@{}}
 \toprule
 Instruction & Effect\\
 \midrule
-\texttt{call} \emph{label} & push address of next instruction;\\
-& \texttt{\%rip} $\leftarrow$ \emph{label}\\
-\texttt{call *}\emph{op} & same, target from register/memory\\
-\texttt{ret} & pop into \texttt{\%rip}\\
-\texttt{pushq} $S$ & \texttt{\%rsp -= 8}; $M[\texttt{\%rsp}] \leftarrow S$\\
-\texttt{popq} $D$ & $D \leftarrow M[\texttt{\%rsp}]$; \texttt{\%rsp += 8}\\
-\texttt{leave} & \texttt{movq \%rbp,\%rsp; popq \%rbp}\\
+\texttt{pushq} $S$ & \texttt{\%rsp} $\leftarrow$ \texttt{\%rsp} $-8$; $M_8[\texttt{\%rsp}] \leftarrow S$\\
+\texttt{popq} $D$ & $D \leftarrow M_8[\texttt{\%rsp}]$; \texttt{\%rsp} $\leftarrow$ \texttt{\%rsp} $+8$\\
+\texttt{subq \$n, \%rsp} & allocate $n$ bytes\\
+\texttt{addq \$n, \%rsp} & free $n$ bytes\\
 \bottomrule
 \end{tabular}
+\vspace{0.4em}
+\begin{itemize}
+  \item The stack grows toward \textbf{lower} addresses; \texttt{\%rsp} holds the address of
+        the top element.
+  \item Popping does not erase: the old bytes stay in memory until overwritten.
+\end{itemize}
+\end{column}
+\begin{column}{0.44\textwidth}
+\centering
+\begin{tikzpicture}[>=Stealth]
+  \node[slot, fill=gray!10] (a) at (0,2.1) {older data};
+  \node[slot, fill=gray!10] (b) at (0,1.58) {0x123};
+  \node[slot, fill=accent!15] (c) at (0,1.06) {0x456 (pushed)};
+  \node[slot, draw=gray!50, text=gray] (d) at (0,0.54) {(free)};
+  \node[lbl, anchor=east] at (c.west) {\texttt{\%rsp}$\to$};
+  \node[lbl] at (0,0.0) {after \texttt{pushq \%rax}};
+  \draw[->, thick] (2.0,2.2) -- (2.0,0.5) node[below, lbl, align=center] {lower\\addresses};
+\end{tikzpicture}
+
+{\footnotesize After CS:APP Figure 3.9 (\S3.4.4).}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Procedures: three mechanisms (CS:APP \S3.7)}
+\small
+A call of \texttt{Q} by \texttt{P} needs:
+\begin{enumerate}
+  \item \textbf{Passing control.} \texttt{\%rip} must be set to \texttt{Q}'s first
+        instruction on entry, and to the instruction after the call in \texttt{P} on return.
+  \item \textbf{Passing data.} \texttt{P} supplies arguments; \texttt{Q} returns a value.
+  \item \textbf{Allocating and deallocating memory.} \texttt{Q} may need space for locals on
+        entry, released before it returns.
+\end{enumerate}
+\vspace{0.3em}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\textbf{Design principle (CS:APP).} Implement only the mechanisms a given procedure needs:
+many leaf functions use no stack beyond the return address.
+\end{column}
+\begin{column}{0.48\textwidth}
+\textbf{The ABI.} The \emph{System V AMD64 psABI} (Linux, macOS, BSD) fixes registers,
+alignment and layout. Windows x64 is a different ABI on the same ISA.
+\end{column}
+\end{columns}
+\keyidea{The hardware gives only \texttt{call}, \texttt{ret} and a stack pointer.
+Everything else in this class is convention.}
+\end{frame}
+
+\begin{frame}{The run-time stack (CS:APP \S3.7.1, Figure 3.25)}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[>=Stealth, s/.style={slot, minimum width=36mm}]
+  \node[s, fill=gray!10] (a) at (0,3.6) {\dots{} earlier frames \dots};
+  \node[s, fill=gray!20] (c1) at (0,3.08) {argument $n$};
+  \node[s, fill=gray!20] (c0) at (0,2.56) {\dots};
+  \node[s, fill=gray!20] (c2) at (0,2.04) {argument 7};
+  \node[s, fill=warn!25] (ra) at (0,1.52) {return address};
+  \node[s, fill=accent!12] (sv) at (0,1.0) {saved registers};
+  \node[s, fill=accent!12] (lv) at (0,0.48) {local variables};
+  \node[s, fill=accent!12] (ab) at (0,-0.04) {argument build area};
+  \node[lbl, anchor=east] at (ab.west) {\texttt{\%rsp}$\to$};
+  \draw[decorate, decoration={brace, amplitude=4pt}] (1.9,3.34) -- (1.9,1.27) node[midway, right=4pt, lbl, align=left] {frame of\\caller \texttt{P}};
+  \draw[decorate, decoration={brace, amplitude=4pt}] (1.9,1.24) -- (1.9,-0.3) node[midway, right=4pt, lbl, align=left] {frame of\\callee \texttt{Q}};
+  \draw[->, thick] (-2.6,3.6) -- (-2.6,1.9) node[below, lbl, align=center] {lower\\addr.};
+\end{tikzpicture}
 \end{column}
 \begin{column}{0.47\textwidth}
 \small
 \begin{itemize}
-  \item The return address is ordinary data in ordinary memory. Nothing in the classic ISA
-        checks that \texttt{ret} pops the value that \texttt{call} pushed.
-  \item \texttt{jmp} to another function instead of \texttt{call} + \texttt{ret} is a
-        \emph{tail call}: the callee returns straight to our caller (we saw it in
-        \texttt{disp} and \texttt{callf}).
-  \item Processors predict returns with a small return-stack buffer; mismatched
-        \texttt{call}/\texttt{ret} pairs cost mispredictions.
+  \item Each active call owns a \textbf{frame}. Frames are created and destroyed in strict
+        LIFO order, matching call and return.
+  \item The return address is pushed by \texttt{P}'s \texttt{call}; CS:APP counts it in
+        \texttt{P}'s frame.
+  \item Arguments 7, 8, \dots{} sit just above the return address, in \texttt{P}'s argument
+        build area.
+  \item Every part is optional: a frame has only what the function needs.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{The System V AMD64 calling convention}
+\begin{frame}{Stack frames: precise definitions}
+\small
+\begin{itemize}
+  \item \textbf{Frame of a call:} the stack bytes from the return address of that call down to
+        \texttt{\%rsp} while the call is active (CS:APP puts the return address in the caller's
+        frame; the boundary is a convention, the bytes are the same).
+  \item \textbf{Leaf procedure:} calls nothing. If all its locals fit in registers it needs no
+        frame at all; its ``frame'' is the return address.
+  \item \textbf{Fixed-size frame:} size known at compile time. Locals are addressed as
+        $d(\texttt{\%rsp})$ with constant $d$. This is gcc's default at \texttt{-O1} and above.
+  \item \textbf{Variable-size frame:} size known only at run time (VLA, \texttt{alloca}).
+        Needs a \textbf{frame pointer} \texttt{\%rbp} as a fixed anchor (\S3.10.5).
+  \item \textbf{Stack alignment (System V):} \texttt{\%rsp} is a multiple of 16 at every
+        \texttt{call}; so on entry \texttt{\%rsp} $\equiv 8 \pmod{16}$.
+  \item \textbf{Red zone (System V):} the 128 bytes below \texttt{\%rsp}, which signal handlers
+        and the kernel will not clobber; leaf code may use them without moving \texttt{\%rsp}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Register classes in the System V ABI}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
 \small
 \begin{tabular}{@{}lp{0.62\textwidth}@{}}
 \toprule
-Item & Rule\\
+Class & Registers\\
 \midrule
-Integer/pointer arguments & \texttt{\%rdi}, \texttt{\%rsi}, \texttt{\%rdx}, \texttt{\%rcx}, \texttt{\%r8}, \texttt{\%r9}; the rest on the stack, 8-byte slots, argument 7 at \texttt{8(\%rsp)} on entry\\
-FP arguments & \texttt{\%xmm0}--\texttt{\%xmm7}\\
-Return value & \texttt{\%rax} (and \texttt{\%rdx}); FP in \texttt{\%xmm0}; large structs via a hidden pointer in \texttt{\%rdi}\\
-Callee-saved & \texttt{\%rbx}, \texttt{\%rbp}, \texttt{\%r12}--\texttt{\%r15} (and \texttt{\%rsp}): restore before returning\\
-Caller-saved & all other general registers and all \texttt{\%xmm}: a call may destroy them\\
-Alignment & \texttt{\%rsp} is a multiple of 16 at every \texttt{call} instruction\\
-Red zone & 128 bytes below \texttt{\%rsp} usable by leaf code without moving \texttt{\%rsp}\\
+Arguments 1--6 & \texttt{\%rdi \%rsi \%rdx \%rcx \%r8 \%r9}\\
+Return value & \texttt{\%rax} (second word \texttt{\%rdx})\\
+Callee-saved & \texttt{\%rbx \%rbp \%r12 \%r13 \%r14 \%r15} (and \texttt{\%rsp})\\
+Caller-saved & \texttt{\%rax \%rcx \%rdx \%rsi \%rdi \%r8}--\texttt{\%r11}\\
+FP args/return & \texttt{\%xmm0}--\texttt{\%xmm7} / \texttt{\%xmm0}\\
+FP saved & none: all \texttt{\%xmm} are caller-saved\\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{Callee-saved:} the callee must return with the value it found. If it wants
+        the register, it saves and restores it.
+  \item \textbf{Caller-saved:} the callee may destroy it. If the caller needs the value after
+        the call, the caller must keep it elsewhere.
+  \item The names describe \emph{who does the saving}, not who owns the value.
+\end{itemize}
+\end{column}
+\end{columns}
+\pitfall{``Callee-saved'' does not mean ``the caller saves it''. It means the caller may rely
+on it surviving.}
+\end{frame}
+
+% ==================================================================
+% 4. CORE: CONTROL TRANSFER
+% ==================================================================
+\begin{frame}{Control transfer: \texttt{call} and \texttt{ret} (CS:APP \S3.7.2)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\scriptsize
+\begin{tabular}{@{}ll@{}}
+\toprule
+Instruction & Effect\\
+\midrule
+\texttt{call} \emph{label} & push address of next instr.;\\
+& \texttt{\%rip} $\leftarrow$ \emph{label}\\
+\texttt{call *}\emph{operand} & same, target from register/memory\\
+\texttt{ret} & \texttt{\%rip} $\leftarrow$ pop\\
+\texttt{leave} & \texttt{movq \%rbp,\%rsp; popq \%rbp}\\
+\texttt{jmp} \emph{label} & tail call: nothing pushed\\
+\bottomrule
+\end{tabular}
+\vspace{0.3em}
+
+\textbf{Definition.} The \emph{return address} of a call is the address of the
+instruction immediately following the \texttt{call} in the caller.
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item The return address is ordinary data in ordinary writable memory. Nothing in the
+        classic ISA checks that \texttt{ret} pops the value \texttt{call} pushed.
+  \item \texttt{jmp} instead of \texttt{call}+\texttt{ret} is a \emph{tail call}: the callee
+        returns straight to our caller (we saw it in Class 05).
+  \item CPUs predict returns with a small return-stack buffer; unmatched
+        \texttt{call}/\texttt{ret} pairs mispredict.
+  \item \texttt{objdump} writes \texttt{callq}/\texttt{retq}; the \texttt{q} is optional.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{\texttt{call} and \texttt{ret} step by step (after CS:APP Figure 3.26)}
+\centering
+\begin{tikzpicture}[>=Stealth, s/.style={slot, minimum width=24mm}]
+  % before
+  \node[lbl, font=\small\bfseries] at (0,3.1) {(a) before \texttt{call Q}};
+  \node[s, fill=gray!10] at (0,2.5) {P's data};
+  \node[s, fill=gray!10] (t1) at (0,1.98) {P's data};
+  \node[lbl, anchor=east] at (t1.west) {\texttt{\%rsp}$\to$};
+  \node[lbl] at (0,1.2) {\texttt{\%rip} = \texttt{call Q} in P};
+  \node[lbl] at (0,0.8) {\texttt{\%rsp} $= S$};
+  % after call
+  \node[lbl, font=\small\bfseries] at (4.8,3.1) {(b) after \texttt{call Q}};
+  \node[s, fill=gray!10] at (4.8,2.5) {P's data};
+  \node[s, fill=gray!10] at (4.8,1.98) {P's data};
+  \node[s, fill=warn!25] (t2) at (4.8,1.46) {ret.\ addr $A$};
+  \node[lbl, anchor=east] at (t2.west) {\texttt{\%rsp}$\to$};
+  \node[lbl] at (4.8,0.8) {\texttt{\%rip} = Q's entry; \texttt{\%rsp} $= S-8$};
+  % after ret
+  \node[lbl, font=\small\bfseries] at (9.6,3.1) {(c) after \texttt{ret}};
+  \node[s, fill=gray!10] at (9.6,2.5) {P's data};
+  \node[s, fill=gray!10] (t3) at (9.6,1.98) {P's data};
+  \node[s, draw=gray!50, text=gray] at (9.6,1.46) {$A$ (stale)};
+  \node[lbl, anchor=east] at (t3.west) {\texttt{\%rsp}$\to$};
+  \node[lbl] at (9.6,0.8) {\texttt{\%rip} $= A$; \texttt{\%rsp} $= S$};
+  \draw[->, thick, accent] (1.4,2.75) -- (3.4,2.75) node[midway, above, lbl] {\texttt{call}};
+  \draw[->, thick, accent] (6.2,2.75) -- (8.2,2.75) node[midway, above, lbl] {\texttt{ret}};
+\end{tikzpicture}
+
+\vspace{0.4em}
+\small
+$A$ is the address of the instruction after the \texttt{call}. Between (b) and (c), \texttt{Q}
+may push and pop freely --- but must leave \texttt{\%rsp} $= S-8$ just before its \texttt{ret}.
+\end{frame}
+
+\begin{frame}[fragile]{A real return address, seen in gdb}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=tiny]
+Dump of assembler code for function rfact:
+   0x00007ff65a681450 <+0>:  mov    $0x1,%eax
+   0x00007ff65a681455 <+5>:  cmp    $0x1,%rdi
+   0x00007ff65a681459 <+9>:  jg     0x7ff65a68145c <rfact+12>
+   0x00007ff65a68145b <+11>: ret
+   0x00007ff65a68145c <+12>: push   %rbx
+   0x00007ff65a68145d <+13>: mov    %rdi,%rbx
+   0x00007ff65a681460 <+16>: lea    -0x1(%rdi),%rdi
+   0x00007ff65a681464 <+20>: call   0x7ff65a681450 <rfact>
+   0x00007ff65a681469 <+25>: imul   %rbx,%rax
+   0x00007ff65a68146d <+29>: pop    %rbx
+   0x00007ff65a68146e <+30>: ret
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+(gdb) x/1gx $rsp      # at entry of the innermost call
+0x5ffd88:  0x00007ff65a681469
+\end{lstlisting}
+\realrun{} {\footnotesize gdb 16.3 batch session, \texttt{-O1 -g}; \texttt{=>} marker removed.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item The \texttt{call} at \texttt{+20} is 5 bytes long (\texttt{e8} + 32-bit
+        displacement), so the next instruction is at \texttt{+25}.
+  \item At entry of the inner call, the word at \texttt{\%rsp} is exactly that address,
+        \texttt{0x\dots469}: \texttt{call} pushed it.
+  \item The \texttt{call} target is encoded relative to \texttt{\%rip} (Class 05), so the
+        code works wherever ASLR loads it.
+  \item Full gdb session: Recursion section.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------- Worked example 1
+\begin{frame}[fragile]{Worked example 1: trace a call and two returns --- problem}
+{\footnotesize CS:APP3e Practice Problem 3.32, pp.~280--281 --- list L06, Q1.}
+\begin{columns}[T]
+\begin{column}{0.6\textwidth}
+\begin{lstlisting}[style=tiny]
+         Disassembly of last(long u, long v)
+         u in %rdi, v in %rsi
+  1     0000000000400540 <last>:
+  2       400540: 48 89 f8        mov    %rdi,%rax     L1: u
+  3       400543: 48 0f af c6     imul   %rsi,%rax     L2: u*v
+  4       400547: c3              retq                 L3: Return
+         Disassembly of first(long x)
+         x in %rdi
+  5     0000000000400548 <first>:
+  6       400548: 48 8d 77 01     lea    0x1(%rdi),%rsi  F1: x+1
+  7       40054c: 48 83 ef 01     sub    $0x1,%rdi       F2: x-1
+  8       400550: e8 eb ff ff ff  callq  400540 <last>   F3: Call last(x-1,x+1)
+  9       400555: f3 c3           repz retq              F4: Return
+ 10       400560: e8 e3 ff ff ff  callq  400548 <first>  M1: Call first(10)
+ 11       400565: 48 89 c2        mov    %rax,%rdx       M2: Resume
+\end{lstlisting}
+{\footnotesize Book listing (its second heading misprints \texttt{first} as \texttt{last};
+corrected here, as in the list).}
+\end{column}
+\begin{column}{0.37\textwidth}
+\small
+Starting with the call of \texttt{first(10)} by \texttt{main}, fill in, for each of M1, F1,
+F2, F3, L1, L2, L3, F4, M2, the PC and the values \emph{at the beginning} of the instruction
+of \texttt{\%rdi}, \texttt{\%rsi}, \texttt{\%rax}, \texttt{\%rsp}, \texttt{*\%rsp}.
+\vspace{0.4em}
+
+Given: M1 at \texttt{0x400560}, \texttt{\%rdi} $=10$, \texttt{\%rsp} $=$
+\texttt{0x7fffffffe820}.
+\vspace{0.4em}
+
+\textbf{Method.} \texttt{call}: push next PC, \texttt{\%rsp} $-8$. \texttt{ret}: pop,
+\texttt{\%rsp} $+8$. Everything else: as in Class 05.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 1: answer and interpretation}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lllllllll}
+\toprule
+Label & PC & Instr. & \texttt{\%rdi} & \texttt{\%rsi} & \texttt{\%rax} & \texttt{\%rsp} & \texttt{*\%rsp} & Description\\
+\midrule
+M1 & \texttt{0x400560} & \texttt{callq} & 10 & --- & --- & \texttt{0x7fffffffe820} & --- & Call \texttt{first(10)}\\
+F1 & \texttt{0x400548} & \texttt{lea} & 10 & --- & --- & \texttt{0x7fffffffe818} & \texttt{0x400565} & Entry of \texttt{first}\\
+F2 & \texttt{0x40054c} & \texttt{sub} & 10 & 11 & --- & \texttt{0x7fffffffe818} & \texttt{0x400565} & \\
+F3 & \texttt{0x400550} & \texttt{callq} & 9 & 11 & --- & \texttt{0x7fffffffe818} & \texttt{0x400565} & Call \texttt{last(9, 11)}\\
+L1 & \texttt{0x400540} & \texttt{mov} & 9 & 11 & --- & \texttt{0x7fffffffe810} & \texttt{0x400555} & Entry of \texttt{last}\\
+L2 & \texttt{0x400543} & \texttt{imul} & 9 & 11 & 9 & \texttt{0x7fffffffe810} & \texttt{0x400555} & \\
+L3 & \texttt{0x400547} & \texttt{retq} & 9 & 11 & 99 & \texttt{0x7fffffffe810} & \texttt{0x400555} & Return 99 from \texttt{last}\\
+F4 & \texttt{0x400555} & \texttt{repz retq} & 9 & 11 & 99 & \texttt{0x7fffffffe818} & \texttt{0x400565} & Return 99 from \texttt{first}\\
+M2 & \texttt{0x400565} & \texttt{mov} & 9 & 11 & 99 & \texttt{0x7fffffffe820} & --- & Resume \texttt{main}\\
 \bottomrule
 \end{tabular}
 \vspace{0.4em}
-
-Windows x64 differs: arguments in \texttt{rcx}, \texttt{rdx}, \texttt{r8}, \texttt{r9}, a
-32-byte ``shadow space'', different callee-saved set (Kusswurm; Fog's manual 5
-\emph{Calling conventions}).
+\small
+\begin{itemize}
+  \item Each \texttt{call} lowers \texttt{\%rsp} by 8 and leaves the next PC on top; each
+        \texttt{ret} undoes exactly that. \texttt{\%rsp} after M2 equals \texttt{\%rsp} before M1.
+  \item \texttt{\%rdi}/\texttt{\%rsi} keep \texttt{last}'s arguments after the returns: nobody
+        restores caller-saved registers.
+  \item Agrees with the book (p.~375; its F4 row misprints \texttt{repz repq}).
+\end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{Callee-saved registers in action}
+% ==================================================================
+% 4. CORE: DATA TRANSFER
+% ==================================================================
+\begin{frame}{Data transfer: argument registers (CS:APP \S3.7.3, Figure 3.28)}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\small
+\begin{tabular}{@{}lllllll@{}}
+\toprule
+Size & 1 & 2 & 3 & 4 & 5 & 6\\
+\midrule
+64 & \texttt{\%rdi} & \texttt{\%rsi} & \texttt{\%rdx} & \texttt{\%rcx} & \texttt{\%r8} & \texttt{\%r9}\\
+32 & \texttt{\%edi} & \texttt{\%esi} & \texttt{\%edx} & \texttt{\%ecx} & \texttt{\%r8d} & \texttt{\%r9d}\\
+16 & \texttt{\%di} & \texttt{\%si} & \texttt{\%dx} & \texttt{\%cx} & \texttt{\%r8w} & \texttt{\%r9w}\\
+8 & \texttt{\%dil} & \texttt{\%sil} & \texttt{\%dl} & \texttt{\%cl} & \texttt{\%r8b} & \texttt{\%r9b}\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.2em}
+{\footnotesize Columns: argument number. Mnemonic: ``\textbf{D}iane's \textbf{S}ilk
+\textbf{D}ress \textbf{C}osts \$\textbf{8}\textbf{9}''.}
+\end{column}
+\begin{column}{0.45\textwidth}
+\small
+\begin{itemize}
+  \item Integer and pointer arguments 1--6 go in these registers, using the sub-register that
+        matches the argument's size.
+  \item Arguments 7 and up go on the stack, in 8-byte slots, argument 7 lowest: at
+        \texttt{8(\%rsp)} on entry, just above the return address.
+  \item Return value: \texttt{\%rax}; 128-bit or two-word results use \texttt{\%rdx:\%rax}.
+  \item Floating-point arguments use \texttt{\%xmm0}--\texttt{\%xmm7}, counted separately
+        (\S3.11.2, later today).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Eight arguments: \texttt{proc} (CS:APP Figure 3.29)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+void proc(i64 a1, i64 *a1p, int a2, int *a2p,
+          short a3, short *a3p, char a4, char *a4p)
+{ *a1p += a1; *a2p += a2; *a3p += a3; *a4p += a4; }
+\end{lstlisting}
+\begin{lstlisting}
+proc:
+    movq  16(%rsp), %rax  # a4p (arg 8)
+    addq  %rdi, (%rsi)    # *a1p += a1
+    addl  %edx, (%rcx)    # *a2p += a2
+    movl  8(%rsp), %edx   # a4  (arg 7)
+    addw  %r8w, (%r9)     # *a3p += a3
+    addb  %dl, (%rax)     # *a4p += a4
+    ret
+\end{lstlisting}
+\realasm{} {\footnotesize (\texttt{i64} for \texttt{long}.)}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[>=Stealth]
+  \node[slot, fill=gray!10] at (0,1.56) {\dots};
+  \node[slot, fill=accent!15] (p8) at (0,1.04) {\texttt{a4p}};
+  \node[slot, fill=accent!15] (p7) at (0,0.52) {\texttt{a4} (+ 7 unused bytes)};
+  \node[slot, fill=warn!25] (ra) at (0,0) {return address};
+  \node[lbl, anchor=east] at (ra.west) {\texttt{\%rsp}$\to$};
+  \node[lbl, anchor=west] at (p8.east) {16};
+  \node[lbl, anchor=west] at (p7.east) {8};
+  \node[lbl, anchor=west] at (ra.east) {0};
+\end{tikzpicture}
+
+{\footnotesize Frame on entry, after CS:APP Figure 3.30.}
+\vspace{0.3em}
+\small
+\begin{itemize}
+  \item Same instructions as the book, reordered by the scheduler.
+  \item Operand sizes reveal the C types: \texttt{addq}/\texttt{addl}/\texttt{addw}/\texttt{addb}.
+  \item A \texttt{char} on the stack still takes a full 8-byte slot.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Return values: one register, two registers, or memory}
 \begin{columns}[T]
 \begin{column}{0.47\textwidth}
 \begin{lstlisting}[language=C]
-long g(long);
-long f(long x) { return x + g(x); }
+struct pair { i64 a, b; };      /* 16 bytes */
+struct big  { i64 a, b, c; };   /* 24 bytes */
+struct pair mkpair(i64 x) { return (struct pair){x, x+1}; }
+struct big  mkbig(i64 x)  { return (struct big){x, x+1, x+2}; }
+unsigned __int128 mul128(u64 a, u64 b)
+{ return (unsigned __int128)a * b; }
 \end{lstlisting}
-\begin{lstlisting}
-f:                    # gcc 15.2 -O2
-    pushq %rbx        # save caller's rbx
-    movq  %rdi, %rbx  # keep x
-    call  g           # g(x)
-    addq  %rbx, %rax  # g(x) + x
-    popq  %rbx        # restore
+\begin{lstlisting}[style=tiny]
+mkpair:                     mkbig:  # %rdi = hidden ptr
+    leaq  1(%rdi), %rax         leaq  1(%rsi), %rdx
+    movq  %rax, %rdx  # .b      movq  %rsi, (%rdi)
+    movq  %rdi, %rax  # .a      addq  $2, %rsi
+    ret                         movq  %rdi, %rax
+mul128:                         movq  %rdx, 8(%rdi)
+    movq  %rdi, %rax            movq  %rsi, 16(%rdi)
+    mulq  %rsi   # rdx:rax      ret
     ret
 \end{lstlisting}
+\realasm{} {\footnotesize Two columns; sources written with locals in the file.}
 \end{column}
 \begin{column}{0.5\textwidth}
 \small
 \begin{itemize}
-  \item \texttt{x} must survive the call, but \texttt{\%rdi} is caller-saved: \texttt{g} may
-        clobber it.
-  \item Choice: spill \texttt{x} to the stack, or park it in a callee-saved register. gcc
-        parks it in \texttt{\%rbx} --- which \texttt{f} must itself preserve for \emph{its}
-        caller, hence the push/pop.
-  \item Side effect: the \texttt{push} also moves \texttt{\%rsp} by 8, re-establishing
-        16-byte alignment for the \texttt{call} (on entry \texttt{\%rsp} $\equiv 8 \pmod{16}$
-        because of the return address).
+  \item Scalar: \texttt{\%rax}. Two-word result (\texttt{\_\_int128}, a 16-byte struct of
+        integers): low word \texttt{\%rax}, high word \texttt{\%rdx}.
+  \item Larger aggregates: the \emph{caller} allocates space and passes its address as a
+        hidden first argument in \texttt{\%rdi}; the visible \texttt{x} shifts to
+        \texttt{\%rsi}. The callee returns that address in \texttt{\%rax}.
+  \item C++ classes with a non-trivial copy constructor or destructor are always returned
+        through the hidden pointer (Itanium C++ ABI) --- this is where copy elision happens.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Locals that must live in memory}
+\begin{frame}[fragile]{Contrast: the same code under the Windows x64 ABI}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C]
+i64 g(i64);
+i64 f(i64 x) { return x + g(x); }
+i64 add7(i64 a, i64 b, i64 c, i64 d,
+         i64 e, i64 f_, i64 g_) { return a + g_; }
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+# -mabi=sysv                 # default (Windows x64)
+f:                           f:
+    pushq %rbx                   pushq %rbx
+    movq  %rdi, %rbx             movq  %rcx, %rbx
+                                 subq  $32, %rsp   # shadow
+    call  g                      call  g
+                                 addq  $32, %rsp
+    addq  %rbx, %rax             addq  %rbx, %rax
+    popq  %rbx                   popq  %rbx
+    ret                          ret
+add7:                        add7:
+    movq  8(%rsp), %rax          movq  56(%rsp), %rax
+    addq  %rdi, %rax             addq  %rcx, %rax
+    ret                          ret
+\end{lstlisting}
+{\footnotesize gcc 15.2 \texttt{-O2} (MSYS2), with and without \texttt{-mabi=sysv}; directives removed.}
+\end{column}
+\begin{column}{0.49\textwidth}
+\small
+\begin{itemize}
+  \item Windows: only \textbf{4} register arguments, \texttt{\%rcx \%rdx \%r8 \%r9}, and the
+        \emph{position} decides between integer and \texttt{\%xmm} registers.
+  \item The caller always reserves 32 bytes of \textbf{shadow space} above the return address,
+        so argument 7 is at $8 + 32 + 2\cdot 8 = 56$ on entry.
+  \item \texttt{\%rsi}, \texttt{\%rdi} and \texttt{\%xmm6}--\texttt{\%xmm15} are callee-saved on
+        Windows; there is no red zone.
+  \item This course uses \texttt{-mabi=sysv} so listings match CS:APP and Linux.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------- Worked example 2
+\begin{frame}[fragile]{Worked example 2: recover argument order and types --- problem}
+{\footnotesize CS:APP3e Practice Problem 3.33, pp.~282--284 --- list L06, Q2.}
 \begin{columns}[T]
 \begin{column}{0.47\textwidth}
+\small
+A C function \texttt{procprob} has four arguments \texttt{u}, \texttt{a}, \texttt{v}, and
+\texttt{b}. Each is either a signed number or a pointer to a signed number, where the numbers
+have different sizes. The function has the following body:
 \begin{lstlisting}[language=C]
-void inc(long *p);
-long h(void) {
-    long x = 1;
+    *u += a;
+    *v += b;
+    return sizeof(a) + sizeof(b);
+\end{lstlisting}
+It compiles to the following x86-64 code:
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+ 1    procprob:
+ 2      movslq  %edi, %rdi
+ 3      addq    %rdi, (%rdx)
+ 4      addb    %sil, (%rcx)
+ 5      movl    $6, %eax
+ 6      ret
+\end{lstlisting}
+\small
+Determine a valid ordering and types of the four parameters. There are two correct answers.
+\vspace{0.5em}
+
+\textbf{Method.} Map registers to argument positions (Figure 3.28); read each operand's size
+from the instruction suffix; use the constant 6.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2: steps and answer}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\footnotesize
+\begin{enumerate}
+  \item Arguments 1--4 are in \texttt{\%rdi}, \texttt{\%rsi}, \texttt{\%rdx}, \texttt{\%rcx}.
+        3 and 4 are dereferenced: they are the pointers; 1 and 2 are numbers.
+  \item Line 2 sign-extends 4-byte argument 1 to 8 bytes; line 3 adds it to an 8-byte target:
+        arg 1 is \texttt{int}, arg 3 is \texttt{long *}.
+  \item Line 4 adds a byte: arg 4 is \texttt{char *}; arg 2 could be any size.
+  \item $6 = \texttt{sizeof(a)} + \texttt{sizeof(b)} = 4 + 2$: arg 2 is \texttt{short}.
+  \item Lines 3 and 4 may implement the two statements in either order.
+\end{enumerate}
+\textbf{Answer.}\\
+\texttt{int procprob(int a, short b, long *u, char *v)}, or\\
+\texttt{int procprob(int b, short a, long *v, char *u)}.
+\end{column}
+\begin{column}{0.42\textwidth}
+\begin{lstlisting}
+procprob:   # first prototype
+    movslq  %edi, %rdi
+    movl    $6, %eax
+    addq    %rdi, (%rdx)
+    addb    %sil, (%rcx)
+    ret
+\end{lstlisting}
+\realasm{} {\footnotesize (\texttt{i64 *u}.) At \texttt{-O1} the list reports exactly the book's
+order.}
+\vspace{0.3em}
+\footnotesize
+
+\textbf{Interpretation.} The ABI turns assembly back into a prototype: register \emph{name}
+gives position, register \emph{width} and extension give size and signedness.
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 4. CORE: LOCAL STORAGE
+% ==================================================================
+\begin{frame}[fragile]{Local storage on the stack (CS:APP \S3.7.4)}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+void inc(i64 *p);
+i64 h(void) {
+    i64 x = 1;
     inc(&x);      // address escapes
     return x;
 }
 \end{lstlisting}
 \begin{lstlisting}
-h:                      # gcc 15.2 -O2
+h:
     subq  $24, %rsp     # allocate
     movq  $1, 8(%rsp)   # x = 1
     leaq  8(%rsp), %rdi # &x
@@ -217,69 +807,749 @@ h:                      # gcc 15.2 -O2
     addq  $24, %rsp     # free
     ret
 \end{lstlisting}
+\realasm
 \end{column}
-\begin{column}{0.5\textwidth}
-\small
+\begin{column}{0.52\textwidth}
+\footnotesize
+A local must live in memory when (CS:APP \S3.7.4):
 \begin{itemize}
-  \item A local goes to memory when its address is taken, it is an array or struct
-        accessed by address, or registers run out.
-  \item \texttt{x} must be reloaded after the call: \texttt{inc} may have changed it
-        through the pointer.
-  \item 24 bytes, not 8: $8 + 24 = 32$, so \texttt{\%rsp} is 16-aligned at the call.
-  \item Built without a stack protector. Ubuntu's gcc enables
-        \texttt{-fstack-protector-strong} by default, which also guards functions that take a
-        local's address: expect a canary here.
+  \item there are not enough registers to hold all locals;
+  \item the address-of operator \texttt{\&} is applied to it, so it needs an address;
+  \item it is an array or structure accessed by reference.
+\end{itemize}
+Reading \texttt{h}:
+\begin{itemize}
+  \item \texttt{x} is reloaded after the call: \texttt{inc} may have changed it through the
+        pointer.
+  \item 24 bytes, not 8: on entry \texttt{\%rsp} $\equiv 8$, and $8 + 24 = 32$ keeps the call
+        16-byte aligned.
+  \item No stack protector here; Ubuntu's gcc enables \texttt{-strong} by default: expect a
+        canary there.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Recursion is just calls}
+\begin{frame}[fragile]{The caller builds the frame: \texttt{call\_proc} (CS:APP Figure 3.32)}
 \begin{columns}[T]
 \begin{column}{0.47\textwidth}
 \begin{lstlisting}[language=C]
-long fact(long n)
-{ return n <= 1 ? 1 : n * fact(n - 1); }
+void proc(i64, i64 *, int, int *, short, short *, char, char *);
+i64 call_proc(void) {
+    i64 x1 = 1; int x2 = 2;
+    short x3 = 3; char x4 = 4;
+    proc(x1, &x1, x2, &x2, x3, &x3, x4, &x4);
+    return (x1 + x2) * (x3 - x4);
+}
 \end{lstlisting}
-\begin{lstlisting}
-fact:                   # gcc 15.2 -O1
-    movl  $1, %eax
-    cmpq  $1, %rdi
-    jg    .L26
-    ret                 # base case
-.L26:
-    pushq %rbx          # save caller's rbx
-    movq  %rdi, %rbx    # keep n
-    leaq  -1(%rdi), %rdi
-    call  fact
-    imulq %rbx, %rax    # n * fact(n-1)
-    popq  %rbx
+\small
+\begin{itemize}
+  \item \texttt{proc} is only declared here (separate file), as a real caller would see it.
+  \item Offsets of the locals and arguments are exactly those of CS:APP Figure 3.32; the frame
+        is 40 bytes, not 32 (next slide).
+\end{itemize}
+\realasmo{-Og} {\footnotesize (right)}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=tiny]
+call_proc:
+    subq   $40, %rsp
+    movq   $1, 24(%rsp)     # x1
+    movl   $2, 20(%rsp)     # x2
+    movw   $3, 18(%rsp)     # x3
+    movb   $4, 17(%rsp)     # x4
+    leaq   20(%rsp), %rcx   # arg 4: &x2
+    leaq   24(%rsp), %rsi   # arg 2: &x1
+    leaq   17(%rsp), %rax
+    movq   %rax, 8(%rsp)    # arg 8: &x4
+    movl   $4, (%rsp)       # arg 7: x4
+    leaq   18(%rsp), %r9    # arg 6: &x3
+    movl   $3, %r8d         # arg 5: x3
+    movl   $2, %edx         # arg 3: x2
+    movl   $1, %edi         # arg 1: x1
+    call   proc
+    movslq 20(%rsp), %rax   # x2 (reloaded)
+    addq   24(%rsp), %rax   # + x1
+    movswl 18(%rsp), %edx   # x3
+    movsbl 17(%rsp), %ecx   # x4
+    subl   %ecx, %edx
+    movslq %edx, %rdx
+    imulq  %rdx, %rax
+    addq   $40, %rsp
     ret
 \end{lstlisting}
 \end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{The frame of \texttt{call\_proc} at the \texttt{call} (after CS:APP Figure 3.33)}
+\begin{columns}[c]
 \begin{column}{0.5\textwidth}
 \centering
-\begin{tikzpicture}[font=\scriptsize, s/.style={draw, minimum width=34mm, minimum height=4.6mm}]
-  \node[s, fill=gray!10] at (0,2.3) {caller of \texttt{fact(3)}};
-  \node[s, fill=warn!20] at (0,1.84) {ret.\ addr into caller};
-  \node[s, fill=accent!12] at (0,1.38) {saved \texttt{rbx} (caller's)};
-  \node[s, fill=warn!20] at (0,0.92) {ret.\ addr into \texttt{fact}};
-  \node[s, fill=accent!12] at (0,0.46) {saved \texttt{rbx} $= 3$};
-  \node[s, fill=warn!20] (l) at (0,0.0) {ret.\ addr into \texttt{fact}};
-  \node[anchor=north] at (l.south) {$\uparrow$ \texttt{\%rsp} on entry to \texttt{fact(1)}};
+\begin{tikzpicture}[>=Stealth, s/.style={slot, minimum width=34mm}]
+  \node[s, fill=warn!25] (ra) at (0,3.12) {ret.\ addr (to caller)};
+  \node[s, fill=gray!10] (un) at (0,2.6) {unused (alignment)};
+  \node[lbl, anchor=west] at (un.east) {32};
+  \node[s, fill=accent!15] (x1) at (0,2.08) {\texttt{x1} (8 bytes)};
+  \node[s, fill=accent!15] (x2) at (0,1.56) {\texttt{x2} | \texttt{x3} | \texttt{x4} | --};
+  \node[s, fill=gray!15] (a8) at (0,1.04) {arg 8 $=$ \texttt{\&x4}};
+  \node[s, fill=gray!15] (a7) at (0,0.52) {arg 7 $=$ \texttt{x4} (4)};
+  \node[s, fill=warn!25] (r2) at (0,0) {ret.\ addr (to \texttt{call\_proc})};
+  \node[lbl, anchor=west] at (ra.east) {40};
+  \node[lbl, anchor=west] at (x1.east) {24};
+  \node[lbl, anchor=west] at (x2.east) {16--23};
+  \node[lbl, anchor=west] at (a8.east) {8};
+  \node[lbl, anchor=west] at (a7.east) {0};
+  \node[lbl, anchor=east] at (a7.west) {\texttt{\%rsp}$\to$};
+  \node[lbl, anchor=east] at (r2.west) {after \texttt{call}:};
 \end{tikzpicture}
 
-\vspace{0.3em}
-\small
+{\footnotesize Offsets relative to \texttt{\%rsp} after \texttt{subq \$32}; byte offsets in the
+second row: \texttt{x2} at 20, \texttt{x3} at 18, \texttt{x4} at 17.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\footnotesize
 \begin{itemize}
-  \item Each activation keeps its own \texttt{n} in \texttt{\%rbx} and saves the previous
-        \texttt{\%rbx} on the stack: private state per call.
-  \item At \texttt{-O2} gcc turns this into a loop (no frames at all).
+  \item Locals that need addresses sit at the top of the frame; the \emph{argument build
+        area} sits at the bottom, where \texttt{proc} expects arguments 7 and 8 above its
+        return address.
+  \item After \texttt{call proc}, \texttt{proc} reads arg 7 at \texttt{8(\%rsp)} and arg 8 at
+        \texttt{16(\%rsp)} --- the \texttt{proc} slide's picture, one level down.
+  \item Alignment: on entry \texttt{\%rsp} $\equiv 8 \pmod{16}$; $8 - 40 \equiv 0$, so the
+        \texttt{call proc} is aligned. Hence 8 unused bytes at offset 32.
+  \item With \texttt{proc}'s body in the \emph{same} file, gcc 15.2 \texttt{-Og} emits
+        \texttt{subq \$32} --- as CS:APP Figure 3.32 does: it can see that \texttt{proc} needs
+        no 16-byte alignment. Real, \texttt{c06/src/procs.Og.s}.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
+% ==================================================================
+% 4. CORE: REGISTER SAVING
+% ==================================================================
+\begin{frame}[fragile]{Local storage in registers: callee-saved registers in action (\S3.7.5)}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+i64 g(i64);
+i64 f(i64 x) { return x + g(x); }
+\end{lstlisting}
+\begin{lstlisting}
+f:
+    pushq %rbx        # save caller's rbx
+    movq  %rdi, %rbx  # keep x
+    call  g           # g(x)
+    addq  %rbx, %rax  # g(x) + x
+    popq  %rbx        # restore
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.52\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{x} must survive the call, but \texttt{\%rdi} is caller-saved: \texttt{g} may
+        clobber it.
+  \item Two choices: spill \texttt{x} to the stack, or park it in a callee-saved register.
+        gcc parks it in \texttt{\%rbx} --- which \texttt{f} must itself preserve for
+        \emph{its} caller, hence the push/pop.
+  \item The \texttt{push} also moves \texttt{\%rsp} by 8: on entry \texttt{\%rsp}
+        $\equiv 8 \pmod{16}$, after the push $\equiv 0$, so the \texttt{call g} is aligned
+        for free.
+  \item Cost: one push and one pop per call of \texttt{f}, however many calls \texttt{f}
+        makes. A spill would cost a store and a load per call made.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Who saves what: the register-saving protocol}
+\centering
+\begin{tikzpicture}[>=Stealth, font=\scriptsize]
+  \draw[thick] (0,0) -- (11.5,0);
+  \foreach \x/\t in {0.5/\texttt{P} computes $v$, 3.0/\texttt{call Q}, 5.7/\texttt{Q} runs, 8.4/\texttt{ret}, 11.0/\texttt{P} uses $v$} {
+    \draw (\x,0.1) -- (\x,-0.1); \node[below] at (\x,-0.12) {\t}; }
+  \node[draw, fill=ok!15, align=center, minimum width=42mm] at (2.2,1.4) {\textbf{caller-saved} \texttt{\%rdi}, \texttt{\%rax}, \dots\\ \texttt{P} must copy $v$ elsewhere\\(stack, or a callee-saved reg)\\ \emph{if} it needs $v$ after the call};
+  \node[draw, fill=accent!12, align=center, minimum width=42mm] at (8.6,1.4) {\textbf{callee-saved} \texttt{\%rbx}, \texttt{\%r12}, \dots\\ \texttt{Q} must \texttt{push} it before use\\and \texttt{pop} it before \texttt{ret}\\ \emph{if} \texttt{Q} uses the register};
+  \draw[->, accent] (5.7,0.6) -- (5.7,0.1);
+\end{tikzpicture}
+
+\vspace{0.6em}
+\small
+\begin{itemize}
+  \item Both rules are \emph{conditional}: nothing is saved that is not needed.
+  \item A non-leaf function with values live across calls typically pushes a few callee-saved
+        registers in its prologue and keeps the values there (\texttt{f}, \texttt{rfact}).
+  \item Pushes and pops come in reverse order: the stack is LIFO.
+  \item Leaf functions prefer caller-saved registers: using them costs nothing.
+\end{itemize}
+\end{frame}
+
+% ---------- Worked example 3
+\begin{frame}[fragile]{Worked example 3: callee-saved registers run out --- problem}
+{\footnotesize CS:APP3e Practice Problem 3.34, pp.~288--289 --- list L06, Q3.}
+\begin{columns}[T]
+\begin{column}{0.42\textwidth}
+\begin{lstlisting}[style=tiny]
+        long P(long x)
+        x in %rdi
+ 1      P:
+ 2        pushq       %r15
+ 3        pushq       %r14
+ 4        pushq       %r13
+ 5        pushq       %r12
+ 6        pushq       %rbp
+ 7        pushq       %rbx
+ 8        subq        $24, %rsp
+ 9        movq        %rdi, %rbx
+10        leaq        1(%rdi), %r15
+11        leaq        2(%rdi), %r14
+12        leaq        3(%rdi), %r13
+13        leaq        4(%rdi), %r12
+14        leaq        5(%rdi), %rbp
+15        leaq        6(%rdi), %rax
+16        movq        %rax, (%rsp)
+17        leaq        7(%rdi), %rdx
+18        movq        %rdx, 8(%rsp)
+19        movl        $0, %eax
+20        call        Q
+              . . .
+\end{lstlisting}
+\end{column}
+\begin{column}{0.55\textwidth}
+\small
+Consider a function \texttt{P}, which generates local values, named \texttt{a0}--\texttt{a8}.
+It then calls function \texttt{Q} using these generated values as arguments. Gcc produces the
+following code for the first part of \texttt{P}: (left)
+\begin{enumerate}[A.]
+  \item Identify which local values get stored in callee-saved registers.
+  \item Identify which local values get stored on the stack.
+  \item Explain why the program could not store all of the local values in callee-saved
+        registers.
+\end{enumerate}
+\vspace{0.3em}
+{\footnotesize The listing computes eight values $a_k = x + k$, $k = 0..7$; ``a0--a8'' is a
+misprint (the book's solution uses a0--a7) --- list L06 note.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 3: steps and answer}
+\begin{columns}[c]
+\begin{column}{0.52\textwidth}
+\small
+\begin{enumerate}
+  \item Lines 2--7 save all six callee-saved registers: \texttt{P} will use all of them for
+        values that must survive the call.
+  \item Lines 9--14: $a_0 = x$ in \texttt{\%rbx}; $a_1,\dots,a_5$ in \texttt{\%r15},
+        \texttt{\%r14}, \texttt{\%r13}, \texttt{\%r12}, \texttt{\%rbp}.
+  \item Lines 15--18: $a_6$, $a_7$ computed in scratch registers and stored at
+        \texttt{(\%rsp)} and \texttt{8(\%rsp)}.
+\end{enumerate}
+\textbf{Answer.} (A) $a_0$--$a_5$. (B) $a_6$ at offset 0, $a_7$ at offset 8. (C) Values live
+across a call can only be in callee-saved registers or memory; System V has only six
+callee-saved general registers (plus \texttt{\%rsp}), all taken.
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[s/.style={slot, minimum width=30mm, minimum height=4.4mm}]
+  \node[s, fill=warn!25] at (0,3.6) {return address};
+  \foreach \r/\y in {r15/3.16, r14/2.72, r13/2.28, r12/1.84, rbp/1.40, rbx/0.96}
+    \node[s, fill=accent!12] at (0,\y) {saved \texttt{\%\r}};
+  \node[s, fill=gray!10] at (0,0.52) {(unused 8)};
+  \node[s, fill=ok!15] at (0,0.08) {$a_7$};
+  \node[s, fill=ok!15] (b) at (0,-0.36) {$a_6$};
+  \node[lbl, anchor=east] at (b.west) {\texttt{\%rsp}$\to$};
+\end{tikzpicture}
+
+\footnotesize
+$a_6$ and $a_7$ are also arguments 7 and 8 of \texttt{Q}: their stack slots are the argument
+build area. Size check: $8 + 6\cdot 8 + 24 = 80$, a multiple of 16 --- aligned at the
+\texttt{call}.
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 4. CORE: RECURSION
+% ==================================================================
+\begin{frame}[fragile]{Recursive procedures (CS:APP \S3.7.6, Figure 3.35)}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+i64 rfact(i64 n) {
+    i64 result;
+    if (n <= 1) result = 1;
+    else        result = n * rfact(n - 1);
+    return result;
+}
+\end{lstlisting}
+\begin{lstlisting}
+rfact:
+    movl  $1, %eax      # result = 1
+    cmpq  $1, %rdi
+    jg    .L16
+    ret                 # base case: no frame
+.L16:
+    pushq %rbx          # save caller's rbx
+    movq  %rdi, %rbx    # keep n
+    leaq  -1(%rdi), %rdi
+    call  rfact         # rfact(n-1)
+    imulq %rbx, %rax    # n * rfact(n-1)
+    popq  %rbx
+    ret
+\end{lstlisting}
+\realasmo{-O1}
+\end{column}
+\begin{column}{0.5\textwidth}
+\footnotesize
+\begin{itemize}
+  \item Nothing special for recursion: each activation follows the same protocol as any
+        call.
+  \item Each activation keeps its own \texttt{n} in \texttt{\%rbx} and saves the previous
+        activation's \texttt{\%rbx} on the stack: \emph{private state per call}.
+  \item The base case returns before the \texttt{push} --- \emph{shrink-wrapping}: the frame is
+        built only on the path that needs it. CS:APP's \texttt{-Og} listing pushes first.
+  \item The register-saving rule is what makes recursion correct: \texttt{rfact(n-1)} promises
+        to return \texttt{\%rbx} unchanged, so \texttt{n} is still there.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{\texttt{rfact(3)}: the stack at each depth (real addresses)}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\centering
+\begin{tikzpicture}[s/.style={slot, minimum width=40mm, minimum height=4.8mm}]
+  \node[s, fill=gray!10] at (0,3.1) {\texttt{main}'s frame};
+  \node[s, fill=warn!25] (a) at (0,2.6) {ret.\ addr \texttt{\dots14cd} (\texttt{main})};
+  \node[s, fill=accent!12] (b) at (0,2.1) {saved \texttt{rbx} (\texttt{main}'s)};
+  \node[s, fill=warn!25] (c) at (0,1.6) {ret.\ addr \texttt{\dots1469} (+25)};
+  \node[s, fill=accent!12] (d) at (0,1.1) {saved \texttt{rbx} $= 3$};
+  \node[s, fill=warn!25] (e) at (0,0.6) {ret.\ addr \texttt{\dots1469} (+25)};
+  \node[lbl, anchor=east] at (a.west) {\texttt{0x5ffda8}};
+  \node[lbl, anchor=east] at (b.west) {\texttt{0x5ffda0}};
+  \node[lbl, anchor=east] at (c.west) {\texttt{0x5ffd98}};
+  \node[lbl, anchor=east] at (d.west) {\texttt{0x5ffd90}};
+  \node[lbl, anchor=east] at (e.west) {\texttt{\%rsp} \texttt{0x5ffd88}};
+  \draw[decorate, decoration={brace, amplitude=4pt}] (2.1,2.85) -- (2.3,1.85) node[midway, right=4pt, lbl] {\texttt{rfact(3)}};
+  \draw[decorate, decoration={brace, amplitude=4pt}] (2.1,1.83) -- (2.3,0.85) node[midway, right=4pt, lbl] {\texttt{rfact(2)}};
+  \draw[decorate, decoration={brace, amplitude=4pt}] (2.1,0.83) -- (2.3,0.35) node[midway, right=4pt, lbl] {\texttt{rfact(1)}};
+\end{tikzpicture}
+
+{\footnotesize Values read with gdb at entry of \texttt{rfact(1)} (next slide): return addresses
+\texttt{0x7ff65a6814cd}, \texttt{0x7ff65a681469}; \texttt{main}'s \texttt{rbx}
+\texttt{0x7ff65a68e040}; \texttt{\%rbx} $= 2$ then.}
+\end{column}
+\begin{column}{0.42\textwidth}
+\footnotesize
+\begin{itemize}
+  \item Each non-base activation adds 16 bytes: a return address and one saved register.
+  \item The two inner return addresses are equal: both calls come from the same
+        \texttt{call} instruction.
+  \item \texttt{rfact(1)} has only its return address: the base case pushes nothing.
+  \item \texttt{main} called with \texttt{\%rsp} $=$ \texttt{0x5ffdb0}, a multiple of 16:
+        the alignment rule, observed.
+  \item Depth $d$ uses about $16d$ bytes: deep recursion overflows the stack (2 MiB reserve
+        in these MinGW executables, typically 8 MiB on Linux).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Watching it in gdb: \texttt{bt}, \texttt{info frame}, \texttt{x/8gx \$rsp}}
+\begin{columns}[T]
+\begin{column}{0.33\textwidth}
+\begin{lstlisting}
+set pagination off
+break rfact if $rdi == 1
+run
+bt
+info frame
+x/8gx $rsp
+p/x $rbx
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item Conditional breakpoint on the register, since \texttt{n} lives in \texttt{\%rdi}.
+  \item \texttt{bt} walks the frames using the unwind tables, not \texttt{\%rbp}.
+  \item \texttt{x/8gx}: 8 giant (8-byte) words in hex.
+\end{itemize}
+\end{column}
+\begin{column}{0.64\textwidth}
+\begin{lstlisting}[style=tiny]
+Thread 1 hit Breakpoint 1, rfact (n=n@entry=1) at gdbfact.c:7
+#0  rfact (n=n@entry=1) at gdbfact.c:7
+#1  0x00007ff65a681469 in rfact (n=n@entry=2) at gdbfact.c:8
+#2  0x00007ff65a681469 in rfact (n=3, n@entry=1) at gdbfact.c:8
+#3  0x00007ff65a6814cd in main () at gdbfact.c:11
+Stack level 0, frame at 0x5ffd90:
+ rip = 0x7ff65a681450 in rfact (gdbfact.c:7); saved rip = 0x7ff65a681469
+ called by frame at 0x5ffda0
+ Saved registers:
+  rip at 0x5ffd88
+0x5ffd88:  0x00007ff65a681469  0x0000000000000003
+0x5ffd98:  0x00007ff65a681469  0x00007ff65a68e040
+0x5ffda8:  0x00007ff65a6814cd  0x0000000000000100
+0x5ffdb8:  0x0000000050000061  0x00007ff65a68e048
+$1 = 0x2
+\end{lstlisting}
+\realrun{} {\footnotesize gdb 16.3, \texttt{rfact} marked \texttt{sysv\_abi}, \texttt{-O1 -g};
+source echo, \texttt{source language}, \texttt{Arglist}/\texttt{Locals} lines and a spurious
+\texttt{xmm15} entry cut. Frame \#2's \texttt{n=3, n@entry=1} is gdb mis-reading an
+optimised argument: \texttt{n@entry} was 3.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{At \texttt{-O2} the recursion disappears}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}
+rfact:
+    movl  $1, %eax
+    cmpq  $1, %rdi
+    jle   .L13
+.L12:
+    imulq %rdi, %rax    # result *= n
+    subq  $1, %rdi      # n--
+    cmpq  $1, %rdi
+    jne   .L12
+    ret
+.L13:
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.52\textwidth}
+\small
+\begin{itemize}
+  \item gcc rewrote $n \cdot \text{rfact}(n-1)$ as an accumulator loop: legal because
+        integer multiplication (wrapping, in the asm) is associative, and the order of the
+        products does not change the result.
+  \item No frames, no calls: constant stack depth, no overflow for large \texttt{n}.
+  \item Not guaranteed by C or C++: do not \emph{rely} on it --- an unoptimised build, or a
+        recursion the compiler cannot transform, still uses $O(\text{depth})$ stack.
+  \item True tail calls (\texttt{return g(x);}) become \texttt{jmp} even at \texttt{-O1}
+        (\texttt{call\_g} later today).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------- Worked example 4
+\begin{frame}[fragile]{Worked example 4: a recursive function in assembly --- problem}
+{\footnotesize CS:APP3e Practice Problem 3.35, pp.~290--291 --- list L06, Q4.}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\small
+For a C function having the general structure
+\begin{lstlisting}[language=C]
+long rfun(unsigned long x) {
+    if (           )
+         return         ;
+    unsigned long nx =                 ;
+    long rv = rfun(nx);
+    return           ;
+}
+\end{lstlisting}
+gcc generates the following assembly code:
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+        long rfun(unsigned long x)
+        x in %rdi
+ 1      rfun:
+ 2        pushq     %rbx
+ 3        movq      %rdi, %rbx
+ 4        movl      $0, %eax
+ 5        testq     %rdi, %rdi
+ 6        je        .L2
+ 7        shrq      $2, %rdi
+ 8        call      rfun
+ 9        addq      %rbx, %rax
+10      .L2:
+11        popq      %rbx
+12        ret
+\end{lstlisting}
+\small
+A. What value does \texttt{rfun} store in the callee-saved register \texttt{\%rbx}?\\
+B. Fill in the missing expressions in the C code shown above.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 4: steps, answer and a check}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\begin{enumerate}[A.]
+  \item Line 3 copies the argument: \texttt{\%rbx} holds \texttt{x}, saved on line 2 so it
+        survives the recursive call and is used on line 9.
+  \item Lines 4--6: if \texttt{x == 0} return 0. Line 7: \texttt{nx = x >> 2} (logical
+        shift: unsigned). Line 9: return \texttt{x + rv}.
+\end{enumerate}
+\begin{lstlisting}[language=C]
+long rfun(unsigned long x) {
+    if (x == 0)
+        return 0;
+    unsigned long nx = x >> 2;
+    long rv = rfun(nx);
+    return x + rv;
+}
+\end{lstlisting}
+\textbf{Interpretation.} $\text{rfun}(x) = x + \lfloor x/4\rfloor + \lfloor x/16\rfloor +
+\cdots$; e.g.\ $\text{rfun}(100) = 100 + 25 + 6 + 1 = 132$ (list L06).
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[style=tiny]
+rfun:   # same C, gcc 15.2 -O1
+    pushq %rbx
+    movq  %rdi, %rbx
+    testq %rdi, %rdi
+    jne   .L20
+.L18:
+    movq  %rbx, %rax   # x == 0: returns x, i.e. 0
+    popq  %rbx
+    ret
+.L20:
+    shrq  $2, %rdi
+    call  rfun
+    addq  %rax, %rbx
+    jmp   .L18
+\end{lstlisting}
+\realasmo{-O1} {\footnotesize (\texttt{unsigned long long}.)}
+\small
+\begin{itemize}
+  \item Different layout, same protocol: \texttt{x} in \texttt{\%rbx} across the call.
+  \item The list checks the book's listing against this C on 100\,000 random inputs.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 4. CORE: ALIGNMENT AND RED ZONE
+% ==================================================================
+\begin{frame}[fragile]{Stack alignment: 16 bytes at every \texttt{call}}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+void k(void);
+void two_calls(void) { k(); k(); }
+void k8(i64,i64,i64,i64,i64,i64,i64,i64);
+void call8(void) { k8(1,2,3,4,5,6,7,8); }
+\end{lstlisting}
+\begin{lstlisting}
+two_calls:
+    subq  $8, %rsp    # only to align
+    call  k
+    addq  $8, %rsp
+    jmp   k           # tail call
+call8:
+    subq  $24, %rsp   # 16 for args + 8 align
+    movl  $6, %r9d
+    ...               # 5..1 in r8 .. rdi
+    movq  $8, 8(%rsp) # arg 8
+    movq  $7, (%rsp)  # arg 7
+    call  k8
+    addq  $24, %rsp
+    ret
+\end{lstlisting}
+\realasm{} {\footnotesize Five \texttt{movl} lines elided.}
+\end{column}
+\begin{column}{0.52\textwidth}
+\footnotesize
+\textbf{Rule (System V).} At each \texttt{call}, \texttt{\%rsp} $\equiv 0 \pmod{16}$;
+hence on entry \texttt{\%rsp} $\equiv 8$.
+\vspace{0.3em}
+
+\textbf{Derivation for a fixed frame.} With $p$ pushes and \texttt{subq \$s}, at an inner call
+\[ \texttt{\%rsp} \equiv 8 - 8p - s \pmod{16}, \]
+so $8p + s \equiv 8 \pmod{16}$.
+\begin{itemize}
+  \item \texttt{two\_calls}: $p=0$, so $s = 8$ --- an otherwise useless \texttt{subq}.
+  \item \texttt{f}: $p = 1$, $s = 0$. \texttt{h}, \texttt{call8}: $p=0$, $s = 24$.
+        \texttt{P} (Ex.\ 3): $p=6$, $s=24$: $48+24 = 72 \equiv 8$. \checkmark
+\end{itemize}
+\textbf{Why.} SSE instructions such as \texttt{movaps} require 16-byte aligned memory operands
+and fault otherwise; callees may store \texttt{\%xmm} registers or 16-byte locals assuming the
+rule.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{The red zone: leaf functions skip the \texttt{subq}}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+i64 leaf2(i64 a, i64 b, unsigned i)
+{ i64 t[2]; t[0] = a; t[1] = b; return t[i & 1]; }
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+# default (red zone)          # -mno-red-zone
+leaf2:                        leaf2:
+  pushq %rbp                    pushq %rbp
+  andl  $1, %edx                andl  $1, %edx
+  movq  %rsp, %rbp              movq  %rsp, %rbp
+  andq  $-16, %rsp              andq  $-16, %rsp
+                                subq  $16, %rsp
+  movq  %rdi, -16(%rsp)         movq  %rdi, (%rsp)
+  movq  %rsi, -8(%rsp)          movq  %rsi, 8(%rsp)
+  movq  -16(%rsp,%rdx,8), %rax  movq  (%rsp,%rdx,8), %rax
+  leave                         leave
+  ret                           ret
+\end{lstlisting}
+\realasm{} {\footnotesize Left: as is; right: with \texttt{-mno-red-zone}.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item Left: the array lives at \emph{negative} offsets from \texttt{\%rsp} --- inside the
+        128-byte red zone. No \texttt{subq}/\texttt{addq} needed.
+  \item Allowed only because \texttt{leaf2} calls nothing: a \texttt{call} would push its
+        return address right on top of \texttt{t}.
+  \item Kernels compile with \texttt{-mno-red-zone}: interrupts there arrive on the same
+        stack and would overwrite it.
+  \item This MinGW build also realigns \texttt{\%rsp} for the 16-byte array
+        (\texttt{push}/\texttt{andq \$-16}/\texttt{leave}); ignore those lines here.
+  \item Class 05's \texttt{cread\_alt} used \texttt{-8(\%rsp)}: the same red zone.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 4. CORE: AGGREGATES AND FLOATING POINT IN PROCEDURES
+% ==================================================================
+\begin{frame}[fragile]{Arrays and structs in a frame (only what procedures need)}
+\begin{columns}[T]
+\begin{column}{0.46\textwidth}
+\begin{lstlisting}[language=C]
+int len(char *s); void iptoa(char *s, i64 *p);
+int intlen(i64 x) {     /* CS:APP PP 3.48 */
+    i64 v; char buf[12];
+    v = x;
+    iptoa(buf, &v);
+    return len(buf);
+}
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+intlen:
+    pushq %rbx
+    subq  $32, %rsp
+    movq  %rdi, 24(%rsp)  # v = x
+    leaq  24(%rsp), %rsi  # &v
+    leaq  12(%rsp), %rbx  # buf
+    movq  %rbx, %rdi
+    call  iptoa
+    movq  %rbx, %rdi
+    call  len
+    addq  $32, %rsp
+    popq  %rbx
+    ret
+\end{lstlisting}
+\realasmo{-O1 -fno-stack-protector}
+\end{column}
+\begin{column}{0.51\textwidth}
+\footnotesize
+\begin{itemize}
+  \item An array in a frame is a block at a constant offset: \texttt{buf} $=$
+        \texttt{\%rsp}$+12$; element $i$ of a \texttt{T a[]} is at $a + i\cdot$\texttt{sizeof(T)}
+        (\S3.8.1--3.8.2).
+  \item A struct field is at base $+$ a constant offset fixed by the layout and alignment
+        rules (\S3.9.1, \S3.9.3): \texttt{movq 8(\%rdi), \%rax} reads the field at offset 8.
+  \item Arrays and address-taken scalars must live in memory; here \texttt{v} sits at
+        \texttt{24}, \emph{above} \texttt{buf} --- an overrun of \texttt{buf} reaches
+        \texttt{v} first. The stack protector reorders this (Worked example 6).
+  \item \texttt{buf}'s address is kept in callee-saved \texttt{\%rbx} across the first call.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Floating-point code in procedures (CS:APP \S3.11.2)}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+double g1(double a, i64 b, float c, int d);
+double call_g1(void)
+{ return g1(1.0, 2, 3.0f, 4); }
+double scale(double x, i64 n) { return x * n; }
+\end{lstlisting}
+\begin{lstlisting}
+call_g1:
+    movss .LC1(%rip), %xmm1  # c = 3.0f
+    movl  $4, %esi           # d (2nd int)
+    movl  $2, %edi           # b (1st int)
+    movsd .LC0(%rip), %xmm0  # a = 1.0
+    jmp   g1                 # tail call
+scale:
+    movapd    %xmm0, %xmm1   # x
+    pxor      %xmm0, %xmm0
+    cvtsi2sdq %rdi, %xmm0    # (double)n
+    mulsd     %xmm1, %xmm0   # result in xmm0
+    ret
+\end{lstlisting}
+\realasm{} {\footnotesize Constant pool \texttt{.LC0}/\texttt{.LC1} not shown.}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item Up to 8 floating-point arguments in \texttt{\%xmm0}--\texttt{\%xmm7}, in order
+        \emph{among FP arguments}; integer arguments count separately in
+        \texttt{\%rdi}, \texttt{\%rsi}, \dots
+  \item FP result in \texttt{\%xmm0}.
+  \item FP constants cannot be immediates: they are loaded from memory (\S3.11.4).
+  \item \texttt{pxor} before \texttt{cvtsi2sdq} breaks a false dependency on the old
+        \texttt{\%xmm0} (the conversion writes only the low 64 bits).
+  \item Exercise later: CS:APP Practice Problem 3.52 (list L06, Q6).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{No callee-saved \texttt{\%xmm} in System V (and the Windows difference)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+double dext(double);
+double fkeep(double x) { return x + dext(x); }
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+# -mabi=sysv                  # default (Windows x64)
+fkeep:                        fkeep:
+  subq  $24, %rsp               subq   $56, %rsp
+  movsd %xmm0, 8(%rsp) # spill  movups %xmm6, 32(%rsp) # save
+                                movapd %xmm0, %xmm6    # keep x
+  call  dext                    call   dext
+  addsd 8(%rsp), %xmm0          addsd  %xmm6, %xmm0
+                                movups 32(%rsp), %xmm6 # restore
+  addq  $24, %rsp               addq   $56, %rsp
+  ret                           ret
+\end{lstlisting}
+{\footnotesize gcc 15.2 \texttt{-O2} (MSYS2), with and without \texttt{-mabi=sysv}; directives removed.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item Same problem as \texttt{f(x) = x + g(x)}, now with a \texttt{double}.
+  \item System V: every \texttt{\%xmm} is caller-saved, so \texttt{x} is \emph{spilled} to the
+        stack and reloaded (here folded into \texttt{addsd}).
+  \item Windows x64: \texttt{\%xmm6}--\texttt{\%xmm15} are callee-saved, so the code parks
+        \texttt{x} in \texttt{\%xmm6} --- after saving the caller's \texttt{\%xmm6}, 16 bytes.
+  \item Neither is free: it is the same trade-off as \texttt{\%rbx} versus a spill, decided by
+        the ABI.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 4. CORE: C++ OBJECTS IN PROCEDURES
+% ==================================================================
 \begin{frame}[fragile]{Objects and virtual calls in assembly}
 \begin{columns}[T]
 \begin{column}{0.47\textwidth}
@@ -292,206 +1562,1142 @@ double call(const Shape &s)
 { return s.area(); }
 \end{lstlisting}
 \begin{lstlisting}
-_Z4callRK5Shape:       # g++ 15.2 -O2
-    movq  (%rdi), %rax # load vptr
-    jmp   *(%rax)      # slot 0: area
+_Z4callRK5Shape:
+    movq  (%rdi), %rax  # load vptr
+    jmp   *(%rax)       # slot 0: area
 \end{lstlisting}
-\begin{lstlisting}
-_Z5callfPK4Base:       # Class 04 example
-    movq  (%rdi), %rax
-    jmp   *16(%rax)    # slot 2: f
-\end{lstlisting}
+{\footnotesize g++ 15.2 \texttt{-O2 -mabi=sysv} (MSYS2), directives removed.}
 \end{column}
 \begin{column}{0.5\textwidth}
 \small
 \begin{itemize}
-  \item A reference is a pointer at this level: \texttt{\&s} arrives in \texttt{\%rdi}, and
-        becomes \texttt{this} for the callee unchanged.
-  \item Slot index = declaration order of the virtual functions; a virtual destructor
-        takes two slots (complete-object and deleting destructor) in the Itanium C++ ABI.
-  \item The result comes back in \texttt{\%xmm0} because \texttt{area} returns
-        \texttt{double}; the tail call leaves it there.
-  \item A non-virtual or \texttt{final} call is a direct \texttt{call} --- and can be
-        inlined.
-  \item With multiple inheritance the compiler may adjust \texttt{this} by an offset, or
-        go through a \emph{thunk} (MEC++ item 24).
+  \item A reference is a pointer at this level: \texttt{\&s} arrives in \texttt{\%rdi} and is
+        passed on unchanged as the callee's \texttt{this}.
+  \item The vptr is the object's first 8 bytes (Itanium C++ ABI, used by g++ and clang, MinGW
+        included); it points into the class's vtable.
+  \item Slot index $=$ declaration order; a virtual destructor takes two slots (complete-object
+        and deleting destructor).
+  \item The \texttt{double} result comes back in \texttt{\%xmm0}; the tail call leaves it there.
+  \item A non-virtual or devirtualised call is a direct \texttt{call} --- and can be inlined.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Stack buffer overflow}
-\begin{columns}[c]
-\begin{column}{0.42\textwidth}
-\centering
-\begin{tikzpicture}[font=\scriptsize, s/.style={draw, minimum width=32mm, minimum height=5.5mm}]
-  \node[s, fill=gray!10] at (0,2.75) {caller's frame};
-  \node[s, fill=warn!25] (ra) at (0,2.2) {return address (8 B)};
-  \node[s, fill=gray!5] at (0,1.65) {unused (8 B)};
-  \node[s, fill=gray!5] at (0,1.1) {unused (8 B)};
-  \node[s, fill=ok!20] (buf) at (0,0.55) {\texttt{buf[0..7]}};
-  \node[anchor=east] at (buf.west) {\texttt{\%rsp}$\to$};
-  \node[anchor=west] at (ra.east) {+24};
-  \node[anchor=west] at (buf.east) {+0};
-  \draw[->, very thick, warn] (-1.9,1.0) -- (-1.9,2.6) node[above] {\texttt{gets}};
-\end{tikzpicture}
-
-\footnotesize Layout of \texttt{echo} in CS:APP \S3.10.3 (gcc without a protector);
-your compiler's may differ.
+% ---------- Worked example 5 (original)
+\begin{frame}[fragile]{Worked example 5: a virtual call at the instruction level --- problem}
+{\footnotesize Original exercise (list L06, Q10), built on the rule file ``Virtual dispatch'' and
+Meyers, \emph{More Effective C++}, Item 24.}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\small
+Consider, compiled with g++ (Itanium C++ ABI, System V calling convention, \texttt{-O2}):
+\begin{lstlisting}[language=C++]
+struct Base {
+    virtual ~Base() = default;
+    virtual int f() const { return 1; }
+    virtual int g() const { return 2; }
+    int x = 0;
+};
+struct Derived final : Base {
+    int f() const override { return 10; }
+    int g() const override { return 20; }
+};
+int call_g(const Base *p) { return p->g(); }
+\end{lstlisting}
 \end{column}
-\begin{column}{0.55\textwidth}
+\begin{column}{0.5\textwidth}
 \footnotesize
-\begin{tabular}{@{}lp{0.68\textwidth}@{}}
-\toprule
-Characters typed & Effect\\
-\midrule
-0--7 & fits\\
-8--23 & overwrites unused space: no visible damage\\
-24--31 & corrupts the return address: crash or hijack\\
-32+ & also corrupts the caller's frame\\
-\bottomrule
-\end{tabular}
-\vspace{0.4em}
+\begin{enumerate}[(a)]
+  \item What is \texttt{sizeof(Base)} on x86-64, and at which offset are the vptr and
+        \texttt{x}?
+  \item In the Itanium ABI a virtual destructor occupies two vtable slots (``complete object''
+        and ``deleting'' destructor). Which slot holds \texttt{g}, and at which byte offset in
+        the vtable?
+  \item Write the instruction sequence you expect for \texttt{call\_g}. Why can it end in
+        \texttt{jmp} instead of \texttt{call}?
+  \item If \texttt{call\_g} took a \texttt{const Derived *} instead, what could the compiler
+        do, and why?
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 5: answer}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[>=Stealth, s/.style={slot, minimum width=26mm, minimum height=4.6mm}]
+  \node[lbl] at (-1.6,2.55) {object \texttt{b}};
+  \node[s, fill=accent!15] (vp) at (-1.6,2.1) {vptr};
+  \node[s, fill=gray!10] at (-1.6,1.64) {\texttt{x} | pad};
+  \node[lbl] at (2.0,3.0) {\texttt{\_ZTV4Base}};
+  \node[s, fill=gray!10] at (2.0,2.56) {offset-to-top $=0$};
+  \node[s, fill=gray!10] at (2.0,2.1) {\texttt{\&typeinfo}};
+  \node[s, fill=ok!15] (s0) at (2.0,1.64) {\texttt{\textasciitilde Base} (complete)};
+  \node[s, fill=ok!15] at (2.0,1.18) {\texttt{\textasciitilde Base} (deleting)};
+  \node[s, fill=ok!15] at (2.0,0.72) {\texttt{Base::f}};
+  \node[s, fill=warn!20] (s3) at (2.0,0.26) {\texttt{Base::g}};
+  \draw[->] (vp.east) -- (s0.west);
+  \node[lbl, anchor=west] at (s0.east) {+0};
+  \node[lbl, anchor=west] at (s3.east) {+24};
+\end{tikzpicture}
+{\footnotesize Vtable as emitted by g++ 15.2 \texttt{-O2 -mabi=sysv} (\texttt{\_ZTV4Base}).}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{enumerate}[(a)]
+  \item 16 bytes: vptr at 0, \texttt{x} at 8, padded to the pointer's 8-byte alignment.
+  \item Slots: 0, 1 destructors, 2 \texttt{f}, 3 \texttt{g} $\Rightarrow$ byte offset 24.
+        The vptr points \emph{past} offset-to-top and typeinfo (\texttt{\_ZTV4Base+16}).
+  \item As listed: \texttt{this} is already in \texttt{\%rdi}, and the result is returned
+        unchanged, so a tail call (\texttt{jmp}) reuses \texttt{call\_g}'s return address.
+  \item \texttt{Derived} is \texttt{final}: \texttt{p->g()} can only be \texttt{Derived::g};
+        the compiler may devirtualise and inline it (return 20, no vtable).
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 5: the check, and the interpretation}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+_Z6call_gPK4Base:
+    movq  (%rdi), %rax   # vptr = *(void **)p
+    jmp   *24(%rax)      # tail call, slot 3: g
+\end{lstlisting}
+{\footnotesize g++ 15.2 \texttt{-O2 -mabi=sysv} (MSYS2), directives removed.}
+\begin{lstlisting}[style=tiny]
+sizeof(Base) = 16, x at offset 8
+Base vtable:    slot2() = 1, slot3() = 2
+Derived vtable: slot2() = 10, slot3() = 20
+call_g(&b) = 2, call_g(&d) = 20
+\end{lstlisting}
+\realrun{} {\footnotesize (\texttt{vtable.cpp} from the list, default ABI; reading slots by hand
+relies on the ABI, not on the C++ standard.)}
+\end{column}
+\begin{column}{0.47\textwidth}
 \small
 \begin{itemize}
-  \item The terminating \texttt{'\textbackslash 0'} counts: 24 characters already put a 0
-        into the return address's low byte.
-  \item Buffers grow \emph{up} toward the return address, frames grow \emph{down}: the
-        overflow always reaches the older data.
-  \item Unsafe functions: \texttt{gets}, \texttt{strcpy}, \texttt{strcat}, \texttt{sprintf},
-        \texttt{scanf("\%s")}.
+  \item The prediction of (c) is exactly the compiler's output.
+  \item Calling slots 2 and 3 by hand gives \texttt{f} and \texttt{g} of the dynamic type: the
+        layout of (a) and (b) is real.
+  \item Cost of the virtual call: two dependent loads before the target is known, and no
+        inlining --- unless \texttt{final}, LTO or a visible dynamic type lets the compiler
+        devirtualise.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{From overflow to control: code injection and ROP}
-\begin{columns}[c]
+\begin{frame}[fragile]{Multiple inheritance: the second base is not at offset 0}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C++]
+struct A { virtual i64 fa() const; i64 a = 1; };
+struct B { virtual i64 fb() const; i64 b = 2; };
+struct C : A, B { i64 fb() const override; i64 c = 3; };
+B *to_b(C *p)     { return p; }
+B &to_b_ref(C &r) { return r; }
+\end{lstlisting}
+\begin{lstlisting}
+_Z4to_bP1C:
+    xorl  %edx, %edx
+    leaq  16(%rdi), %rax  # p + 16
+    testq %rdi, %rdi
+    cmove %rdx, %rax      # null stays null
+    ret
+_Z8to_b_refR1C:
+    leaq  16(%rdi), %rax  # never null
+    ret
+\end{lstlisting}
+{\footnotesize g++ 15.2 \texttt{-O2 -mabi=sysv} (MSYS2), directives removed.}
+\end{column}
 \begin{column}{0.47\textwidth}
 \centering
-\begin{tikzpicture}[font=\scriptsize, >=Stealth, s/.style={draw, minimum width=24mm, minimum height=5.2mm}]
-  \node[s, fill=warn!25] (g3) at (0,2.08) {\&gadget 3};
-  \node[s, fill=warn!25] (g2) at (0,1.56) {\&gadget 2};
-  \node[s, fill=warn!25] (g1) at (0,1.04) {\&gadget 1 (old ret.)};
-  \node[s, fill=gray!15] (pd) at (0,0.52) {padding};
-  \node[s, fill=gray!15] at (0,0) {padding (\texttt{buf})};
-  \node[draw, fill=accent!10] (a) at (2.85,2.0) {\texttt{pop \%rdi; ret}};
-  \node[draw, fill=accent!10] (b) at (2.85,1.2) {\texttt{mov \%rax,\%rdi; ret}};
-  \node[draw, fill=accent!10] (c) at (2.85,0.4) {\dots\texttt{; ret}};
-  \draw[->] (g1.east) -- (a.west);
-  \draw[->] (g2.east) -- (b.west);
-  \draw[->] (g3.east) -- (c.west);
+\begin{tikzpicture}[>=Stealth, s/.style={slot, minimum width=34mm, minimum height=4.6mm}]
+  \node[s, fill=accent!15] (v1) at (0,2.3) {vptr (A-in-C table)};
+  \node[s, fill=accent!8] at (0,1.84) {\texttt{a}};
+  \node[s, fill=ok!15] (v2) at (0,1.38) {vptr (B-in-C table)};
+  \node[s, fill=ok!8] at (0,0.92) {\texttt{b}};
+  \node[s, fill=gray!10] at (0,0.46) {\texttt{c}};
+  \node[lbl, anchor=west] at (v1.east) {0};
+  \node[lbl, anchor=west] at (v2.east) {16};
+  \node[lbl, anchor=east] (pc) at (-2.1,2.3) {\texttt{C*}, \texttt{A*}};
+  \node[lbl, anchor=east] (pb) at (-2.1,1.38) {\texttt{B*}};
 \end{tikzpicture}
-\end{column}
-\begin{column}{0.5\textwidth}
+\vspace{0.2em}
 \small
 \begin{itemize}
-  \item \textbf{Code injection:} put machine code in \texttt{buf} and the address of
-        \texttt{buf} in the return slot. Needs an executable stack and a known address.
-  \item \textbf{Return-oriented programming:} chain \emph{gadgets} --- short instruction
-        sequences already in the program that end in \texttt{ret} (byte \texttt{c3}).
-        Each \texttt{ret} pops the next gadget address.
-  \item Gadgets may start in the middle of a longer instruction: variable-length encoding
-        gives the attacker many.
-  \item Attack Lab phases 1--3 inject code; phases 4--5 use ROP.
+  \item \texttt{C} contains a whole \texttt{A} at 0 and a whole \texttt{B} at 16, each with its
+        own vptr.
+  \item Converting \texttt{C*} to \texttt{B*} \emph{changes the address} by $+16$; a null
+        pointer must stay null, hence the test. A reference cannot be null: plain add.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Defence 1: stack canaries}
+\begin{frame}[fragile]{Thunks: fixing \texttt{this} on the way into an override}
 \begin{columns}[T]
-\begin{column}{0.48\textwidth}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=tiny]
+_ZTV1C:                       # vtable group of C
+    .quad  0                  # offset-to-top (A-in-C)
+    .quad  _ZTI1C
+    .quad  _ZNK1A2faEv        # A::fa
+    .quad  _ZNK1C2fbEv        # C::fb
+    .quad  -16                # offset-to-top (B-in-C)
+    .quad  _ZTI1C
+    .quad  _ZThn16_NK1C2fbEv  # thunk to C::fb
+\end{lstlisting}
+{\footnotesize g++ 15.2 \texttt{-O2 -mabi=sysv}, \texttt{mi.cpp}; comments added.}
+\begin{lstlisting}[style=tiny]
+_ZThn16_NK1C2fbEv:            # -Os, larger C::fb
+    subq  $16, %rdi           # this: B-part -> C
+    jmp   .LTHUNK0            # .set .LTHUNK0,_ZNK1C2fbEv
+_ZThn16_NK1C2fbEv:            # -O2, C::fb { return c; }
+    movq  16(%rdi), %rax      # body copied: 32 - 16
+    ret
+\end{lstlisting}
+{\footnotesize g++ 15.2 \texttt{-Os} / \texttt{-O2 -mabi=sysv} (\texttt{mi2.cpp} / \texttt{mi.cpp}).}
+\end{column}
+\begin{column}{0.47\textwidth}
+\footnotesize
+\begin{itemize}
+  \item A call through a \texttt{B*} passes \texttt{this} $=$ address of the B-part. But
+        \texttt{C::fb} expects \texttt{this} $=$ start of the \texttt{C}.
+  \item So the B-in-C vtable does not point at \texttt{C::fb} but at a \emph{thunk}: adjust
+        \texttt{this} by $-16$, then jump (name: \texttt{\_ZThn16\_} $=$ ``this, non-virtual,
+        $-16$'').
+  \item With a tiny override, gcc copies the body into the thunk instead (no jump at all).
+  \item Offset-to-top $-16$ lets \texttt{dynamic\_cast<void*>} find the full object.
+  \item Costs (MEC++ Item 24): one more vptr per base, larger objects, an extra jump on some
+        calls.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 4. CORE: BUFFER OVERFLOW (CS:APP 3.10.3)
+% ==================================================================
+\begin{frame}[fragile]{Out-of-bounds writes and buffer overflow (CS:APP \S3.10.3)}
+\begin{columns}[T]
+\begin{column}{0.44\textwidth}
 \begin{lstlisting}
-# simplified, after CS:APP 3.10.4
+      void echo()
+ 1    echo:
+ 2      subq   $24, %rsp   Allocate 24 bytes on stack
+ 3      movq   %rsp, %rdi  Compute buf as %rsp
+ 4      call   gets        Call gets
+ 5      movq   %rsp, %rdi  Compute buf as %rsp
+ 6      call   puts        Call puts
+ 7      addq   $24, %rsp   Deallocate stack space
+ 8      ret                Return
+\end{lstlisting}
+{\footnotesize CS:APP3e, pp.~317--318 (book's gcc, \texttt{-fno-stack-protector}); quoted.}
+\vspace{0.3em}
+
+\centering
+\begin{tikzpicture}[s/.style={slot, minimum width=34mm, minimum height=4.6mm}]
+  \node[s, fill=gray!10] at (0,1.84) {stack frame for caller};
+  \node[s, fill=warn!25] (ra) at (0,1.38) {return address};
+  \node[s, fill=gray!5] at (0,0.92) {(unused 16 bytes)};
+  \node[s, fill=ok!20] (b) at (0,0.46) {[7] \dots{} [0]};
+  \node[lbl, anchor=west] at (ra.east) {\texttt{\%rsp}+24};
+  \node[lbl, anchor=west] at (b.east) {\texttt{buf} $=$ \texttt{\%rsp}};
+\end{tikzpicture}
+
+{\footnotesize After CS:APP Figure 3.40.}
+\end{column}
+\begin{column}{0.53\textwidth}
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Characters typed & Additional corrupted state\\
+\midrule
+0--7 & None\\
+9--23 & Unused stack space\\
+24--31 & Return address\\
+32+ & Saved state in caller\\
+\bottomrule
+\end{tabular}
+
+{\footnotesize Table from CS:APP p.~318, verbatim (8 characters write a 9th byte, the
+\texttt{'\textbackslash 0'}, into unused space).}
+\begin{itemize}
+  \item C does no bounds checking; \texttt{buf} is just part of the saved state.
+  \item Buffers fill \emph{upward}, toward older data; frames grow \emph{downward}. An
+        overrun always reaches the caller's data and the return address.
+  \item Unsafe interfaces: \texttt{gets}, \texttt{strcpy}, \texttt{strcat},
+        \texttt{sprintf}, \texttt{scanf("\%s")} --- no destination size.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{The same \texttt{echo} on this compiler, and what it does}
+\begin{columns}[T]
+\begin{column}{0.4\textwidth}
+\begin{lstlisting}
 echo:
-    subq  $24, %rsp
-    movq  %fs:40, %rax  # secret canary
-    movq  %rax, 8(%rsp) # above buf
-    xorl  %eax, %eax    # wipe register
-    movq  %rsp, %rdi
+    pushq %rbx
+    subq  $16, %rsp
+    leaq  8(%rsp), %rbx   # buf
+    movq  %rbx, %rdi
+    call  gets
+    movq  %rbx, %rdi
+    call  puts
+    addq  $16, %rsp
+    popq  %rbx
+    ret
+\end{lstlisting}
+\realasmo{-O1 -fno-stack-protector}\par
+\vspace{0.2em}
+\centering
+\begin{tikzpicture}[s/.style={slot, minimum width=30mm, minimum height=4.4mm}]
+  \node[s, fill=warn!25] (ra) at (0,1.0) {return address};
+  \node[s, fill=accent!12] at (0,0.56) {saved \texttt{\%rbx}};
+  \node[s, fill=ok!20] (b) at (0,0.12) {\texttt{buf[0..7]}};
+  \node[lbl, anchor=west] at (ra.east) {$R$};
+  \node[lbl, anchor=west] at (b.east) {$R-16$};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.57\textwidth}
+\footnotesize
+\begin{tabular}{@{}rll@{}}
+\toprule
+chars & bytes written reach & observed\\
+\midrule
+7 & \texttt{buf} & echoes, returns\\
+8--15 & saved \texttt{\%rbx} & echoes, returns\\
+16, 24 & return address & crash (status 139)\\
+\bottomrule
+\end{tabular}
+
+{\footnotesize Runs of the Windows-ABI build (same layout: \texttt{buf} 16 bytes below the return
+address), lines of \texttt{A}s, lengths 7, 8, 15, 16, 24. \realrun}
+\begin{itemize}
+  \item Here \texttt{buf} sits directly below the saved \texttt{\%rbx}: 16 characters already
+        write the \texttt{'\textbackslash 0'} into the return address.
+  \item 8--15 characters corrupt \texttt{main}'s \texttt{\%rbx} silently: \texttt{main} did not
+        need it, so the run ``works''. Absence of a crash is not absence of the bug.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------- Worked example 6
+\begin{frame}[fragile]{Worked example 6: what a 25-character line does --- problem}
+{\footnotesize CS:APP3e Practice Problem 3.46, pp.~318--320 --- list L06, Q7. Figure 3.41 below.}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C,style=tiny]
+/* This is very low-quality code.
+   It is intended to illustrate bad programming practices.
+   See Practice Problem 3.46. */
+char *get_line()
+{
+    char buf[4];
+    char *result;
+    gets(buf);
+    result = malloc(strlen(buf));
+    strcpy(result, buf);
+    return result;
+}
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+        char *get_line()
+1      0000000000400720 <get_line>:
+2        400720: 53            push    %rbx
+3        400721: 48 83 ec 10   sub     $0x10,%rsp
+        Diagram stack at this point
+4        400725: 48 89 e7      mov     %rsp,%rdi
+5        400728: e8 73 ff ff ff callq  4006a0 <gets>
+        Modify diagram to show stack contents at this point
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\footnotesize
+Procedure \texttt{get\_line} is called with the return address equal to \texttt{0x400776} and
+register \texttt{\%rbx} equal to \texttt{0x0123456789ABCDEF}. You type in the string
+\texttt{0123456789012345678901234}. The program terminates with a segmentation fault. You run
+gdb and determine that the error occurs during the execution of the \texttt{ret} instruction of
+\texttt{get\_line}.
+\vspace{0.5em}
+
+\textbf{Method.} Draw 8-byte boxes from the return address down; apply \texttt{push} and
+\texttt{sub}; then lay the input bytes \emph{upward} from \texttt{buf}, little-endian, ending
+with \texttt{'\textbackslash 0'}.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 6: the questions}
+\begin{columns}[c]
+\begin{column}{0.58\textwidth}
+\footnotesize
+\begin{enumerate}[A.]
+  \item Fill in the diagram that follows, indicating as much as you can about the stack just
+        after executing the instruction at line 3 in the disassembly. Label the quantities
+        stored on the stack (e.g., ``Return address'') on the right, and their hexadecimal
+        values (if known) within the box. Each box represents 8 bytes. Indicate the position
+        of \texttt{\%rsp}. Recall that the ASCII codes for characters 0--9 are
+        \texttt{0x30}--\texttt{0x39}.
+  \item Modify your diagram to show the effect of the call to \texttt{gets} (line 5).
+  \item To what address does the program attempt to return?
+  \item What register(s) have corrupted value(s) when \texttt{get\_line} returns?
+  \item Besides the potential for buffer overflow, what two other things are wrong with the
+        code for \texttt{get\_line}?
+\end{enumerate}
+\end{column}
+\begin{column}{0.39\textwidth}
+\centering
+\begin{tikzpicture}[s/.style={slot, minimum width=36mm, minimum height=4.6mm}]
+  \node[s, fill=warn!25] (r) at (0,1.5) {00 00 00 00 00 40 00 76};
+  \node[s] at (0,1.0) {};
+  \node[s] at (0,0.5) {};
+  \node[s] at (0,0) {};
+  \node[lbl, anchor=south] at (r.north) {Return address};
+\end{tikzpicture}
+
+{\footnotesize The book's blank diagram, with its printed return-address bytes (see the note on
+the next slide).}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 6: the two diagrams}
+\begin{columns}[c]
+\begin{column}{0.48\textwidth}
+\centering
+\textbf{(A) after line 3}\par\vspace{0.3em}
+\begin{tikzpicture}[s/.style={slot, minimum width=40mm, minimum height=5mm}]
+  \node[s, fill=warn!25] at (0,1.5) {00 00 00 00 00 40 07 76};
+  \node[s, fill=accent!12] at (0,1.0) {01 23 45 67 89 AB CD EF};
+  \node[s] at (0,0.5) {(unknown)};
+  \node[s] (b) at (0,0) {(unknown)};
+  \node[lbl, anchor=west] at (2.05,1.5) {Return address};
+  \node[lbl, anchor=west] at (2.05,1.0) {Saved \texttt{\%rbx}};
+  \node[lbl, anchor=west] at (2.05,0) {$\leftarrow$ \texttt{buf} $=$ \texttt{\%rsp}};
+\end{tikzpicture}
+\vspace{0.4em}
+
+\small
+\texttt{push} puts \texttt{\%rbx} at $R-8$; \texttt{sub \$0x10} leaves 16 bytes; \texttt{buf}
+$= R - 24$.
+\end{column}
+\begin{column}{0.5\textwidth}
+\centering
+\textbf{(B) after \texttt{gets}}\par\vspace{0.3em}
+\begin{tikzpicture}[s/.style={slot, minimum width=40mm, minimum height=5mm}]
+  \node[s, fill=warn!25] at (0,1.5) {00 00 00 00 00 40 00 34};
+  \node[s, fill=accent!12] at (0,1.0) {33 32 31 30 39 38 37 36};
+  \node[s, fill=ok!15] at (0,0.5) {35 34 33 32 31 30 39 38};
+  \node[s, fill=ok!15] at (0,0) {37 36 35 34 33 32 31 30};
+  \node[lbl, anchor=west] at (2.05,1.5) {Return address};
+  \node[lbl, anchor=west] at (2.05,1.0) {Saved \texttt{\%rbx}};
+  \node[lbl, anchor=west] at (2.05,0) {$\leftarrow$ \texttt{buf}};
+\end{tikzpicture}
+\vspace{0.4em}
+
+\small
+26 bytes (25 characters $+$ \texttt{'\textbackslash 0'}) upward from \texttt{buf}: 0--15 the
+two local words, 16--23 (``\texttt{67890123}'') the saved \texttt{\%rbx}, bytes 24--25
+(\texttt{0x34}, \texttt{0x00}) the two low bytes of the return address.
+\end{column}
+\end{columns}
+\vspace{0.4em}
+\footnotesize Boxes show the most significant byte on the left, as in the book; the first byte
+written into each word is its \emph{least} significant (little-endian).
+The book's diagram (p.~319, and the list) prints the return address as \texttt{00 \dots{} 40 00 76};
+\texttt{0x400776} is \texttt{00 \dots{} 40 07 76}, as drawn here. Answer (C) is the same either way.
+\end{frame}
+
+\begin{frame}{Worked example 6: answer and interpretation}
+\small
+\begin{enumerate}[A.]\setcounter{enumi}{2}
+  \item The return address is now \texttt{0x400034}. (The Global Edition's text prints
+        ``0x040034'', a misprint; its own diagram shows \texttt{00 00 00 00 00 40 00 34} --- list
+        L06 note.)
+  \item \texttt{\%rbx}: \texttt{get\_line} pops the corrupted saved value, so the caller's
+        callee-saved register becomes \texttt{0x3332313039383736}.
+  \item \texttt{malloc(strlen(buf))} is one byte short for the terminating null (should be
+        \texttt{strlen(buf)+1}), so \texttt{strcpy} overflows the heap block; and the result
+        of \texttt{malloc} is not checked for \texttt{NULL}.
+\end{enumerate}
+\vspace{0.3em}
+\textbf{Interpretation.}
+\begin{itemize}
+  \item The crash happens at \texttt{ret}, far from the bug in \texttt{gets}: by then the
+        evidence is overwritten. gdb's backtrace is useless once the return address is
+        garbage.
+  \item An overflow corrupts \emph{saved registers} before the return address: the caller
+        can misbehave even if the return address survives (as in our 8--15-character runs).
+  \item Choose the bytes instead of digits, and \texttt{ret} goes where you want: next slide.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{From overflow to control: code injection}
+\begin{columns}[c]
+\begin{column}{0.46\textwidth}
+\centering
+\begin{tikzpicture}[>=Stealth, s/.style={slot, minimum width=32mm, minimum height=5mm}]
+  \node[s, fill=gray!10] at (0,2.6) {caller's frame};
+  \node[s, fill=warn!35] (ra) at (0,2.1) {\&buf (was ret.\ addr)};
+  \node[s, fill=gray!20] at (0,1.6) {padding};
+  \node[s, fill=accent!20] at (0,1.1) {exploit code};
+  \node[s, fill=accent!20] (b) at (0,0.6) {exploit code / nop sled};
+  \node[lbl, anchor=east] at (b.west) {\texttt{buf}$\to$};
+  \draw[->, thick, warn] (ra.east) to[out=0, in=0, looseness=1.4] node[right, lbl] {\texttt{ret}} (b.east);
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.51\textwidth}
+\footnotesize
+\begin{itemize}
+  \item The input string contains the byte encoding of \emph{exploit code} plus bytes that
+        overwrite the return address with a pointer to that code (CS:APP \S3.10.3).
+  \item \texttt{ret} then jumps into the stack. The code may start a shell, or do its work,
+        repair the stack and return normally.
+  \item Requirements: (1) the stack is executable; (2) the attacker knows the address of
+        \texttt{buf}; (3) nothing notices the overwritten return address.
+  \item Each classic defence removes one requirement: NX (1), ASLR (2), canary (3).
+  \item Attack Lab phases 1--3 are exactly this, on a target built without those defences.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Return-oriented programming (in brief)}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[>=Stealth, s/.style={slot, minimum width=30mm, minimum height=5mm}]
+  \node[s, fill=warn!25] (g3) at (0,2.1) {\&gadget 2};
+  \node[s, fill=warn!25] (v) at (0,1.6) {value for \texttt{\%rdi}};
+  \node[s, fill=warn!25] (g1) at (0,1.1) {\&gadget 1};
+  \node[s, fill=gray!15] at (0,0.6) {padding};
+  \node[s, fill=gray!15] (b) at (0,0.1) {padding (\texttt{buf})};
+  \node[lbl, anchor=west] at (g1.east) {$\leftarrow$ old ret.\ addr};
+  \node[lbl, anchor=west] at (v.east) {$\leftarrow$ popped by gadget 1};
+  \node[draw, fill=accent!10, font=\ttfamily\scriptsize] (a) at (0,-0.9) {gadget 1: pop \%rdi; ret};
+  \node[draw, fill=accent!10, font=\ttfamily\scriptsize] (c) at (0,-1.5) {gadget 2: \dots; ret};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.47\textwidth}
+\footnotesize
+\begin{itemize}
+  \item With NX the injected bytes cannot run. ROP reuses code that \emph{is} executable:
+        \emph{gadgets}, short sequences already in the program that end in \texttt{ret}
+        (byte \texttt{c3}).
+  \item The overwritten stack is a list of gadget addresses and data. Each \texttt{ret} pops
+        the next gadget address: \texttt{\%rsp} acts as the program counter.
+  \item \texttt{pop \%rdi; ret} with a value after it loads argument 1; chaining enough gadgets
+        can call any function with chosen arguments.
+  \item Needs known code addresses: ASLR/PIE is the main obstacle (Attack Lab phases 4--5 use a
+        target with a randomised stack and NX, but fixed code addresses).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Where gadgets come from: bytes inside other instructions}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=tiny]
+# gadget.s
+setval:
+    movl  $0xc3c78948, (%rdi)
+    ret
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+$ as gadget.s -o gadget.o && objdump -d gadget.o
+0000000000000000 <setval>:
+   0:   c7 07 48 89 c7 c3       movl   $0xc3c78948,(%rdi)
+   6:   c3                      ret
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+# the 4 bytes starting at offset 2, decoded alone
+$ objdump -D -b binary -m i386:x86-64 g.bin
+   0:   48 89 c7                mov    %rax,%rdi
+   3:   c3                      ret
+\end{lstlisting}
+{\footnotesize Real (MSYS2 binutils); trailing \texttt{nop} padding cut. Idea after the CS:APP
+Attack Lab writeup.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item x86-64 instructions have variable length (1--15 bytes) and no alignment, so decoding
+        may start at any byte.
+  \item The immediate \texttt{0xc3c78948} is stored little-endian as \texttt{48 89 c7 c3}:
+        starting at \texttt{setval+2} the CPU sees \texttt{mov \%rax,\%rdi; ret} --- a gadget
+        the programmer never wrote.
+  \item Large binaries and libraries contain plenty of such sequences; tools such as
+        \texttt{ROPgadget} list them.
+  \item Fixed-width ISAs (AArch64) leave fewer unintended gadgets, but intended ones remain.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 4. CORE: DEFENCES (CS:APP 3.10.4)
+% ==================================================================
+\begin{frame}{Defence 1: stack randomisation and ASLR (CS:APP \S3.10.4)}
+\small
+\begin{itemize}
+  \item Injected code needs a pointer to itself, so the attacker must know where the stack
+        is. Historically, the same program on the same OS had the same stack addresses on
+        every machine --- a ``security monoculture''.
+  \item \textbf{Stack randomisation:} allocate a random amount of space ($0..n$ bytes) at program
+        start, so all stack addresses vary from run to run.
+  \item CS:APP measured a local's address over 10{,}000 runs: a range of around $2^{23}$ on
+        Linux in 32-bit mode, nearly $2^{32}$ in 64-bit mode.
+  \item \textbf{ASLR} extends this to code, libraries, globals and heap (program code only if
+        built as position-independent, PIE).
+  \item \textbf{Attack: nop sled.} Put a long run of \texttt{nop}s before the exploit code; any
+        guess inside the sled works. With a 256-byte sled, $2^{23}$ positions need
+        $2^{23}/2^{8} = 2^{15} = 32{,}768$ guesses; the 64-bit case, $2^{24} = 16{,}777{,}216$
+        (CS:APP's figures).
+\end{itemize}
+\keyidea{ASLR raises the cost of an attack, it does not remove the bug; an information leak
+(one pointer printed) defeats it.}
+\end{frame}
+
+\begin{frame}[fragile]{ASLR observed on this machine}
+\begin{columns}[T]
+\begin{column}{0.6\textwidth}
+\begin{lstlisting}[language=C]
+int global;
+int main(void) {        /* after CS:APP 3.10.4 */
+    long long local; void *heap = malloc(16);
+    printf("stack %p  heap %p  global %p  code %p\n",
+           (void *)&local, heap, (void *)&global, (void *)main);
+}
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+stack 000000981a3ffc48  heap 0000023039bb2440  global 00007ff79daee030  code 00007ff79dae1450
+stack 0000008c663ffc08  heap 000001b5f8612440  global 00007ff79daee030  code 00007ff79dae1450
+stack 0000001336dffd98  heap 0000018d54312440  global 00007ff79daee030  code 00007ff79dae1450
+stack 000000fa1cdffca8  heap 000002c8e1932440  global 00007ff79daee030  code 00007ff79dae1450
+\end{lstlisting}
+\realrun{} {\footnotesize Four consecutive runs of one \texttt{-O1} build, Windows 11.}
+\end{column}
+\begin{column}{0.37\textwidth}
+\footnotesize
+\begin{itemize}
+  \item Stack and heap move on every run.
+  \item Code and globals stay put across runs of the same executable: Windows picks an image
+        base per image (it changed when the program was relinked), not per run.
+  \item On Linux, a PIE executable moves on every run; run the program yourself and compare.
+  \item The linker marked the image \texttt{DYNAMIC\_BASE} and \texttt{HIGH\_ENTROPY\_VA}
+        (\texttt{objdump -p}, later).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Defence 2: limiting executable code regions (NX)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item Memory protection is per page: read, write, execute (CS:APP \S3.10.4; pages in ch.~9).
+  \item Historically x86 merged read and execute into one bit, so a readable stack was an
+        executable stack.
+  \item AMD added an \textbf{NX} (no-execute) bit for 64-bit processors, and Intel followed:
+        the stack can be read/write but not executable, checked in hardware with no
+        performance penalty.
+  \item Policy name: W$\oplus$X --- a page is writable or executable, never both.
+  \item Exceptions: JIT compilers must generate code at run time and remap it.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\textbf{What it stops.} Code injection: the jump into \texttt{buf} faults.\par
+\textbf{What it does not stop.} Overwriting the return address; ROP and return-to-libc reuse
+code that is legitimately executable.
+\vspace{0.4em}
+
+\textbf{Check it.}
+\begin{itemize}
+  \item Windows: \texttt{NX\_COMPAT} in the PE header (\texttt{objdump -p}; real, later).
+  \item Linux: the \texttt{GNU\_STACK} program header is \texttt{RW}, not \texttt{RWE}
+        (\texttt{readelf -lW prog}); \texttt{gcc -z execstack} switches it off, as the
+        Attack Lab's \texttt{ctarget} (executable stack) needs.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Defence 3: the stack protector (canary)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=tiny]
+       void echo()                       # CS:APP p. 323 (Linux)
+ 1     echo:
+ 2       subq   $24, %rsp      Allocate 24 bytes on stack
+ 3       movq   %fs:40, %rax   Retrieve canary
+ 4       movq   %rax, 8(%rsp)  Store on stack
+ 5       xorl   %eax, %eax     Zero out register
+ 6       movq   %rsp, %rdi     Compute buf as %rsp
+ 7       call   gets           Call gets
+ 8       movq   %rsp, %rdi     Compute buf as %rsp
+ 9       call   puts           Call puts
+10       movq   8(%rsp), %rax  Retrieve canary
+11       xorq   %fs:40, %rax   Compare to stored value
+12       je     .L9            If =, goto ok
+13       call   __stack_chk_fail  Stack corrupted!
+14     .L9:                   ok:
+15       addq   $24, %rsp      Deallocate stack space
+16       ret
+\end{lstlisting}
+{\footnotesize Quoted from CS:APP3e \S3.10.4 (book's gcc, default protector).}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[style=tiny]
+echo:                  # this compiler
+    pushq %rbx
+    subq  $16, %rsp
+    movq  .refptr.__stack_chk_guard(%rip), %rdx
+    movq  (%rdx), %rax    # canary
+    movq  %rax, 8(%rsp)   # just above buf
+    xorl  %eax, %eax      # leave no copy
+    movq  %rsp, %rdi      # buf = rsp
     call  gets
     movq  %rsp, %rdi
     call  puts
+    movq  .refptr.__stack_chk_guard(%rip), %rcx
     movq  8(%rsp), %rax
-    xorq  %fs:40, %rax  # unchanged?
-    jne   .L9
-    addq  $24, %rsp
+    subq  (%rcx), %rax    # unchanged?
+    jne   .L4
+    addq  $16, %rsp
+    popq  %rbx
     ret
-.L9:
-    call  __stack_chk_fail  # abort
+.L4:
+    call  __stack_chk_fail
 \end{lstlisting}
+\realasmo{-O1 -fstack-protector-strong}
 \end{column}
-\begin{column}{0.49\textwidth}
-\small
+\end{columns}
+\end{frame}
+
+\begin{frame}{How the canary works --- and what it misses}
+\begin{columns}[c]
+\begin{column}{0.4\textwidth}
+\centering
+\begin{tikzpicture}[s/.style={slot, minimum width=32mm, minimum height=5mm}]
+  \node[s, fill=gray!10] at (0,2.5) {caller's frame};
+  \node[s, fill=warn!25] at (0,2.0) {return address};
+  \node[s, fill=accent!12] at (0,1.5) {saved registers};
+  \node[s, fill=yellow!40] (c) at (0,1.0) {canary};
+  \node[s, fill=ok!20] (b) at (0,0.5) {\texttt{buf}};
+  \node[s, fill=gray!10] at (0,0.0) {scalar locals};
+  \draw[->, very thick, warn] (-2.0,0.4) -- (-2.0,1.9) node[above, lbl] {overrun};
+\end{tikzpicture}
+
+{\footnotesize After CS:APP Figure 3.42.}
+\end{column}
+\begin{column}{0.57\textwidth}
+\footnotesize
 \begin{itemize}
-  \item A random value chosen at program start (stored in thread-local storage at
-        \texttt{\%fs:40} on Linux x86-64) is placed between the buffers and the return
-        address.
-  \item A linear overflow must overwrite the canary before it reaches the return
-        address; the check before \texttt{ret} detects it.
-  \item \texttt{-fstack-protector} guards functions with char arrays of 8+ bytes;
-        \texttt{-strong} adds any local array or address-taken local; \texttt{-all} guards
-        everything.
-  \item It does not stop non-linear writes (an attacker-chosen index) or leaks of the
-        canary value.
+  \item A random value, set at program start, is copied between the buffers and the saved
+        state; a \emph{linear} overrun must change it before reaching the return address. The
+        check before \texttt{ret} calls \texttt{\_\_stack\_chk\_fail}, which aborts.
+  \item Linux: canary in thread-local storage at \texttt{\%fs:40}; MinGW: the global
+        \texttt{\_\_stack\_chk\_guard}.
+  \item gcc options: \texttt{-fstack-protector} (functions with char arrays, by default of
+        8+ bytes), \texttt{-strong} (any local array or address-taken local),
+        \texttt{-all} (every function).
+  \item Misses: writes that skip the canary (attacker-chosen index, pointer overwrite), locals
+        overwritten without reaching the canary, function pointers used before \texttt{ret}, leaked canaries.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Defences 2--4: NX, ASLR, and more}
+\begin{frame}{A canary trap, run here}
+\centering
+\footnotesize
+\begin{tabular}{@{}rll@{}}
+\toprule
+chars & \texttt{-fno-stack-protector} & \texttt{-fstack-protector-strong}\\
+\midrule
+7 & echoes, returns & echoes, returns\\
+8 & echoes, returns & \texttt{*** stack smashing detected ***: terminated}\\
+15 & echoes, returns & \texttt{*** stack smashing detected ***: terminated}\\
+16 & crash, status 139 & \texttt{*** stack smashing detected ***: terminated}\\
+24 & crash, status 139 & \texttt{*** stack smashing detected ***: terminated}\\
+\bottomrule
+\end{tabular}
+
+{\footnotesize Abort status 127 as reported by the MSYS2 shell. \texttt{echo\_main.c},
+\texttt{runs.sh}, \texttt{runs.out}. \realrun}
+\vspace{0.3em}
+\raggedright
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
 \begin{itemize}
-  \item \textbf{Non-executable memory (NX / W$\oplus$X):} page-table bit marks stack and
-        heap non-executable; injected code faults. Defeated by ROP, which only reuses
-        existing code.
-  \item \textbf{ASLR:} stack, heap, shared libraries and (for PIE executables) the program
-        itself load at random addresses each run, so gadget and buffer addresses are
-        unknown. Defeated by information leaks or brute force on low-entropy systems.
-  \item \textbf{Hardware control-flow integrity:} Intel CET shadow stacks keep a protected
-        copy of return addresses and fault on mismatch (\texttt{-fcf-protection}; needs CPU,
-        kernel and library support).
-  \item \textbf{Source-level:} bounded APIs (\texttt{fgets}, \texttt{snprintf}),
-        \texttt{-D\_FORTIFY\_SOURCE=2}, ASan in testing, \texttt{std::string} and
-        \texttt{std::span} in C++.
+  \item With the protector the canary sits right above \texttt{buf}: already the 8-character
+        line's \texttt{'\textbackslash 0'} changes it, and the program stops cleanly instead of
+        running on with a corrupted \texttt{\%rbx}.
+  \item The protector turns a silent corruption or an exploitable crash into a controlled
+        abort --- a denial of service, not a takeover.
 \end{itemize}
-\keyidea{Each defence raises the cost of one step of the attack; none removes the bug. Fix
-the overflow.}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{itemize}
+  \item Caveat: glibc's canary has a zero low byte (so string functions stop at it). On Linux
+        this exact 8-character case writes 0 over 0 and passes unnoticed; a 9th byte does not.
+  \item Test both builds with the same inputs: the difference is the defence, measured.
+\end{itemize}
+\end{column}
+\end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Variable-size frames and the frame pointer}
+% ---------- Worked example 7
+\begin{frame}[fragile]{Worked example 7: where the protector puts things --- problem}
+{\footnotesize CS:APP3e Practice Problem 3.48, pp.~324--325 --- list L06, Q8.}
+\begin{columns}[T]
+\begin{column}{0.4\textwidth}
+\begin{lstlisting}[language=C,style=tiny]
+int len(char *s) {
+    return strlen(s);
+}
+
+void iptoa(char *s, long *p) {
+    long val = *p;
+    sprintf(s, "%ld", val);
+}
+
+int intlen(long x) {
+    long v;
+    char buf[12];
+    v = x;
+    iptoa(buf, &v);
+    return len(buf);
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.57\textwidth}
+\begin{lstlisting}[style=tiny]
+(a) Without protector             (b) With protector
+ 1    intlen:                      1    intlen:
+ 2      subq   $40, %rsp           2      subq   $56, %rsp
+ 3      movq   %rdi, 24(%rsp)      3      movq   %fs:40, %rax
+ 4      leaq   24(%rsp), %rsi      4      movq   %rax, 40(%rsp)
+ 5      movq   %rsp, %rdi          5      xorl   %eax, %eax
+ 6      call   iptoa               6      movq   %rdi, 8(%rsp)
+                                   7      leaq   8(%rsp), %rsi
+                                   8      leaq   16(%rsp), %rdi
+                                   9      call   iptoa
+\end{lstlisting}
+\footnotesize
+\begin{enumerate}[A.]
+  \item For both versions: What are the positions in the stack frame for \texttt{buf},
+        \texttt{v}, and (when present) the canary value?
+  \item How does the rearranged ordering of the local variables in the protected code provide
+        greater security against a buffer overrun attack?
+\end{enumerate}
+\vspace{0.2em}
+\textbf{Method.} Argument 1 of \texttt{iptoa} (\texttt{\%rdi}) is \texttt{buf}, argument 2
+(\texttt{\%rsi}) is \texttt{\&v}; the value from \texttt{\%fs:40} is the canary.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 7: answer, and the same rule on this compiler}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\footnotesize
+\textbf{Answer (book's listings).}
+\begin{itemize}
+  \item (a) \texttt{buf} at 0, \texttt{v} at 24.
+  \item (b) canary at 40, \texttt{v} at 8, \texttt{buf} at 16 (bytes 16--27).
+  \item (B) Overruns write \emph{upward} from \texttt{buf}. Unprotected, \texttt{v} lies
+        above \texttt{buf}: an overrun changes \texttt{v} before anything notices. Protected,
+        \texttt{v} lies \emph{below} \texttt{buf}, out of the overrun's path, and the canary
+        sits between \texttt{buf} and the saved state.
+\end{itemize}
+\textbf{Interpretation.} The protector does two things: insert a canary \emph{and} sort locals
+--- character buffers next to the canary, scalars below.
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[style=tiny]
+intlen:            # -fstack-protector-strong
+    pushq %rbx
+    subq  $32, %rsp
+    movq  .refptr.__stack_chk_guard(%rip), %rcx
+    movq  (%rcx), %rax
+    movq  %rax, 24(%rsp)   # canary at 24
+    xorl  %eax, %eax
+    movq  %rdi, (%rsp)     # v at 0
+    movq  %rsp, %rsi       # &v
+    leaq  12(%rsp), %rbx   # buf at 12..23
+    movq  %rbx, %rdi
+    call  iptoa
+    ...                    # check, as in echo
+\end{lstlisting}
+\realasmo{-O1 -fstack-protector-strong} {\footnotesize (tail elided)}
+\footnotesize
+\begin{itemize}
+  \item Unprotected here: \texttt{v} at 24 \emph{above} \texttt{buf} at 12 (earlier slide).
+  \item Protected: \texttt{v} moves to 0, the canary to 24 --- same rule, other offsets (as the
+        list reports).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Defence 4: \texttt{\_FORTIFY\_SOURCE} --- checks at the call}
 \begin{columns}[T]
 \begin{column}{0.47\textwidth}
-\begin{lstlisting}
-# shape of gcc output with a VLA
-vframe:
-    pushq %rbp
-    movq  %rsp, %rbp  # fixed anchor
-    subq  $16, %rsp   # fixed part
-    ...               # compute VLA size
-    subq  %rax, %rsp  # allocate VLA
-    ...               # locals: -8(%rbp)
-    leave             # rsp = rbp; pop rbp
-    ret
+\begin{lstlisting}[language=C,style=tiny]
+void copy(const char *s) {
+    char buf[8];
+    strcpy(buf, s);     /* size of buf is known */
+    printf("copied: %s\n", buf);
+}
 \end{lstlisting}
-\footnotesize Simplified: the exact sequence for \texttt{long a[n]} depends on the gcc
-version and flags.
+\begin{lstlisting}[style=tiny]
+copy:                    # -O2 -D_FORTIFY_SOURCE=2
+    subq  $24, %rsp
+    movq  %rdi, %rsi
+    movl  $8, %edx       # object size of buf
+    leaq  8(%rsp), %rdi
+    call  __strcpy_chk   # (without fortify: call strcpy)
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+$ ./fort.exe 1234567
+copied: 1234567
+$ ./fort.exe 12345678
+*** buffer overflow detected ***: terminated     (status 127)
+\end{lstlisting}
+{\footnotesize Listing: gcc 15.2 \texttt{-O2 -mabi=sysv -D\_FORTIFY\_SOURCE=2}, directives removed,
+\texttt{printf} tail cut. Runs: real, MSYS2 gcc 15.2, i7-9750H.}
 \end{column}
 \begin{column}{0.5\textwidth}
-\small
+\footnotesize
 \begin{itemize}
-  \item When the frame size is only known at run time, \texttt{\%rsp}-relative offsets stop
-        being constants; \texttt{\%rbp} gives a fixed reference point.
-  \item \texttt{leave} undoes the whole frame at once, whatever was allocated.
-  \item \texttt{-fno-omit-frame-pointer} keeps \texttt{\%rbp} everywhere: costs a register,
-        but gives cheap, reliable stack walks for profilers and sanitizer reports.
-  \item Large VLAs or \texttt{alloca} can jump past the guard page: prefer the heap for
-        untrusted sizes.
+  \item With optimisation on, the headers replace \texttt{strcpy}, \texttt{memcpy},
+        \texttt{sprintf}, \dots{} by \texttt{\_\_*\_chk} variants that receive the destination's
+        size, as computed by \texttt{\_\_builtin\_object\_size}.
+  \item The copy is checked \emph{before} it writes: the 8-character argument (9 bytes with the
+        null) is refused, so no byte past \texttt{buf} changes.
+  \item Needs \texttt{-O1} or higher; only works where the compiler knows the size (not
+        through an arbitrary pointer). Level 3 (gcc 12+) also uses dynamic sizes.
+  \item If the size is known \emph{and} the overflow is certain at compile time, gcc warns.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
+\begin{frame}{The defences side by side}
+\footnotesize
+\begin{tabular}{@{}p{0.2\textwidth}p{0.24\textwidth}p{0.24\textwidth}p{0.24\textwidth}@{}}
+\toprule
+Defence & Stops & Does not stop & Cost\\
+\midrule
+ASLR / PIE & guessing addresses of stack, heap, code & info leaks; brute force with low entropy & PIC code (small)\\
+NX (W$\oplus$X) & running injected code & ROP, return-to-libc & none in hardware\\
+Stack canary & linear overrun reaching the return address unnoticed & non-linear writes; locals hit before the canary; leaked canary & a load and compare per protected call\\
+\texttt{\_FORTIFY\_SOURCE} & known-size overruns in libc calls & hand-written loops; unknown sizes & a size argument\\
+CET shadow stack & any mismatched \texttt{ret} & attacks on data and indirect calls & needs CPU, kernel, libraries\\
+Bounded APIs, \texttt{std::string}, \texttt{std::span} & the bug itself & --- & design\\
+\bottomrule
+\end{tabular}
+\vspace{0.2em}
+Intel CET (\texttt{-fcf-protection}): the shadow stack keeps a protected copy of return
+addresses; indirect-branch tracking restricts indirect jump targets.
+\keyidea{Each defence raises the cost of one step of the attack; none removes the bug.
+Fix the overflow.}
+\end{frame}
+
+% ==================================================================
+% 4. CORE: VARIABLE-SIZE FRAMES (CS:APP 3.10.5)
+% ==================================================================
+\begin{frame}[fragile]{Variable-size frames and the frame pointer (CS:APP \S3.10.5)}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C,style=tiny]
+i64 vframe(i64 n, i64 idx, i64 *q) {  /* Fig. 3.43 */
+    i64 i;
+    i64 *p[n];               /* VLA: size at run time */
+    p[0] = &i;
+    for (i = 1; i < n; i++)
+        p[i] = q;
+    return *p[idx];
+}
+\end{lstlisting}
+\footnotesize
+\begin{itemize}
+  \item \texttt{\%rsp} moves by a run-time amount, so \texttt{\%rsp}-relative offsets stop
+        being constants. \texttt{\%rbp}, set once, gives fixed ones: \texttt{i} at
+        \texttt{-8(\%rbp)}.
+  \item \texttt{\%rbp} is callee-saved: pushed first, restored by \texttt{leave}, which also
+        frees the whole frame at once.
+\end{itemize}
+\realasmo{-Og -fno-stack-protector} {\footnotesize (right)}
+\end{column}
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\fontsize{5.5}{6.2}\selectfont]
+vframe:
+    pushq %rbp
+    movq  %rsp, %rbp            # frame pointer
+    subq  $16, %rsp             # i  (%rsp = s1)
+    leaq  15(,%rdi,8), %rax     # 8n + 15
+    andq  $-16, %rax            # round down to 16
+    call  ___chkstk_ms          # probe pages (Windows)
+    subq  %rax, %rsp            # array (%rsp = s2)
+    leaq  7(%rsp), %rcx
+    movq  %rcx, %rax
+    shrq  $3, %rax              # (s2+7)/8, index form
+    andq  $-8, %rcx             # p = s2 rounded up to 8
+    leaq  -8(%rbp), %r8
+    movq  %r8, 0(,%rax,8)       # p[0] = &i
+    movq  $1, -8(%rbp)          # i = 1
+    jmp   .L8
+.L9:
+    movq  %rdx, (%rcx,%rax,8)   # p[i] = q
+    addq  $1, -8(%rbp)          # i++ (i lives in memory)
+.L8:
+    movq  -8(%rbp), %rax
+    cmpq  %rdi, %rax
+    jl    .L9
+    movq  (%rcx,%rsi,8), %rax   # p[idx]
+    movq  (%rax), %rax          # *p[idx]
+    leave                       # rsp = rbp; pop rbp
+    ret
+\end{lstlisting}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{The frame of \texttt{vframe} (after CS:APP Figure 3.44)}
+\begin{columns}[c]
+\begin{column}{0.48\textwidth}
+\centering
+\begin{tikzpicture}[s/.style={slot, minimum width=34mm, minimum height=5mm}]
+  \node[s, fill=warn!25] (ra) at (0,3.0) {return address};
+  \node[s, fill=accent!12] (rb) at (0,2.5) {saved \texttt{\%rbp}};
+  \node[s, fill=ok!15] (i) at (0,2.0) {\texttt{i}};
+  \node[s, fill=gray!10] (u) at (0,1.5) {(unused)};
+  \node[s, fill=gray!5, minimum height=4mm] (e1) at (0,1.05) {$e_1$};
+  \node[s, fill=accent!20, minimum height=8mm] (p) at (0,0.45) {\texttt{p[0..n-1]} ($8n$ bytes)};
+  \node[s, fill=gray!5, minimum height=4mm] (e2) at (0,-0.15) {$e_2$};
+  \node[lbl, anchor=west] at (ra.east) {$+8$};
+  \node[lbl, anchor=west] at (rb.east) {$0 \leftarrow$ \texttt{\%rbp}};
+  \node[lbl, anchor=west] at (i.east) {$-8$};
+  \node[lbl, anchor=west] at (u.east) {$-16$};
+  \node[lbl, anchor=east] at (u.south west) {$s_1 \to$};
+  \node[lbl, anchor=east] at (p.south west) {$p \to$};
+  \node[lbl, anchor=east] at (e2.south west) {$s_2 = $ \texttt{\%rsp} $\to$};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.49\textwidth}
+\footnotesize
+\begin{itemize}
+  \item Fixed part (\texttt{i}) addressed from \texttt{\%rbp}; the array from \texttt{\%rcx}
+        $= p$.
+  \item $s_2 = s_1 - \lceil 8n \rceil_{16}$ on this compiler; CS:APP's gcc used
+        $\lfloor 8n+22 \rfloor_{16}$ (next slide).
+  \item $p$ $=$ $s_2$ rounded up to a multiple of 8; $e_2 = p - s_2$ and $e_1$ are unused gaps.
+  \item \texttt{call \_\_\_chkstk\_ms} (Windows): touch each 4 KiB page of the new space in
+        order, so a large VLA cannot jump over the guard page. Linux:
+        \texttt{-fstack-clash-protection}.
+\end{itemize}
+\pitfall{Large or attacker-controlled VLA / \texttt{alloca} sizes can exhaust or jump the
+stack. Use the heap for untrusted sizes.}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------- Worked example 8
+\begin{frame}[fragile]{Worked example 8: allocating a variable-size array --- problem}
+{\footnotesize CS:APP3e Practice Problem 3.49, p.~329 --- list L06, Q9. Book's code, Figure 3.43(b):}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[style=tiny]
+ 1   vframe:
+ 2     pushq      %rbp         Save old %rbp
+ 3     movq       %rsp, %rbp   Set frame pointer
+ 4     subq       $16, %rsp    Allocate space for i (%rsp = s1)
+ 5     leaq       22(,%rdi,8), %rax
+ 6     andq       $-16, %rax
+ 7     subq       %rax, %rsp   Allocate space for array p (%rsp = s2)
+ 8     leaq       7(%rsp), %rax
+ 9     shrq       $3, %rax
+10     leaq       0(,%rax,8), %r8   Set %r8 to &p[0]
+11     movq       %r8, %rcx    Set %rcx to &p[0] (%rcx = p)
+\end{lstlisting}
+\footnotesize
+$s_1$: \texttt{\%rsp} after line 4; $s_2$: after line 7; $p$: the value in \texttt{\%r8} and
+\texttt{\%rcx}. There may be $e_2$ unused bytes between $s_2$ and $p$, and $e_1$ between the end
+of array \texttt{p} and $s_1$.
+\end{column}
+\begin{column}{0.5\textwidth}
+\footnotesize
+\begin{enumerate}[A.]
+  \item Explain, in mathematical terms, the logic in the computation of $s_2$ on lines 5--7.
+        \emph{Hint:} Think about the bit-level representation of $-16$ and its effect in the
+        \texttt{andq} instruction of line 6.
+  \item Explain, in mathematical terms, the logic in the computation of $p$ on lines 8--10.
+        \emph{Hint:} You may want to refer to the discussion on division by powers of 2 in
+        Section 2.3.7.
+  \item For the following values of $n$ and $s_1$, trace the execution of the code to
+        determine what the resulting values would be for $s_2$, $p$, $e_1$, and $e_2$:
+        $n = 5$, $s_1 = 2{,}065$; $n = 6$, $s_1 = 2{,}064$.
+  \item What alignment properties does this code guarantee for the values of $s_2$ and $p$?
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 8: steps and answer}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\small
+\begin{enumerate}[A.]
+  \item $-16$ is \texttt{0x\dots FFF0}: \texttt{andq} clears the low 4 bits, i.e.\ rounds
+        \emph{down} to a multiple of 16. So $s_2 = s_1 - \lfloor 8n+22 \rfloor_{16}$, which is
+        $8n+8$ for odd $n$ and $8n+16$ for even $n$: always $\ge 8n$, a multiple of 16.
+  \item $8\lfloor (s_2 + 7)/8 \rfloor$: add the bias $2^3 - 1$, shift right by 3, shift back
+        --- $s_2$ rounded \emph{up} to a multiple of 8.
+  \item $n=5$, $s_1=2065$: $62 \to 48$, $s_2 = 2017$, $p = 2024$, $e_2 = 7$,
+        $e_1 = 2065 - (2024 + 40) = 1$.\\
+        $n=6$, $s_1 = 2064$: $70 \to 64$, $s_2 = 2000$, $p = 2000$, $e_2 = 0$, $e_1 = 16$.
+  \item $s_2$ keeps $s_1$'s alignment modulo 16; $p$ is a multiple of 8, as an array of
+        8-byte pointers needs.
+\end{enumerate}
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\begin{tabular}{@{}cccccc@{}}
+\toprule
+$n$ & $s_1$ & $s_2$ & $p$ & $e_1$ & $e_2$\\
+\midrule
+5 & 2,065 & 2,017 & 2,024 & 1 & 7\\
+6 & 2,064 & 2,000 & 2,000 & 16 & 0\\
+\bottomrule
+\end{tabular}
+
+{\footnotesize Agrees with the book; recomputed by the list's \texttt{L06-check.py} (Q9).}
+\vspace{0.4em}
+
+\textbf{Interpretation.} gcc 15.2 uses $\lceil 8n \rceil_{16}$ (\texttt{leaq 15}, then
+\texttt{andq \$-16}): never more than 15 spare bytes. The book's $+22$ always over-allocates by
+8--16 bytes. Same guarantees, different constants: read the constants from \emph{your}
+binary.
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 4. CORE: AARCH64 CONTRAST
+% ==================================================================
 \begin{frame}{Contrast: AArch64 procedure linkage}
 \small
 \begin{tabular}{@{}lll@{}}
@@ -510,18 +2716,448 @@ Memory operands & in most ALU instructions & loads/stores only\\
 \vspace{0.5em}
 \begin{itemize}
   \item Typical non-leaf prologue/epilogue: \texttt{stp x29, x30, [sp, \#-16]!} \dots{}
-        \texttt{ldp x29, x30, [sp], \#16}; \texttt{ret}.
+        \texttt{ldp x29, x30, [sp], \#16}; \texttt{ret} (typical AArch64 code, not generated
+        here).
   \item A leaf function never stores its return address --- a stack overflow there cannot
-        overwrite it, but non-leaf frames are as exposed as on x86-64.
-  \item Fixed-width encoding leaves fewer unintended gadgets than x86's variable length.
+        overwrite it, but non-leaf frames save \texttt{x30} on the stack and are as exposed as
+        on x86-64.
+  \item Hardware help on recent cores: pointer authentication (\texttt{paciasp}/\texttt{autiasp})
+        signs the saved return address.
 \end{itemize}
 \end{frame}
 
-\begin{frame}{Worked exercise: where does the input land?}
+% ==================================================================
+% 8. EMPIRICAL SIDE
+% ==================================================================
+\begin{frame}[fragile]{Empirical (1): catch the overwrite with a gdb watchpoint}
+\begin{columns}[T]
+\begin{column}{0.36\textwidth}
+\begin{lstlisting}
+set pagination off
+break *echo          # entry, before push
+run < in16.txt       # 16 'A's
+x/1gx $rsp           # the return address
+watch -l *(long long *)$rsp
+continue
+bt 3
+continue
+\end{lstlisting}
+\footnotesize
+\begin{itemize}
+  \item \texttt{break *echo}: stop at the first instruction, where \texttt{\%rsp} points at the
+        return address.
+  \item A hardware watchpoint on that slot stops at the very store that corrupts it.
+\end{itemize}
+\end{column}
+\begin{column}{0.61\textwidth}
+\begin{lstlisting}[style=tiny]
+Thread 1 hit Breakpoint 1, echo () at echo_main.c:5
+0x5ffe58:       0x00007ff603a4147f
+Hardware watchpoint 2: -location *(long long *)$rsp
+
+Thread 1 hit Hardware watchpoint 2: -location *(long long *)$rsp
+
+Old value = 140694599767167          # 0x7ff603a4147f
+New value = 140694599767040          # 0x7ff603a41400
+0x00007ff87ed82f66 in msvcrt!fwrite () from C:\WINDOWS\System32\msvcrt.dll
+#0  0x00007ff87ed82f66 in msvcrt!fwrite () from C:\WINDOWS\System32\msvcrt.dll
+#1  0x00007ff603a41462 in echo () at echo_main.c:5
+#2  0x00007ff603a41400 in WinMainCRTStartup () at .../crtexe.c:105
+
+Thread 1 hit Breakpoint 1, echo () at echo_main.c:5
+\end{lstlisting}
+\realrun{} {\footnotesize gdb 16.3, \texttt{-O1 -g -fno-stack-protector}; source echo lines cut,
+hex comments added.}
+\footnotesize
+The store is inside the CRT's \texttt{gets} (gdb names the nearest exported symbol); only the
+low byte changed, to the \texttt{'\textbackslash 0'}. Frame \#2 already shows the corrupted
+return address; the last line is \texttt{ret} landing in startup code that runs \texttt{echo}
+again.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Empirical (2): AddressSanitizer finds it on the first run}
+\begin{lstlisting}[style=tiny]
+$ gcc -g -O1 -fsanitize=address -fno-omit-frame-pointer echo.c -o echo
+$ printf 'AAAAAAAAAAAA\n' | ./echo
+==NNNN==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x7ff...
+WRITE of size 13 at 0x7ff... thread T0
+    #0 0x... in gets
+    #1 0x... in echo echo.c:5
+    #2 0x... in main echo.c:6
+Address 0x7ff... is located in stack of thread T0 at offset 40 in frame
+    #0 0x... in echo echo.c:4
+  This frame has 1 object(s):
+    [32, 40) 'buf' (line 4) <== Memory access at offset 40 overflows this variable
+\end{lstlisting}
+\typlinux{} {\footnotesize Abbreviated; addresses and offsets vary. MinGW has no libasan.}
+\vspace{0.2em}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\footnotesize
+\begin{itemize}
+  \item ASan surrounds every stack array with poisoned \emph{redzones} and checks each access:
+        the first byte past \texttt{buf} is reported, with the variable's name.
+  \item No crash needed: a 9-byte write that a canary might miss is caught.
+\end{itemize}
+\end{column}
+\begin{column}{0.48\textwidth}
+\footnotesize
+\begin{itemize}
+  \item Cost: often around 2$\times$ time and more memory --- a testing tool, not a deployed
+        defence. Threat: an access that jumps over the redzone into another object is missed.
+  \item On this toolchain instead: \texttt{-fstack-protector-strong},
+        \texttt{-D\_FORTIFY\_SOURCE=2}, \texttt{-fanalyzer}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Empirical (3): checksec-style inspection of a binary}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=tiny]
+$ objdump -p aslr.exe | grep -A3 DllCharacteristics
+DllCharacteristics      00000160
+                                        HIGH_ENTROPY_VA
+                                        DYNAMIC_BASE
+                                        NX_COMPAT
+$ nm echo_sp.exe | grep stack_chk
+00000001400025c0 T __stack_chk_fail
+0000000140007170 B __stack_chk_guard
+$ nm fort.exe | grep _chk
+0000000140002640 T __chk_fail
+0000000140002580 T __strcpy_chk
+$ objdump -d echo_nosp.exe | grep -c __stack_chk_fail
+0
+\end{lstlisting}
+\realrun{} {\footnotesize (\texttt{grep -A3}; some \texttt{nm} lines cut.)}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[style=tiny]
+# Linux equivalents
+checksec --file=./prog          # RELRO, canary, NX, PIE, FORTIFY
+readelf -h prog  | grep Type    # DYN => PIE
+readelf -lW prog | grep GNU_STACK   # RW => NX stack
+readelf -s prog  | grep __stack_chk_fail
+readelf -s prog  | grep '_chk@'     # fortified calls
+\end{lstlisting}
+\typlinux
+\small
+\begin{itemize}
+  \item Ask the \emph{binary}, not the build script: flags get lost in Makefiles, and
+        distribution defaults differ (Ubuntu enables the protector, PIE and fortify by
+        default).
+  \item The presence of \texttt{\_\_stack\_chk\_fail} says some function is protected, not
+        that every one is.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Empirical (4): how big are the frames? \texttt{-fstack-usage}}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -O1 -mabi=sysv -fno-stack-protector -fstack-usage \
+      -Wstack-usage=64 -c sec.c
+sec.c:14:5: warning: stack usage might be unbounded [-Wstack-usage=]
+$ cat sec.su
+sec.c:6:6:echo         32      static
+sec.c:8:7:get_line     48      static
+sec.c:12:5:intlen      48      static
+sec.c:14:5:vframe      32      dynamic
+$ gcc -O2 -mabi=sysv -fstack-usage -c procs.c; cat procs.su
+procs.c:21:5:f          16     static
+procs.c:24:5:h          32     static
+procs.c:27:5:rfact       8     static
+\end{lstlisting}
+\realrun{} {\footnotesize (\texttt{procs.su} excerpt; full output in \texttt{stack-usage.out}.)}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item Bytes per activation, \emph{including} the return address: \texttt{echo} $= 8$ (ret)
+        $+ 8$ (\texttt{rbx}) $+ 16$ $= 32$, matching the listing.
+  \item \texttt{dynamic}: a VLA (\texttt{vframe}); \texttt{-Wstack-usage} warns that it is
+        unbounded.
+  \item \texttt{rfact} $= 8$ at \texttt{-O2}: the loop version. Worst-case stack $=$ sum along
+        the deepest call chain --- an embedded-systems must.
+  \item Red-zone bytes are not counted (\texttt{leaf\_rz} reports 16).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Empirical (5): fuzzing for overflows}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C,style=tiny]
+// fuzz_parse.c -- libFuzzer harness
+#include <stdint.h>
+#include <stddef.h>
+int parse_line(const char *s, size_t n);   // code under test
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    parse_line((const char *)data, size);
+    return 0;
+}
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+$ clang -g -O1 -fsanitize=fuzzer,address fuzz_parse.c parse.c
+$ ./a.out -max_len=4096 corpus/
+\end{lstlisting}
+\typlinux{} {\footnotesize Usage shape only; not run here.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\footnotesize
+\begin{itemize}
+  \item A fuzzer generates inputs, keeps those that reach new code (coverage feedback), and
+        stops on the first sanitizer report or crash; the crashing input is saved.
+  \item Pair it with ASan: most overflows do not crash, they corrupt.
+  \item Poor man's version, done here: the length sweep 7, 8, 15, 16, 24 of the canary trap
+        found the 8-byte and 16-byte thresholds of \texttt{echo}.
+  \item AFL++ fuzzes whole programs via stdin or files; both need Linux or WSL here.
+  \item Threat: a fuzzer finds what its harness reaches; a parser behind a checksum may never
+        be reached.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Empirical (6): measuring call overhead --- the method}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C,style=tiny]
+/* callk.c -- own translation unit: cannot be inlined */
+long long add1(long long x) { return x + 1; }
+/* callbench.c */
+static i64 (*volatile fp)(i64) = add1;
+i64 run_inline(void) { i64 x = 0;
+  for (i64 i = 0; i < N; i++) { x = x + 1; __asm__ volatile("" : "+r"(x)); }
+  return x; }
+i64 run_direct(void)   { ... x = add1(x); ... }
+i64 run_indirect(void) { i64 (*f)(i64) = fp; ... x = f(x); ... }
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+run_inline:  .L2: addq $1,%rax; subq $1,%rdx; jne .L2
+run_direct:  .L11: call add1; movq %rax,%rcx; subq $1,%rbx; jne .L11
+run_indirect: .L6: call *%rsi; movq %rax,%rcx; subq $1,%rbx; jne .L6
+\end{lstlisting}
+{\footnotesize Real loop bodies, gcc 15.2 \texttt{-O2}, Windows x64 ABI (the program calls the
+CRT); one line per loop.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item Dependency chain \texttt{x = add1(x)}: each call needs the previous result, so we time
+        latency of call $+$ body $+$ return.
+  \item The empty \texttt{asm} keeps the inline loop a loop (otherwise gcc folds it to
+        \texttt{x = N}). \texttt{volatile} hides the pointer's target.
+  \item $N = 10^8$ iterations; \texttt{QueryPerformanceCounter}; 3 warm-up passes, 11 trials,
+        median. Each result is checked equal to $N$.
+  \item \emph{Read the asm}: confirm one \texttt{call} per iteration and nothing hoisted.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Empirical (7): call overhead --- results and threats}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+run & inline & direct & indirect\\
+\midrule
+1 & 0.609 & 1.573 & 2.015\\
+2 & 0.435 & 1.877 & 2.503\\
+3 & 0.493 & 1.922 & 2.312\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.2em}
+{\footnotesize ns per iteration, median of 11 trials. Real, Core i7-9750H laptop, Windows 11,
+no frequency pinning (\texttt{c06/src/callbench.out}).}
+\vspace{0.3em}
+
+\small
+\textbf{Reading.} A direct call to a one-instruction function cost about 1.1--1.4 ns more per
+iteration than the inline add in these runs; an indirect call 0.4--0.6 ns more again.
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\textbf{Threats to validity}
+\begin{itemize}
+  \item Turbo and frequency scaling: up to 40\% spread between runs of one cell. Report every
+        run; pin the frequency on Linux.
+  \item The indirect target never changes, so it is perfectly predicted: a polymorphic call
+        site with changing targets costs more. Measure your own pattern.
+  \item The cost of a call is mostly what it \emph{prevents}: inlining, constant folding,
+        vectorisation across the call. A micro-benchmark cannot show that.
+  \item One CPU, one compiler, Windows ABI: re-measure on your machine.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 9. PITFALLS
+% ==================================================================
+\begin{frame}{Pitfalls (1): registers across calls}
+\begin{itemize}
+  \item Assuming a value in a caller-saved register (\texttt{\%rdi}, \texttt{\%rax},
+        \texttt{\%xmm0}, \dots) survives a call. It does not; in hand-written asm this is the
+        classic bug.
+  \item Reading ``callee-saved'' as ``the caller saves it''. It is the opposite.
+  \item Using a callee-saved register in a leaf function without saving it: the caller's value
+        is silently destroyed --- and the bug shows up far away, in the caller.
+  \item Expecting \texttt{\%xmm} registers to survive under System V. None do (on Windows,
+        \texttt{\%xmm6}--\texttt{\%xmm15} do).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (2): offsets and alignment}
+\begin{itemize}
+  \item Forgetting the return address when computing offsets on entry: \texttt{8(\%rsp)} is
+        argument 7, not argument 1; after a \texttt{push}, it is \texttt{16(\%rsp)}.
+  \item Treating an 8-byte stack slot for a \texttt{char} argument as 1 byte.
+  \item Misaligned \texttt{\%rsp} at a call from hand-written asm: SSE code in the callee
+        (e.g.\ \texttt{printf} with \texttt{double}s) faults on \texttt{movaps}.
+  \item Using the red zone in code that calls functions, or in kernel code.
+  \item Copying offsets from CS:APP into an exploit for a different compiler: our
+        \texttt{echo} breaks at 16 characters, the book's at 24.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (3): conventions and tools}
+\begin{itemize}
+  \item Mixing the Windows x64 and System V conventions when reading Kusswurm next to CS:APP:
+        4 vs 6 register arguments, shadow space, \texttt{\%rsi}/\texttt{\%rdi} callee-saved on
+        Windows.
+  \item Trusting a backtrace after the stack is smashed: gdb unwinds with the corrupted data.
+  \item Assuming \texttt{-O2} recursion becomes a loop: guaranteed by neither C nor C++.
+  \item Returning a pointer into the stack (Class 03): the next call reuses the frame.
+  \item In C++, casting a \texttt{B*} back to \texttt{C*} with \texttt{reinterpret\_cast} under
+        multiple inheritance: no $-16$ adjustment, wrong object. Use \texttt{static\_cast}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (4): security myths}
+\begin{itemize}
+  \item ``The canary makes overflows safe.'' It detects linear overruns at return time only;
+        an overwritten function pointer or local flag is used before that.
+  \item ``NX stops exploitation.'' It stops injected code; ROP and return-to-libc remain.
+  \item ``ASLR makes addresses secret.'' One leaked pointer reveals a whole module's base.
+  \item ``No crash in testing means no overflow.'' Our 8--15-character runs corrupted
+        \texttt{\%rbx} and returned normally. Use ASan and fuzzing.
+  \item ``\texttt{strncpy} is the safe \texttt{strcpy}.'' It does not null-terminate when the
+        source is too long; use \texttt{snprintf} or a length-checked copy.
+\end{itemize}
+\end{frame}
+
+% ==================================================================
+% 10. IN-CLASS EXERCISES
+% ==================================================================
+\begin{frame}{In-class exercise 1: floating-point and integer argument registers}
+{\footnotesize CS:APP3e Practice Problem 3.52, pp.~337--338 --- list L06, Q6.}
+\vspace{0.3em}
+
+For each of the following function declarations, determine the register assignments for the
+arguments:
+\begin{enumerate}[A.]
+  \item \texttt{double g1(double a, long b, float c, int d);}
+  \item \texttt{double g2(int a, double *b, float *c, long d);}
+  \item \texttt{double g3(double *a, double b, int c, float d);}
+  \item \texttt{double g4(float a, int *b, float c, double d);}
+\end{enumerate}
+\pause
+\vspace{0.3em}
+\textbf{Answer.} Integer/pointer and FP arguments are counted independently.
+\begin{enumerate}[A.]
+  \item \texttt{a} \texttt{\%xmm0}, \texttt{b} \texttt{\%rdi}, \texttt{c} \texttt{\%xmm1},
+        \texttt{d} \texttt{\%esi} (this is \texttt{call\_g1}'s listing).
+  \item \texttt{a} \texttt{\%edi}, \texttt{b} \texttt{\%rsi}, \texttt{c} \texttt{\%rdx},
+        \texttt{d} \texttt{\%rcx} (pointers are integers).
+  \item \texttt{a} \texttt{\%rdi}, \texttt{b} \texttt{\%xmm0}, \texttt{c} \texttt{\%esi},
+        \texttt{d} \texttt{\%xmm1}.
+  \item \texttt{a} \texttt{\%xmm0}, \texttt{b} \texttt{\%rdi}, \texttt{c} \texttt{\%xmm1},
+        \texttt{d} \texttt{\%xmm2}.
+\end{enumerate}
+{\footnotesize Windows x64 would assign by position: \texttt{g1} uses \texttt{\%xmm0},
+\texttt{\%rdx}, \texttt{\%xmm2}, \texttt{\%r9} (list L06).}
+\end{frame}
+
+\begin{frame}{In-class exercise 2: pointer arithmetic on a \texttt{short} array}
+{\footnotesize CS:APP3e Practice Problem 3.37, p.~294 --- list L06, Q5.}
+\vspace{0.2em}
+
+\small
+Suppose $x_{\mathtt P}$, the address of short integer array \texttt{P}, and long integer index
+\texttt{i} are stored in registers \texttt{\%rdx} and \texttt{\%rcx}, respectively. For each of
+the following expressions, give its type, a formula for its value, and an assembly-code
+implementation. The result should be stored in register \texttt{\%rax} if it is a pointer and
+register element \texttt{\%ax} if it has data type \texttt{short}.
+\vspace{0.3em}
+
+\centering
+\texttt{P[1]} \qquad \texttt{P+3+i} \qquad \texttt{P[i * 6 - 5]} \qquad \texttt{P[2]} \qquad
+\texttt{\&P[i + 2]}
+\end{frame}
+
+\begin{frame}{In-class exercise 2: answer}
+\small
+\centering
+\begin{tabular}{@{}llll@{}}
+\toprule
+Expression & Type & Value & Assembly code\\
+\midrule
+\texttt{P[1]} & \texttt{short} & $M[x_{\mathtt P}+2]$ & \texttt{movw 2(\%rdx),\%ax}\\
+\texttt{P+3+i} & \texttt{short *} & $x_{\mathtt P}+6+2i$ & \texttt{leaq 6(\%rdx,\%rcx,2),\%rax}\\
+\texttt{P[i * 6 - 5]} & \texttt{short} & $M[x_{\mathtt P}+12i-10]$ & \texttt{leaq (\%rcx,\%rcx,2),\%rax}\\
+& & & \texttt{movw -10(\%rdx,\%rax,4),\%ax}\\
+\texttt{P[2]} & \texttt{short} & $M[x_{\mathtt P}+4]$ & \texttt{movw 4(\%rdx),\%ax}\\
+\texttt{\&P[i + 2]} & \texttt{short *} & $x_{\mathtt P}+2i+4$ & \texttt{leaq 4(\%rdx,\%rcx,2),\%rax}\\
+\bottomrule
+\end{tabular}
+\vspace{0.5em}
+\raggedright
+\begin{itemize}
+  \item Erratum (list L06): the book's answer for the third row, \texttt{movw
+        -10(\%rdx,\%rcx,12),\%ax}, is rejected by GNU \texttt{as} --- the scale must be 1, 2, 4
+        or 8. Compute $3i$ with \texttt{leaq}, then scale by 4.
+  \item Values use \texttt{movw}; addresses use \texttt{leaq} and no memory access.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{In-class exercise 3: how many guesses against a randomised stack?}
+{\footnotesize CS:APP3e Practice Problem 3.47, p.~322 (solution in the book, p.~383).}
+\vspace{0.3em}
+
+Running our stack-checking code 10,000 times on a system running Linux version 2.6.16, we
+obtained addresses ranging from a minimum of \texttt{0xffffb754} to a maximum of
+\texttt{0xffffd754}.
+\begin{enumerate}[A.]
+  \item What is the approximate range of addresses?
+  \item If we attempted a buffer overrun with a 128-byte nop sled, about how many attempts would
+        it take to test all starting addresses?
+\end{enumerate}
+\pause
+\vspace{0.3em}
+\textbf{Answer.}
+\begin{enumerate}[A.]
+  \item $\texttt{0xffffd754} - \texttt{0xffffb754} = \texttt{0x2000} = 8192 = 2^{13}$ bytes.
+  \item Each attempt covers $128 = 2^7$ addresses: $2^{13}/2^{7} = 2^{6} = 64$ attempts.
+\end{enumerate}
+\textbf{Interpretation.} That old kernel randomised only 8 KiB of stack: trivially brute-forced.
+Entropy is the whole point of ASLR.
+\end{frame}
+
+\begin{frame}{In-class exercise 4: where does the input land?}
 \small
 \texttt{getline\_bad} starts with \texttt{pushq \%rbx; subq \$16, \%rsp; movq \%rsp, \%rdi;
 call gets}. On entry \texttt{\%rsp} $= R$. The user types
-\texttt{0123456789ABCDEFGHIJKLMNOPQRSTUV} (32 characters).
+\texttt{0123456789ABCDEFGHIJKLMNOPQRSTUV} (32 characters). {\footnotesize (Original exercise.)}
 \begin{enumerate}
   \item Where are \texttt{buf}, the saved \texttt{\%rbx} and the return address?
   \item What value does \texttt{\%rbx} have after the function restores it?
@@ -531,37 +3167,67 @@ call gets}. On entry \texttt{\%rsp} $= R$. The user types
 \textbf{Answers.}
 (1) The return address is at $R$; \texttt{push} stores \texttt{\%rbx} at $R - 8$; \texttt{buf}
 starts at $R - 24$. Input bytes 0--15 fill \texttt{buf}, 16--23 the saved \texttt{\%rbx},
-24--31 the return address, and the \texttt{'\textbackslash 0'} lands at $R + 8$, in the caller's frame.
-(2) Bytes 16--23 are \texttt{GHIJKLMN} = \texttt{0x47 \dots 0x4E}; read little-endian:
+24--31 the return address, and the \texttt{'\textbackslash 0'} lands at $R + 8$, in the caller's
+frame.
+(2) Bytes 16--23 are \texttt{GHIJKLMN} $=$ \texttt{0x47 \dots{} 0x4E}; read little-endian:
 \texttt{\%rbx} $=$ \texttt{0x4E4D4C4B4A494847}.
-(3) Bytes \texttt{OPQRSTUV} give \texttt{0x565554535251504F}: not a canonical user address,
-so the \texttt{ret} faults (segmentation fault). An attacker would put a real address there.
+(3) Bytes \texttt{OPQRSTUV} give \texttt{0x565554535251504F}: not a canonical user address, so
+the \texttt{ret} faults (segmentation fault). An attacker would put a real address there.
 \end{frame}
 
-\begin{frame}{Pitfalls}
-\begin{itemize}
-  \item Assuming a value in a caller-saved register survives a call.
-  \item Forgetting the return address when computing offsets on entry
-        (\texttt{8(\%rsp)} is argument 7, not argument 1).
-  \item Misaligned \texttt{\%rsp} at a call: SSE code in the callee (e.g.\ \texttt{printf}
-        with floats) can crash on \texttt{movaps}.
-  \item Treating canaries, NX or ASLR as a fix for an overflow.
-  \item Returning a pointer into the stack (Class 03): the next call reuses the frame.
-  \item Mixing Windows and System V conventions when reading Kusswurm next to CS:APP.
-\end{itemize}
+\begin{frame}[fragile]{In-class exercise 5: the seventh argument on Windows}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+i64 add7(i64 a, i64 b, i64 c, i64 d,
+         i64 e, i64 f_, i64 g_) { return a + g_; }
+\end{lstlisting}
+\begin{lstlisting}
+add7:      # Windows x64 ABI
+    movq  56(%rsp), %rax
+    addq  %rcx, %rax
+    ret
+\end{lstlisting}
+{\footnotesize gcc 15.2 \texttt{-O2} (MSYS2, default ABI), directives removed.}
+\end{column}
+\begin{column}{0.52\textwidth}
+\small
+(a) Under System V, where is \texttt{g\_} on entry? (b) Explain the 56 in the Windows
+listing. (c) Where are \texttt{e} and \texttt{f\_} on Windows? {\footnotesize (Original
+exercise, on the real listing.)}
+\pause
+\vspace{0.4em}
+
+\textbf{Answer.}
+\begin{enumerate}[(a)]
+  \item \texttt{8(\%rsp)}: just above the return address (the \texttt{-mabi=sysv} listing).
+  \item Return address 8 $+$ shadow space for 4 register arguments 32 $=$ 40; arguments 5 and
+        6 occupy 40 and 48; argument 7 is at 56.
+  \item \texttt{40(\%rsp)} and \texttt{48(\%rsp)}: only 4 arguments travel in registers
+        (\texttt{\%rcx}, \texttt{\%rdx}, \texttt{\%r8}, \texttt{\%r9}).
+\end{enumerate}
+\end{column}
+\end{columns}
 \end{frame}
 
+% ==================================================================
+% 11. CLOSING
+% ==================================================================
 \begin{frame}{Lab brief}
 \labbox{\textbf{Lab 06} --- \texttt{Labs/lab-06-procedures-stack-security/}
 \begin{itemize}
   \item CMU \textbf{Attack Lab} (self-study targets from
-        \url{http://csapp.cs.cmu.edu/3e/labs.html}, run with \texttt{-q} so no grading server
-        is contacted): code injection on \texttt{ctarget}, ROP on \texttt{rtarget}.
-  \item ARM variant: Princeton COS 217 \textbf{Assignment 5} (BigInt in AArch64) and
-        \textbf{Assignment 6} (Buffer Overrun Attack).
-  \item Cornell CS 3410 \textbf{A7 Buffer Overflow} is the RISC-V counterpart.
-  \item Measurable target and deliverable: see the lab README. Only attack the provided
-        targets.
+        \url{http://csapp.cs.cmu.edu/3e/labs.html}, run with \texttt{-q} so no grading server is
+        contacted), on Linux x86-64 (WSL2 or VM): code injection on \texttt{ctarget} (phases
+        1--3), ROP on \texttt{rtarget} (phases 4--5, stack randomisation $+$ NX).
+  \item Draw \texttt{getbuf}'s frame from the disassembly; for each phase, write which defence
+        (canary, NX, ASLR) would stop it and why.
+  \item Compile a C++ hierarchy with two virtual functions at \texttt{-O2}; annotate the vptr
+        load and the indirect call.
+  \item ARM variant: Princeton COS 217 Assignments 5 (BigInt in AArch64) and 6 (Buffer Overrun
+        Attack); RISC-V: Cornell CS 3410 A7.
+  \item Target: 5/5 phases pass. Deliverable: \texttt{phase1.txt} \dots{} \texttt{phase5.txt},
+        frame drawing, \texttt{RESULTS.md}. Only attack the provided targets.
 \end{itemize}}
 \end{frame}
 
@@ -569,40 +3235,118 @@ so the \texttt{ret} faults (segmentation fault). An attacker would put a real ad
 \begin{itemize}
   \reading{CS:APP3e, ch.\ 3}{\S3.7 \emph{Procedures} -- \S3.11 \emph{Floating-Point Code}}
   \reading{Agner Fog, manual 5 \emph{Calling conventions} (not on disk)}{\url{https://www.agner.org/optimize/}}
+  \reading{System V x86-64 psABI}{\url{https://gitlab.com/x86-psABIs/x86-64-ABI}}
   \reading{Seacord, \emph{Secure Coding in C and C++} 2e}{ch.\ 2 \emph{Strings}, ch.\ 3 \emph{Pointer Subterfuge}}
-  \reading{Meyers, \emph{More Effective C++}}{item 24 (costs of virtual functions, MI, RTTI)}
-  \reading{Columbia W4995, lecture 08}{inheritance, vtables}
+  \reading{Meyers, \emph{More Effective C++}}{Item 24 (costs of virtual functions, MI, RTTI)}
   \reading{Zhirkov, \emph{Low-Level Programming}}{ch.\ 14 \emph{Translation Details}}
-  \reading{Princeton COS 217 slides (ARM)}{\url{https://www.cs.princeton.edu/courses/archive/fall26/cos217/classes.php}}
+  \reading{Van Hoey (optional, on disk)}{ch.\ 13 \emph{Stack Alignment and Stack Frame}, ch.\ 15 \emph{Calling Conventions}}
+  \reading{Columbia W4995, lecture 08; Princeton COS 217 slides (ARM)}{\url{https://www.cs.princeton.edu/courses/archive/fall26/cos217/classes.php}}
 \end{itemize}
+\vspace{0.3em}
+\small Sections of CS:APP3e used today: 3.7.1--3.7.6 (stack, control, data, locals on the stack
+and in registers, recursion); 3.8--3.9 only as needed; 3.10.3 buffer overflow; 3.10.4
+thwarting attacks; 3.10.5 variable-size frames; 3.11.2 FP code in procedures.
 \end{frame}
 
-\begin{frame}{Self-check questions}
+\begin{frame}{Self-check questions (1)}
 \begin{enumerate}
-  \item What exactly does \texttt{call} push, and what does \texttt{ret} pop?
+  \item What exactly does \texttt{call} push, and what does \texttt{ret} pop? What does each do
+        to \texttt{\%rsp}?
+  \item Draw the frame of a function with 8 \texttt{long} arguments that calls another
+        function; where is each argument on entry?
   \item Why does \texttt{f} push \texttt{\%rbx} instead of saving \texttt{x} in \texttt{\%rcx}?
-  \item Why does \texttt{h} allocate 24 bytes for one 8-byte local?
-  \item For a \texttt{struct} with three virtual functions declared after a virtual
-        destructor, at what offset in the vtable is the third one called?
-  \item Which defence stops classic code injection but not ROP? Which makes ROP hard
-        without stopping it?
-  \item Why is a stack overflow in an AArch64 leaf function less dangerous?
+  \item Why does \texttt{h} allocate 24 bytes for one 8-byte local, and \texttt{two\_calls} 8
+        bytes for nothing?
+  \item Which registers can a function clobber freely under System V, and which must it
+        restore?
+  \item Why may a leaf function store below \texttt{\%rsp}, and a non-leaf not?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Self-check questions (2)}
+\begin{enumerate}\setcounter{enumi}{6}
+  \item Write the instruction sequence for \texttt{p->g()} where \texttt{g} is the third
+        virtual function declared after a virtual destructor.
+  \item Why does converting \texttt{C*} to its second base \texttt{B*} need a null test, and
+        what does a thunk do?
+  \item How does a stack canary detect an overflow, and what overflow does it miss?
+  \item Why does ROP defeat NX, and what does ASLR add against it?
+  \item When does gcc need \texttt{\%rbp} as a frame pointer?
+  \item How do AArch64 calls differ from x86-64 in where the return address lives?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Self-check answers (1)}
+\small
+\begin{enumerate}
+  \item \texttt{call} pushes the address of the next instruction (\texttt{\%rsp} $-8$) and
+        jumps; \texttt{ret} pops into \texttt{\%rip} (\texttt{\%rsp} $+8$).
+  \item Arguments 1--6 in \texttt{\%rdi}, \texttt{\%rsi}, \texttt{\%rdx}, \texttt{\%rcx},
+        \texttt{\%r8}, \texttt{\%r9}; 7 at \texttt{8(\%rsp)}, 8 at \texttt{16(\%rsp)}, above
+        the return address at \texttt{0(\%rsp)}.
+  \item \texttt{\%rcx} is caller-saved: \texttt{g} may destroy it. \texttt{\%rbx} survives
+        \texttt{g}; \texttt{f} only has to preserve it for its own caller.
+  \item Alignment: on entry \texttt{\%rsp} $\equiv 8$, and at each call it must be
+        $\equiv 0 \pmod{16}$; $8+24 = 32$ and $8 + 8 = 16$.
+  \item Free: \texttt{\%rax}, \texttt{\%rcx}, \texttt{\%rdx}, \texttt{\%rsi}, \texttt{\%rdi},
+        \texttt{\%r8}--\texttt{\%r11}, all \texttt{\%xmm}. Restore: \texttt{\%rbx},
+        \texttt{\%rbp}, \texttt{\%r12}--\texttt{\%r15}, \texttt{\%rsp}.
+  \item The red zone (128 bytes) is guaranteed not to be clobbered asynchronously; but a
+        \texttt{call} pushes its return address there.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Self-check answers (2)}
+\small
+\begin{enumerate}\setcounter{enumi}{6}
+  \item Slots 0, 1 destructors, then the virtual functions: the third is slot 4, offset 32:
+        \texttt{movq (\%rdi), \%rax; call *32(\%rax)} (or \texttt{jmp} as a tail call).
+  \item The address changes by $+16$, and a null pointer must stay null. A thunk subtracts the
+        offset from \texttt{this} and jumps to the real override.
+  \item A random value between buffers and saved state, checked before \texttt{ret}. It misses
+        non-linear writes, overwrites of data below the canary or of function pointers used
+        before the return, and leaked canaries.
+  \item ROP executes only existing, executable code. ASLR hides where that code is, so gadget
+        addresses must first be leaked or guessed.
+  \item When the frame size is only known at run time (VLA, \texttt{alloca}), or with
+        \texttt{-fno-omit-frame-pointer}.
+  \item AArch64's \texttt{bl} puts it in \texttt{x30} (link register); a non-leaf function saves
+        \texttt{x30} on the stack itself. x86-64's \texttt{call} always pushes it.
 \end{enumerate}
 \end{frame}
 
 \begin{frame}{Summary}
 \begin{itemize}
-  \item Calls push a return address; frames hold saved registers, locals and outgoing
-        arguments, in LIFO order.
-  \item System V: six integer argument registers, \texttt{\%rax} result, callee-saved
-        \texttt{\%rbx}, \texttt{\%rbp}, \texttt{\%r12}--\texttt{\%r15}, 16-byte alignment at
-        calls.
-  \item Locals live in registers unless their address escapes or they are aggregates.
-  \item A virtual call is two loads and an indirect jump through the vtable slot.
-  \item Unchecked copies into stack buffers let attackers rewrite return addresses; canaries,
-        NX, ASLR and CET each block one step.
-  \item AArch64 keeps the return address in \texttt{x30}: same ideas, different mechanics.
+  \item \texttt{call} pushes a return address and jumps; \texttt{ret} pops it. Frames hold
+        saved registers, locals and outgoing arguments, in LIFO order.
+  \item System V: six integer argument registers, eight \texttt{\%xmm}, result in
+        \texttt{\%rax}/\texttt{\%xmm0}; callee-saved \texttt{\%rbx}, \texttt{\%rbp},
+        \texttt{\%r12}--\texttt{\%r15}; 16-byte alignment at calls; 128-byte red zone.
+        Windows x64 differs in all of these.
+  \item Locals live in registers unless their address escapes, they are aggregates, or
+        registers run out. Recursion needs nothing new.
+  \item A virtual call is two loads and an indirect jump; multiple inheritance adds
+        \texttt{this} adjustments and thunks.
+  \item Unchecked copies into stack buffers let attackers rewrite return addresses; ASLR, NX,
+        canaries, fortify and CET each block one step. Fix the bug.
+  \item Measure: gdb watchpoints, ASan, fuzzing, \texttt{-fstack-usage}, benchmarks that read
+        their own asm.
 \end{itemize}
+\end{frame}
+
+\begin{frame}{Next class (07): compilation, linking and loading}
+\begin{itemize}
+  \item Today's \texttt{call g} to an undefined \texttt{g}: who fills in the address? Relocations
+        and symbol resolution.
+  \item Why \texttt{echo\_nosp.exe} contains \texttt{gets} and \texttt{\_\_stack\_chk\_fail}:
+        static and dynamic libraries.
+  \item Position-independent code and PIE --- what ASLR needs from the linker; PLT/GOT on Linux,
+        import tables on Windows.
+  \item Loading: from a file on disk to the address space we printed today.
+\end{itemize}
+\vspace{0.4em}
+\small Before next class: Attack Lab phases 1--2, and re-read CS:APP \S3.10 with today's trap
+runs in mind.
 \end{frame}
 
 \end{document}

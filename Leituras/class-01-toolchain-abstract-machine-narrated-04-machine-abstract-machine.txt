@@ -1,0 +1,297 @@
+Class 01. The C Toolchain and the C Abstract Machine. File 4 of 7: Parts five and six: the machine under the program, and the C abstract machine.
+
+This is one file of the deep listening version of class 01, built from the final class 01 deck, the unit rules file and list L01. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Hexadecimal values are spelled in words after the word hex only where the value is the point. Every listing and tool output comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, where long is 4 bytes; Linux behaviour is labelled typical Linux. The class quotes no timings; CS APP's orders of magnitude are the book's, not measurements. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part five. The machine under the program: the hardware organisation, running hello, fetch, decode and execute, why caches matter, the memory hierarchy, the operating system's three abstractions, and a process's virtual address space. CS APP sections 1.4 to 1.7.
+
+Five point one. The machine under the program.
+
+The deck draws CS APP's Figure 1.4, from section 1.4.1. On the left is the CPU, a box containing four parts: the PC, the program counter; the register file; the ALU, the arithmetic and logic unit; and the bus interface. The bus interface connects through the system bus to the I O bridge, the input and output bridge. The bridge connects through the memory bus to main memory, which is DRAM, dynamic random access memory. Below the bridge runs the I O bus, which connects three devices: a USB controller for the mouse and keyboard, a graphics adapter for the display, and a disk or SSD, labelled "hello lives here".
+
+The deck's legend. The PC is the program counter. The register file is a small set of word-sized registers. The ALU computes. Buses carry words between the components.
+
+Two facts from CS APP section 1.4.1 that the deck assumes. First, main memory is organised as a linear array of bytes, each with its own unique address, starting at zero; that is the picture of Part zero. Second, the book notes that on an x86-64 machine running Linux, a short takes 2 bytes, an int and a float 4, and a long and a double 8. On this course's Windows machine the long is 4 instead, which is exactly the implementation-defined choice that Part six names.
+
+Five point two. Running hello: three trips through the machine.
+
+The deck draws four boxes: the keyboard, the CPU's registers, main memory and the disk, with the display below. Three numbered arrows show three trips, following CS APP section 1.4.2.
+
+Trip one, Figure 1.5. The shell reads the characters typed at the keyboard, dot slash hello, into registers, then stores them in memory.
+
+Trip two, Figure 1.6. When you press enter, the shell loads the executable: its code and data are copied from disk to memory by DMA, direct memory access, which in the book's words moves the data "without passing through the processor". The data copied include the string "hello, world" with its newline, which will eventually be printed.
+
+Trip three, Figure 1.7. main's instructions copy the string's bytes from memory to the register file, and from there to the display.
+
+Discussion. Why does the book bother tracing such a trivial program through the hardware? Because the trace shows where the time goes. Nothing in hello computes anything. Every step is a copy: keyboard to register, register to memory, disk to memory, memory to register, register to display. The book's next section draws the lesson, and the deck quotes it in the next frame.
+
+Five point three. Fetch, decode, execute.
+
+Four points from the deck.
+
+First, the program counter, the instruction pointer r i p on x86-64, holds the address of the next instruction. The CPU repeats a cycle: fetch the instruction at the PC, decode it, execute it, update the PC.
+
+Second, an instruction only does a few simple things: load from memory to a register, store a register to memory, operate on registers, or jump. CS APP section 1.4.1, printed page 46, names exactly these four operations. Load: copy a byte or a word from main memory into a register, overwriting the previous contents of the register. Store: copy a byte or a word from a register to a location in main memory. Operate: copy the contents of two registers to the ALU, perform an arithmetic operation on the two words, and store the result in a register. Jump: extract a word from the instruction itself and copy it into the PC.
+
+Third, most of the time is spent moving bytes, not computing: from disk to DRAM, to cache, to registers. CS APP section 1.5: "a system spends a lot of time moving information from one place to another".
+
+Fourth, the instruction set architecture is the contract; the microarchitecture, with pipelines and out-of-order execution, is how a chip meets it.
+
+The deck's key idea: two models of the same program. The hardware model has bytes, registers and instructions. The language model has objects, values and the abstract machine. This course keeps both in view.
+
+A foundational example, an illustration built from the deck's linked hello dot exe in Part four. Follow the program counter through main. When main is entered, the PC holds main's address, which ends in the hex digits seven three zero. Fetch: the processor reads the bytes there and decodes a 4-byte "subtract 40 from the stack pointer". Execute: the ALU subtracts; the stack pointer register changes. Update: the PC moves 4 bytes forward, to the address ending seven three four. Fetch and decode: a 5-byte call. Execute: push the address of the next instruction, ending seven three nine, onto the stack, a store to memory; then set the PC to the call's target, the start-up hook. That is the jump operation: the PC is not simply advanced, it is overwritten. Later the hook returns: its return instruction loads the saved address from the stack and puts it in the PC, so execution resumes at the address ending seven three nine. Fetch and decode a 7-byte load-effective-address; execute: the ALU adds the displacement to the PC value of the next instruction, and the result, the string's address, goes into a register. The PC moves to the address ending seven four zero. And so on: every step is one of the four operations, and every step updates the PC.
+
+Why the ISA and the microarchitecture are separated, and the parallel with this class. A modern processor does not really execute one instruction at a time in order. It fetches many instructions ahead, runs independent ones at the same time and out of order, and guesses the direction of branches. But it guarantees that, for a single thread, the results are as if the instructions had run one at a time in program order. That is an as-if rule at the hardware level. The ISA is to the chip what the C standard is to the compiler: a contract that describes a simple machine and lets the implementation be as clever as it likes, provided nobody can tell the difference through the contract's own observations. Class 16 shows the out-of-order core; Classes 14 and 15 show where the "nobody can tell" breaks down: when a second thread is watching.
+
+Five point four. Caches matter: the processor and memory gap.
+
+The deck quotes CS APP section 1.5, pages 47 to 49, figures for a typical system.
+
+A disk "might be 1,000 times larger than the main memory, but it might take the processor 10,000,000 times longer to read a word from disk than from memory."
+
+A register file "stores only a few hundred bytes", main memory billions of bytes, yet the processor reads the register file "almost 100 times faster".
+
+An L1 cache "holds tens of thousands of bytes" and is "nearly as fast as the register file". An L2 cache might take 5 times longer than L1, "still 5 to 10 times faster than accessing the main memory". Caches are made of SRAM, static random access memory; main memory is DRAM.
+
+Caching works because of locality: programs tend to touch data and code in localised regions.
+
+The deck's warning: these are the book's orders of magnitude, not measurements of your machine. Class 08 measures them.
+
+An illustration, not from the book, to make the book's ratio felt. Take the book's factor of 10,000,000 between a word from memory and a word from disk. If reading a word from memory took one second, reading a word from disk would take 10,000,000 seconds. Divide by the 86400 seconds in a day: about 116 days, roughly four months. The script computed the division. The point is not the exact figure, which is the book's rough order of magnitude, but the shape: the slow levels are not a little slower, they are slower by factors that dwarf any arithmetic the processor does.
+
+A second illustration, not from the book, of locality, without numbers that would need measuring. A loop that sums an array element by element reads addresses that follow one another. When the first element is fetched from memory, the cache brings in a whole block of neighbouring bytes with it, so the next several elements are already in the fast cache: that is spatial locality. The loop's own instructions are fetched again on every iteration from the same few addresses: that is temporal locality. A loop that jumps around a large array at random gets neither benefit. Class 08 measures the difference on this course's machine and builds the cache model that explains it.
+
+Five point five. The memory hierarchy.
+
+The deck draws CS APP's Figure 1.9, from section 1.6, as a pyramid of seven levels, narrow at the top. Level 0, the registers. Level 1, the L1 cache, SRAM. Level 2, the L2 cache, SRAM. Level 3, the L3 cache, SRAM. Level 4, main memory, DRAM. Level 5, local secondary storage, the disks. Level 6, remote storage: distributed file systems and Web servers. An arrow on the upper half says: smaller, faster and costlier per byte. An arrow on the lower half says: larger, slower and cheaper per byte.
+
+The book's main idea, quoted on the slide: "The main idea of a memory hierarchy is that storage at one level serves as a cache for storage at the next lower level."
+
+Discussion: why does a hierarchy work at all? Because of the two facts of the previous frame together. Physics makes fast storage small and expensive, so you cannot have all your data in registers. Locality means that, at any moment, a program is using only a small part of its data. If the small fast level holds that small active part, most accesses are fast, and the large slow level is visited rarely. What breaks the assumption: a program with no locality, such as random accesses over a huge table, sees the speed of the slowest level it touches. What if we added a level? Each level is a cache for the one below, so the reasoning repeats; the deck's L3 is such an added level, and Class 08 adds the cost formula, the average memory access time.
+
+Five point six. The operating system: three abstractions.
+
+The deck draws CS APP's Figure 1.11. At the bottom, three hardware boxes: the processor, main memory, and I O devices. Above the I O devices, a box labelled "files". Above main memory and the I O devices, a wider box, "virtual memory". Above all three, the widest box, "processes".
+
+Four points from section 1.7. First, the operating system has two purposes: to protect the hardware from misuse by runaway programs, and to give programs simple and uniform mechanisms for manipulating very different low-level devices. Second, a process is the abstraction of the processor, main memory and I O devices together: a running program with the illusion of owning the machine; section 1.7.1, and Classes 10 and 11. Third, virtual memory is the abstraction of main memory and disk; section 1.7.3, and Class 10. Fourth, a file is, in the book's words, "a sequence of bytes, nothing more and nothing less"; section 1.7.4, and Class 12.
+
+A connection to Part two. "A file is a sequence of bytes, nothing more" is the same idea as "a program is bits plus context". The operating system does not know that hello dot c is C or that hello dot exe is a program. It stores bytes. The compiler, the loader and the processor supply the context.
+
+Five point seven. A process's virtual address space.
+
+The deck draws CS APP's Figure 1.13, the Linux layout, not to scale, from address 0 at the bottom up to the top. At the bottom, read-only code and data. Above it, read and write data. Above that, the run-time heap, growing upward, which is where malloc's memory comes from. Then a gap. Then the shared libraries. Then another gap. Then the user stack, growing downward. And at the very top, kernel virtual memory.
+
+Five points. Code and data are loaded from the executable file; globals live in the data area. The heap grows and shrinks with malloc and free. The user stack grows on every call and shrinks on every return. The top is reserved for the kernel; user code cannot touch it. Windows uses a different layout with the same kinds of regions.
+
+The key idea: this is the implementation of storage durations. Automatic storage goes to the stack, or to registers. Static storage goes to the data areas. Allocated storage goes to the heap.
+
+A foundational example, connecting Part three to this picture, an illustration, not from the book. Take the scope-versus-lifetime function next from Part three, with a block-scope static int seen and an automatic int fresh. Where would a typical implementation put them? seen, with static storage duration and an initialiser of zero, goes to the zero-initialised part of the data area, the b s s, and it stays at one fixed address for the whole run; that is why its value survives between calls. fresh, with automatic storage duration, gets a slot in the function's stack frame, or just a register; the frame is created on every call and discarded on every return, which is why fresh starts over each time. And if next called malloc, the block would come from the heap and live until free. The three lifetimes of Part three become three regions of this picture. But remember the direction of the arrow: the language defines the lifetimes, and the layout is one way to implement them.
+
+The five foundations, said briefly for the hardware model, since the class uses it as the second of its two models.
+
+The formal setup: the state of the machine is the program counter, the registers and the bytes of memory, and each instruction is a transition from one state to the next. The conditions: the processor fetches the instruction at the PC, and the instruction's effect is defined by the ISA manual. The assumptions and what they buy: the ISA promises sequential execution for a single thread, which buys a simple mental model; locality is assumed by the cache designers, which buys near-register speed for most accesses. The formal statement: an implementation of the ISA is correct if every program's sequence of architectural states, as observed through the ISA, is the one the sequential model prescribes. The empirical side: gdb's step-one-instruction command and its register display show the state changing one instruction at a time, as Part seven describes; and the timing of the hierarchy is measured, not quoted, in Class 08.
+
+Think-aloud checks for part five.
+
+Question one. During trip two of running hello, does the processor copy the program from disk to memory byte by byte? Pause here and answer before you go on.
+
+Answer. No. With direct memory access, the disk controller moves the data into main memory itself, without passing through the processor; the processor only sets up the transfer and is told when it is finished. That is why the book's Figure 1.6 draws the path straight from disk to memory.
+
+Question two. Which of the four simple operations does a call instruction perform? Pause here and answer before you go on.
+
+Answer. Two of them. It stores the address of the next instruction onto the stack, which is a store to memory, and it overwrites the program counter with the target address, which is a jump. A return does the mirror image: a load from the stack, then a jump.
+
+Question three. A local variable is described as "on the stack". Using this part's picture, name two other places it may be. Pause here and answer before you go on.
+
+Answer. In a register, for its whole life, if the compiler can keep it there; or nowhere, if the compiler can track its value and fold it away. The deck's next frames, in Part six, show both: the storage-duration map says "register, stack slot, or nowhere", and exercise 3 in Part eleven shows a static variable that also disappears.
+
+You should now be able to draw the CPU, buses, memory and devices of CS APP's Figure 1.4; trace hello's three trips; state the four simple operations and the fetch, decode, execute cycle; separate an ISA from a microarchitecture and say why that separation is an as-if rule; quote the book's orders of magnitude for registers, caches, memory and disk, and say why they are not measurements; draw the memory hierarchy and say why it works; name the operating system's three abstractions; and map the four storage durations onto the regions of a virtual address space.
+
+Part six. The C abstract machine: what the standard describes, storage durations and where the bytes go, sequencing, the as-if rule stated with its hypotheses, the derivation for gt and its failure for unsigned, the three kinds of "not exactly defined", what this implementation chose, and the hardware view against the abstract-machine view. C 17 section 5.1.2.3, and Gustedt, Modern C, chapters 4 and 5.
+
+This is the central part of the class. Everything before it was preparation: the vocabulary of Part three, the stages of Part four, the hardware of Part five. Everything after it, the tools, the worked examples, the empirical side, applies what this part states.
+
+Six point one. The C abstract machine.
+
+Five points from the deck.
+
+First, the C standard does not describe x86-64. It describes an abstract machine: objects with types and lifetimes, values, and evaluation rules. That is C 17 section 5.1.2.3, "Program execution".
+
+Second, observable behaviour is all a conforming implementation must reproduce: volatile accesses, the data written to files by the end of the program, and interactive input and output.
+
+Third, the as-if rule: the compiler may emit any code whose observable behaviour matches some allowed execution of the abstract machine. Gustedt, Takeaway 5.8: "Programs execute as if following the abstract state machine."
+
+Fourth, so variables may live only in registers, loops may be folded, calls inlined or replaced, as printf was replaced by puts, and stores reordered or removed.
+
+Fifth, the same idea runs C plus plus, in the section of its standard called intro dot abstract.
+
+Intuition. Think of the standard as a referee who watches only the scoreboard. The scoreboard shows what was printed, what was written to files, and what happened to volatile objects. How the players moved on the field, which registers, which addresses, which order of independent steps, is not on the scoreboard, and the referee does not care. The compiler is free to play the game any way that produces a scoreboard the rules allow.
+
+Six point two. From storage duration to where the bytes are.
+
+The deck draws two columns joined by arrows. On the left, the abstract machine's four storage durations; on the right, this implementation's choice for each. Automatic goes to "a register, a stack slot, or nowhere". Static goes to the data sections: dot data, dot b s s, or dot r data. Allocated goes to the heap, malloc's arena. Thread goes to a thread-local storage block.
+
+The deck's comment: the left column is what the standard talks about; the right column is one implementation choice, and the optimiser may even remove an object whose value it can track, as the next frame and list L01 question 3 show.
+
+The word "nowhere" deserves a moment. An automatic variable whose value the compiler can compute at every use needs no storage at all. In sum45 of Part four, the variables x and i existed in the abstract machine, ten iterations of them, but in the optimised code there is no x, no i and no loop: only the constant 45. The abstract machine's objects are a description of what the program means, not a list of what the hardware must store.
+
+Six point three. Storage durations seen by nm.
+
+The deck's file storage dot c includes the standard library header and defines, at file scope: an int g init, initialised to 7, with static storage and external linkage; an int g zero, with no initialiser, static and zero-initialised; a static int s file, initialised to 3, static storage with internal linkage; and an extern int e decl, a declaration only. Then a function use, taking an int n. Inside it: a block-scope static int called calls; an automatic int local, set to n plus e decl; an int pointer p, set to the result of malloc for one int, which is allocated storage; then the int that p points to is set to the sum of local, s file, g init, g zero and calls after incrementing calls; then the function copies that value into r, frees p, and returns r.
+
+The deck compiled it at optimisation level zero and ran nm. The real output, with section symbols and a MinGW helper symbol for e decl omitted, in alphabetical order. calls dot 0, at address 4, letter lower-case b. e decl, letter U. free, letter U. g init, at address 0, letter capital D. g zero, at address 0, letter capital B. malloc, letter U. s file, at address 4, letter lower-case d. use, at address 0, letter capital T.
+
+The deck's two readings. There is no symbol for local, p or r: automatic objects have no linkage and live in the frame. And the lower-case letters, b and d, mean internal linkage.
+
+A full walk through the table, as a foundational example, every line justified. g init is initialised to a non-zero value, so its bytes must be stored in the file: data section, capital D because its linkage is external. g zero has no initialiser, so it is zero-initialised and needs no bytes in the file: b s s, capital B, external. s file is initialised to 3, so data section, but static at file scope gives internal linkage: lower-case d. calls is a block-scope static: static storage duration, zero-initialised, so b s s; it has no linkage at all, but the object still needs an address, so the compiler emits a local symbol with a numeric suffix, calls dot 0, to keep it apart from any other static called calls in another function: lower-case b. e decl, malloc and free are used but not defined here: U, for the linker to resolve. use is a function defined here: capital T. And the addresses tell a small story of their own: within the data section, g init is at 0 and s file at 4; within b s s, g zero is at 0 and calls at 4. Each int takes 4 bytes, and the assembler placed them one after another, as the section offsets of hello dot o were placed one after another in Part four.
+
+What if we change the optimisation level? At level zero every object that the source names gets storage. At level two, a static object whose every use the compiler can see might be kept in a register and lose its symbol entirely. Exercise 3, in Part eleven, shows exactly that for a variable called hidden.
+
+Six point four. Sequencing: the order the abstract machine guarantees.
+
+Four points from the deck. First, C 17 section 5.1.2.3: of two evaluations A and B, either A is sequenced before B, or B before A, or they are indeterminately sequenced, meaning one comes first but it is unspecified which, or they are unsequenced, meaning they may overlap. Second, a full expression, the end of a statement, is a sequence point; so are the logical and, the logical or, the conditional operator and the comma operator, after their first operand; Gustedt Takeaway 4.15. Third, Gustedt Takeaways 4.17 and 4.18: most operators don't sequence their operands; function calls don't sequence their argument expressions. Fourth, two unsequenced side effects on the same object: undefined behaviour.
+
+The deck's example is a function seq that takes an int i, executes "i equals i plus plus plus 1", and returns i. gcc in C 17 mode with all warnings says: at line 4, column 20, "operation on i may be undefined", under the warning named sequence point.
+
+The deck's diagram explains why. The side effect of i plus plus, a store to i, feeds the value of "i plus plus plus 1", which feeds the assignment "i equals". The value flows in order. But the two stores to i, the one from the increment and the one from the assignment, are not ordered with respect to each other: the diagram joins them with a dashed line labelled "unsequenced".
+
+A foundational example, an illustration, not from the book, of why there is no single answer. Start with i equal to 0. The value of i plus plus is 0, so the right-hand side is 0 plus 1, which is 1. Now there are two stores waiting: the assignment wants to store 1, and the increment wants to store the old value plus 1, also 1. If the increment's store happens first and the assignment's last, i ends as 1. If the assignment's store happens first and the increment's last, i also ends as 1, provided the increment uses the value it read at the start. But nothing forces the increment to read i before the assignment writes it; if it reads afterwards, it stores 1 plus 1, and i ends as 2. So even a naive model of interleaved steps gives two answers, 1 and 2; the narration's script listed them. And the standard does not even promise one of those two: two unsequenced side effects on the same object make the behaviour undefined, so no outcome at all is required.
+
+The fix is to say what you mean. If you want i to grow by 2, write two statements: increment i, then add 1 to i. The end of each statement is a sequence point, so the order is defined.
+
+Contrast with three things that are defined, an illustration, not from the book. First, "p is not null and the int p points to is positive": the logical and sequences its first operand before its second, and the second is not evaluated at all when the first is false, so the dereference never happens through a null pointer. Second, a call f of g of nothing and h of nothing: the two calls g and h are indeterminately sequenced, not unsequenced. One runs completely, then the other; they never interleave; only which one goes first is unspecified. That is unspecified behaviour, not undefined, and you see it measured in six point ten. Third, "a equals b plus plus, then c equals b" with a comma or a semicolon between them: the side effect on b is complete before the second part reads it.
+
+The common confusion: thinking that operator precedence decides the order of evaluation. Precedence decides how the expression is grouped, which operator applies to which operands. It says nothing about which operand is evaluated first or when side effects are stored. In "i equals i plus plus plus 1" the grouping is perfectly clear; the timing of the stores is not.
+
+Six point five. Proposition: the as-if rule, stated with its hypotheses.
+
+The deck states it as a proposition, after C 17 section 5.1.2.3. Let P be a program and I an input. Suppose every execution of the abstract machine on P and I that the standard allows is free of undefined behaviour. Then an implementation conforms on P and I if and only if the observable behaviour of its execution equals that of some allowed abstract execution. If an allowed execution has undefined behaviour, there is no requirement at all.
+
+Then four consequences, each a transformation gcc performs, all observed in this deck. One: a computation whose result is never observed may be deleted; the delay loop and the spin function. Two: a computation with a known result may be done at compile time; sum45. Three: a library call may be replaced by an equivalent one; printf by puts. Four: a case that can only arise through undefined behaviour may be assumed not to happen; gt.
+
+Now the discussion of the hypotheses, one at a time.
+
+Why "for a given program and a given input"? Because undefined behaviour is usually a property of an execution, not of a program. gt2 is perfectly defined on the input 5 and undefined on INT MAX. The proposition must be stated per input, so that a program can be correct on most inputs and unconstrained on a few.
+
+Why "some allowed abstract execution", and not "the abstract execution"? Because unspecified behaviour gives the abstract machine several allowed executions. For f of g and h, there are two: g first or h first. An implementation that prints "h called" then "g called" matches one of them and conforms; one that prints them in the other order also conforms. Without the word "some", every program with unspecified behaviour would have no conforming implementation.
+
+Why "observable behaviour" and not "every step"? Because otherwise no optimisation would be allowed at all: keeping a variable in a register, folding a loop or dropping a dead store would all change the sequence of steps. The observable behaviour is the smallest thing the standard can require and still make programs meaningful.
+
+Why "free of undefined behaviour" as the hypothesis? Because undefined behaviour means the standard imposes no requirement; there is nothing to match. The counterexample is the motivation's gt2 on INT MAX: optimisation level zero prints 0, level two prints 1, and both conform, because the hypothesis fails and the conclusion is "no requirement".
+
+The five foundations, said explicitly for the abstract-machine model.
+
+One, the formal setup. A program P, an input I, the abstract machine's set of allowed executions of P on I, each a sequence of states with its observable behaviour: its volatile accesses, its file output at termination and its interactive input and output. An implementation produces one actual execution.
+
+Two, the conditions. Conformance on P and I: if all allowed executions are free of undefined behaviour, the actual observable behaviour must equal the observable behaviour of at least one allowed execution. If some allowed execution has undefined behaviour, there is no condition.
+
+Three, the assumptions, and what each one buys. The program has no undefined behaviour on the input: this buys every optimisation of consequence four, the right to assume that overflow, out-of-bounds access and data races do not happen, which in turn lets the compiler simplify comparisons, vectorise loops and keep values in registers. Only observable behaviour is required: this buys every optimisation of consequences one to three. Unspecified choices may differ between runs and places: this buys freedom in instruction scheduling, such as evaluating arguments in whichever order uses fewer registers. Implementation-defined choices are documented: this buys predictability on one platform, the right to rely on the size of long once you have checked it, while staying honest about portability.
+
+Four, how the result is stated formally: as the deck's proposition, an "if and only if" between conformance and equality of observable behaviour with some allowed execution, under the hypothesis that no allowed execution has undefined behaviour.
+
+Five, how it is measured and tested empirically. The data are the compiler's outputs: the assembly, the symbol table, and the program's printed results. The procedure is the deck's Part nine: read the emitted code, run the same input through different builds, at optimisation levels zero and two, with two compilers, with the wrapping option, with sanitizers or trap mode, and compare. The testable prediction: for a program free of undefined behaviour on an input, every conforming build agrees on the observable output, up to unspecified choices. A disagreement on a fixed input is evidence of undefined behaviour or, much more rarely, of a compiler bug. The threats to that inference: agreement proves nothing, since every build may hide the same undefined behaviour; sanitizers have false negatives, since they only check the code that survives to be instrumented and only on the inputs you run; and an unspecified choice can produce a legitimate difference that looks like a bug.
+
+Six point six. The as-if rule in action.
+
+The deck shows two functions and their real optimisation-level-two output. sum45, the loop from Part four, becomes two instructions: move the constant 45 into e a x, and return; the deck's comment is "loop folded away". And a function gt, which takes an int x and returns whether x plus 1 is greater than x, becomes: move the constant 1 into e a x, and return, with the comment "always true".
+
+The deck's two readings. The loop has no observable effect except its result, so it is computed at compile time. And for gt, x plus 1 overflows for INT MAX, which is undefined behaviour; the compiler assumes it never happens, so the answer is always 1.
+
+Six point seven. Derivation: why gt may return 1.
+
+The deck gives the argument in five steps, with a box at the end.
+
+Step one, the domain. x is an int: it lies between INT MIN and INT MAX, which here is minus 2 to the 31 up to 2 to the 31 minus 1.
+
+Step two, the defined inputs. For x less than INT MAX, x plus 1 is representable, so the abstract machine computes the mathematical x plus 1, and x plus 1 greater than x is true: the result is 1.
+
+Step three, the remaining input. For x equal to INT MAX, x plus 1 is not representable: signed overflow, undefined behaviour. The standard imposes no requirement on that execution.
+
+Step four, combine. Every input either requires 1 or requires nothing. The constant 1 satisfies all requirements.
+
+Step five, the conclusion. "Move 1 into e a x, return" is a conforming translation. End of proof.
+
+The deck's key idea: the optimiser does not "exploit" undefined behaviour out of malice. It proves facts about the defined executions and is entitled to ignore the others.
+
+A foundational check of the same argument on a tiny machine, an illustration, not from the book. Imagine a 4-bit signed int, with the range minus 8 to 7, from Part zero. Go through all sixteen inputs. For x from minus 8 to 6, x plus 1 is from minus 7 to 7, all representable, and each is greater than x: the required answer is 1, fifteen times. For x equal to 7, x plus 1 would be 8, which does not fit: undefined, no requirement. So the constant 1 is right for every input that has a requirement. The 32-bit argument is the same, with 2 to the 32 inputs instead of 16.
+
+Why each assumption matters. If signed overflow were defined to wrap, as on the hardware, then step three would change: for INT MAX, x plus 1 would be INT MIN, and INT MIN greater than INT MAX is false, so the required answer would be 0. The constant 1 would then be wrong for one input, and the compiler would have to emit the comparison. That is exactly what the wrapping option does: it adds the rule "signed overflow wraps" to the abstract machine, and the motivation's level-two build with that option printed 0.
+
+A second foundational example, an illustration, not from the book, of the same kind of reasoning on a different expression. Consider a function that returns x times 2, divided by 2. For int x, a compiler is allowed to replace the whole expression by x. The argument: if x is between minus 1073741824 and 1073741823, which is half of the int range, then x times 2 is representable, and dividing by 2 gives x back exactly. For any other x, x times 2 overflows: undefined, no requirement. So "return x" meets every requirement. Now take unsigned x. Unsigned multiplication is defined modulo 2 to the 32. Try x equal to 3 billion. Times 2 is 6 billion; modulo 2 to the 32, which is 4294967296, that leaves 1705032704. Divided by 2, 852516352, which is not 3 billion. So for unsigned, the simplification to x is wrong, and a correct compiler cannot make it. The narration's script computed each number. This illustration makes no claim about what gcc emits for these two functions; it shows what the standard allows.
+
+Six point eight. The same argument fails for unsigned.
+
+The deck's function gtu takes an unsigned x and returns whether x plus 1 is greater than x. Its real optimisation-level-two output: zero e a x; compare the argument register e d i with the constant minus 1; set the low byte a l to 1 if they are not equal; return.
+
+The deck's three steps. One: unsigned arithmetic is defined modulo 2 to the 32. For x equal to UINT MAX, x plus 1 is 0, and 0 greater than x is false. Two: so the result is 1 for every x other than UINT MAX, and 0 for x equal to UINT MAX: exactly "x is not equal to UINT MAX". Three: the assembly compares with minus 1, which is the bit pattern of UINT MAX, and sets a l when not equal.
+
+The key idea: same source shape, different type, different promises. The compiler follows the abstract machine, not the hardware's add instruction.
+
+Two details worth making explicit. Why compare with minus 1? Because UINT MAX is 32 ones, and 32 ones read as a signed number is minus 1. The comparison instruction does not care about signedness when it tests for equality; the assembler simply prints the constant in its signed form. And why zero e a x first? Because "set if not equal" writes only the lowest byte, a l; zeroing the whole register first makes the full 32-bit return value 0 or 1.
+
+The 4-bit version, an illustration, not from the book. A 4-bit unsigned x runs from 0 to 15. For x from 0 to 14, x plus 1 is from 1 to 15, greater than x: 1. For x equal to 15, x plus 1 wraps to 0, and 0 is not greater than 15: 0. So the function is "x is not 15". Every input has a requirement, because nothing is undefined, and the compiler must honour all of them.
+
+What if we change the comparison? A function returning whether x plus 1 is greater than or equal to x, for unsigned, would be false only when x plus 1 wraps, the same single input. For int, the same argument as gt says it may be folded to 1. And a function returning whether x is less than x plus 1 is the same as gt, written backwards.
+
+Where this returns. Class 02 explains why unsigned arithmetic is modulo 2 to the w and where two's complement comes from. Class 03 shows real security bugs that come from overflow checks written in the "x plus 1 less than x" form, which the compiler deletes. Class 16 shows the optimiser using the same freedom to vectorise loops whose counters cannot overflow.
+
+Six point nine. Three kinds of "the standard does not say exactly".
+
+The deck gives a table with three rows: category, meaning, examples.
+
+Implementation-defined: each implementation picks a behaviour and documents it. Examples: sizeof int; whether char is signed; right shift of a negative int.
+
+Unspecified: several behaviours are allowed, with no need to document or to be consistent. Example: the order of evaluation of function arguments, as in f of g and h.
+
+Undefined, U B: the standard imposes no requirements on the whole execution. Examples: signed overflow; out-of-bounds access; use after free; a data race; a null dereference.
+
+The deck's warning: undefined behaviour is not "whatever the hardware does". The optimiser reasons assuming undefined behaviour never occurs, so the effect can appear far from the faulty line, or only at optimisation level two. Class 03 is devoted to it.
+
+The common confusions, said plainly. Confusion one: implementation-defined and unspecified are the same. They are not: an implementation-defined choice must be documented, and it is consistent, so you may rely on it on one platform; an unspecified choice need not be documented and may differ from one call to the next. Confusion two: unspecified means undefined. It does not: an unspecified choice is still one of a few allowed outcomes, and the program remains meaningful; undefined removes all requirements. Confusion three: undefined means "the program crashes". Often it does not crash; it prints a plausible answer, as gt2 did, which is worse.
+
+Six point ten. What this implementation chose.
+
+The deck's table of implementation-defined items on MinGW-w64. The size of long: 4, against 8 on Linux. Is char signed? Yes, with CHAR MIN equal to minus 128. Minus 1 shifted right by 1: minus 1, an arithmetic shift. And char c initialised to 200: minus 56, reduced modulo 2 to the 8. These are observed values, from list L01's answer key, questions 7 and 10, with gcc 15.2 on MinGW-w64.
+
+Then an unspecified case, observed, the same at optimisation levels zero and two. The program defines g, which prints "g called" and returns 1, h, which prints "h called" and returns 2, and f, which returns its first argument minus its second. main prints f of g and h. The output: first "h called", then "g called", then "f equals minus 1".
+
+The deck's reading: the arguments were evaluated right to left here. Nothing promises that; the value, 1 minus 2, which is minus 1, is defined.
+
+Foundational arithmetic behind the table, an illustration with every number computed by the script. The char case: 200 does not fit in a signed char, whose range is minus 128 to 127. Reducing modulo 2 to the 8 means subtracting 256 until the value is in range: 200 minus 256 is minus 56. In bits, 200 is one one zero zero one zero zero zero, and that same byte read as two's complement is minus 56; the conversion kept the bits and changed the reading. The shift case: an arithmetic right shift copies the sign bit into the vacated top position, so it divides by 2 rounding toward minus infinity. Minus 1 shifted right is minus 1, because all ones stay all ones. Minus 8 shifted right is minus 4. Minus 7 shifted right is also minus 4, since minus 3.5 rounds down to minus 4, while the C division minus 7 divided by 2 truncates toward zero and gives minus 3. So even on one implementation, shifting is not the same as dividing for negative numbers.
+
+What if we change the platform? The list key notes that on AArch64 Linux plain char is unsigned, so char c equal to 200 simply stores 200: defined, no reduction. On Linux x86-64, long is 8 bytes. And C 23, which gcc 15 compiles by default, has made two's complement the only allowed representation of signed integers, which pins down the bit patterns of negative numbers. One small difference between the sources: the unit rules file lists right shift of a negative number as implementation-defined "before C 23", while the deck and list L01 call it implementation-defined without that qualification, citing C 17 section 6.5.7. This narration follows the deck: in C 17, the language this course compiles, it is implementation-defined, and gcc documents an arithmetic shift.
+
+Six point eleven. Hardware view versus abstract-machine view.
+
+The deck's table compares six concepts, giving first the x86-64 view, then the C abstract machine's.
+
+Memory: on the hardware, a flat array of bytes, any address; in the abstract machine, distinct objects, each with a type, a size and a lifetime.
+
+A pointer: on the hardware, a 64-bit integer; in the abstract machine, a reference into one object, or one past its end.
+
+int addition: on the hardware, it wraps modulo 2 to the 32; in the abstract machine, overflow is undefined.
+
+An uninitialised local: on the hardware, whatever was in the register or stack slot; in the abstract machine, an indeterminate value, and reading it may be undefined.
+
+Instruction order: on the hardware, out of order inside the core; in the abstract machine, sequenced-before relations and the as-if rule.
+
+Threads: on the hardware, cache coherence and the T S O ordering of x86, total store order; in the abstract machine, a data race implies undefined behaviour, Classes 14 and 15.
+
+The key idea: write code that is correct for the abstract machine; use the hardware model to predict its cost.
+
+A foundational example of the pointer row, an illustration, not from the book. An array of 4 ints, a. In the abstract machine you may form a pointer to a of 0 up to a of 3, and also a pointer one past the end, a plus 4, which you may compare but never dereference. On the hardware, a plus 5 is just another 64-bit number, 20 bytes past the start, and reading through it would return whatever bytes happen to be there. The abstract machine says that forming or using a plus 5 is undefined, which is why, in list L01 question 7, storing to a of 4 is undefined even though "the memory is right there". Class 03 builds on this row.
+
+Think-aloud checks for part six.
+
+Question one. A function takes an int x and returns whether x minus 1 is less than x. May the compiler fold it to 1? What if x is unsigned? Pause here and answer before you go on.
+
+Answer. For int, yes. For every x above INT MIN, x minus 1 is representable and less than x: required answer 1. For x equal to INT MIN, x minus 1 overflows: undefined, no requirement. So the constant 1 meets every requirement. For unsigned, no: when x is 0, x minus 1 wraps to UINT MAX, which is not less than 0, so the required answer is 0 for that one input; the function is "x is not 0".
+
+Question two. A program prints "a", then "b", using two separate statements. Could an optimiser print "b" first? And for f of g and h, where g prints "a" and h prints "b"? Pause here and answer before you go on.
+
+Answer. Two separate statements are sequenced, the first before the second, and both outputs are observable, so the order "a" then "b" is required. For f of g and h, the two calls are indeterminately sequenced: the abstract machine allows two executions, one printing "a" first and one printing "b" first, and the implementation may match either. That is unspecified, not undefined, and the deck observed "h first" on this machine.
+
+Question three. A colleague says, "the as-if rule only applies when optimisation is on." Correct this. Pause here and answer before you go on.
+
+Answer. The as-if rule is a rule of the language, not a compiler setting: every conforming implementation, at every optimisation level, is bound only to reproduce observable behaviour. Optimisation levels decide how much of that freedom gcc uses. Part four showed that even at level zero, gcc replaced printf by puts; and Part nine shows it folding x plus 1 greater than x at level zero, while building the expression.
+
+You should now be able to state what the abstract machine is and what observable behaviour contains; map each storage duration to where an implementation puts the bytes, and read the deck's nm table line by line; state the four sequencing relations and explain why "i equals i plus plus plus 1" is undefined; state the as-if proposition with its hypotheses, say why each is needed, and give the five foundations of the model; derive why gt may return 1 and why gtu may not; classify behaviour into defined, implementation-defined, unspecified and undefined, with examples and this implementation's choices; and compare the hardware view with the abstract-machine view row by row.

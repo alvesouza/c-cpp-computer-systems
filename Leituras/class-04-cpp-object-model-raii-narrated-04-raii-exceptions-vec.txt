@@ -1,0 +1,137 @@
+Class 04. C plus plus for C Programmers, part one: the Object Model, RAII and Move Semantics. File 4 of 6: Part seven, RAII in practice; Part eight, exceptions; and Part nine, Vec of T.
+
+Math is spoken, and code, assembly and compiler flags are described as the order of operations and never read; hexadecimal values are spelled in words. Every program output and assembly listing comes from this course's Windows x64 machine, g plus plus 15.2 from MSYS2 targeting MinGW-w64, in C plus plus 20, unless it is called typical Linux output, simplified, or quoted from a book. That toolchain has no sanitizer run-time, so address sanitizer reports are typical Linux output. No timings are quoted in this class.
+
+Part seven. RAII in practice.
+
+Seven point one. An RAII class for a C resource.
+
+A class File holds one pointer to a C FILE. Its constructor takes a path and a mode and opens the file; if the open fails, it throws a runtime error carrying the path. Its destructor closes the file if the pointer is not null. The copy constructor and the copy assignment are both deleted: no copies. The move constructor is noexcept and transfers ownership: it takes the other object's pointer with std exchange, leaving null behind. A const member get returns the pointer.
+
+Five facts. The invariant: the pointer is an open file, or null after a move. Copying a file handle has no sensible meaning, so copy is deleted. Moving transfers ownership and leaves the source empty; in a real run, after a File g is move-constructed from f, f's get returns null. The move assignment is in the unit rules file: close your own file, take the other's, and guard against self-move. And the zero-code alternative is a unique pointer to FILE with a Closer deleter: the rule of zero.
+
+One difference from the rules file, said once: the rules file's File constructor does not throw when the open fails, it simply holds null, and it writes the move assignment in full. The deck's version throws on failure, which makes "open" part of the invariant, and leaves the move assignment to the rules file.
+
+Seven point two. Unique pointer: one owner, zero overhead in size.
+
+A struct Closer has a const call operator that takes a FILE pointer and closes it. A type alias FilePtr names a unique pointer to FILE with Closer as its deleter. A function open log builds a FilePtr from opening "log.txt" for writing; if it is null, it throws a runtime error; otherwise it returns the FilePtr, which is moved out. Then a Widget is created with make unique from 1 and 2, and a second unique pointer v is move-initialised from it, after which w is null.
+
+The real run printed the sizes: a unique pointer to int is 8 bytes; a unique pointer to FILE with Closer is 8; a unique pointer to FILE with a function-pointer deleter is 16.
+
+A unique pointer of T and D is a pointer plus a deleter, and it is move-only. Its destructor calls the deleter on the pointer if the pointer is not null. An empty deleter is stored as an empty base: the same 8 bytes as a raw pointer. A function-pointer deleter must be stored: 16 bytes. Make unique does the new for you, so no raw owning pointer ever appears in user code, and Sutter's leak, worked example 5, cannot happen. Use it for every exclusive heap object, and for C handles with a deleter.
+
+Seven point three. What a non-trivial destructor costs at a call.
+
+A struct Owner holds an int pointer and declares a destructor. Sink raw takes an int pointer; sink own takes an Owner by value. Pass raw takes an int pointer and calls sink raw with it. Pass own takes an int pointer and calls sink own with an Owner built from it.
+
+The real assembly. Pass raw is a single jump to sink raw: a tail call. Pass own is longer: push r 14 and r b x and reserve 24 bytes of stack; store the pointer on the stack, which builds the Owner in memory; load the address of that stack slot into r d i, passing its address; call sink own; load the same address again and call Owner's destructor, because the caller destroys the argument; and, in omitted lines, a landing pad.
+
+Owner is 8 bytes like an int pointer, but it has a non-trivial destructor. The Itanium C plus plus ABI then passes it in memory: the caller builds it on its stack and passes its address. The caller destroys the argument after the call, and needs a landing pad in case the callee throws. Unique pointer is such a class; the memory header does not compile with the System V convention forced on this toolchain, so Owner stands in. Passing a unique pointer by value therefore costs more than passing a raw pointer. Pass ownership by value where it is transferred; otherwise pass a pointer or a reference. That is Core Guidelines R.30 to R.33.
+
+Seven point four. Shared pointer: a control block holds the counts.
+
+The deck draws two cases for a 32-byte type W.
+
+On the left, a shared pointer to W built from new W: two allocations. The shared pointer itself is 16 bytes, two pointers: one to the W object, 32 bytes, and one to a separate control block of 24 bytes. The control block holds its own vtable pointer, the use count and weak count, and a pointer to W, kept so it can delete it.
+
+On the right, make shared of W: one allocation. The shared pointer is again 16 bytes. The single 48-byte block holds the vtable pointer, the use count and weak count, and then W built in place; the object pointer points into the block.
+
+Copying a shared pointer increments the use count atomically, because it must be thread-safe. Destroying the last copy destroys W. The block itself lives until the last weak pointer is gone. The block sizes, 24 and 48 bytes, are the real allocations of the GNU standard library on this machine.
+
+Seven point five. Shared pointer, measured: counting allocations.
+
+The program replaces the global operator new: the replacement increments a counter, prints the requested size, and returns memory from malloc, or throws bad alloc if malloc fails. W is a struct of four long longs, 32 bytes. The program then runs make unique of W, a shared pointer from new W, make shared of W, and then a copy plus a weak pointer.
+
+The real output. Make unique: one call of operator new of 32; one allocation. Shared pointer from new W: operator new of 32, then operator new of 24; two allocations. Make shared: one operator new of 48; one allocation. A copy plus a weak pointer: the use count is 2, and the allocations so far in that step are 1, meaning nothing new. After both are reset, the weak pointer reports expired.
+
+Copies and weak pointers allocate nothing: they share the block. The size of a shared pointer to int is 16, two pointers, and a weak pointer's is too.
+
+The pitfall: two objects holding shared pointers to each other never reach count zero, which is a leak. Break cycles with a weak pointer, and default to unique pointer.
+
+Seven point six. RAII beyond memory: locks, streams, threads.
+
+A standard mutex m guards a long long counter. A function bump creates a lock guard on m, which locks; increments the counter; and throws an Overflow if the counter exceeds a limit. At its closing brace the guard unlocks. A function transfer takes two accounts, creates a scoped lock on both accounts' mutexes, then subtracts 5 cents from one and adds 5 to the other.
+
+Lock guard locks in its constructor and unlocks in its destructor, on the throw path too, so a forgotten unlock cannot happen. Scoped lock, from C plus plus 17, locks several mutexes with a deadlock-avoidance algorithm; that is class 14. The same pattern: a file stream closes, a jthread joins, a standard vector frees, all in their destructors. The sizes here, from a real run: a standard mutex is 8 bytes and a lock guard is 8 bytes, just a reference to the mutex.
+
+You should be able to write a move-only RAII wrapper for a C handle and state its invariant; explain why an empty deleter keeps a unique pointer at 8 bytes and a function-pointer deleter makes it 16; explain why a class with a non-trivial destructor is passed in memory and destroyed by the caller; describe the control block of a shared pointer and the allocation counts 1, 2 and 1; and name RAII types beyond memory.
+
+Part eight. Exceptions.
+
+Eight point one. Exception safety and noexcept moves.
+
+Standard vector's push back gives the strong guarantee. When it reallocates it must transfer the old elements to the new buffer. If T's move constructor is noexcept, or T is not copyable, it moves them. Otherwise it copies them, so that a throw can leave the old buffer intact; the library tool for this choice is std move if noexcept.
+
+Why. If the third of four moves threw, two old elements would already be gutted, and the original could not be restored, because moving them back might throw too. So a missing noexcept on your move constructor silently turns every vector growth into deep copies; that is motivation three.
+
+And noexcept is a promise checked at run time: if a noexcept function throws, std terminate is called.
+
+Eight point two. Stack unwinding: how an exception reaches its handler.
+
+The deck draws three stack frames, older frames on top: main, with a try block holding an R a and a catch handler; level1, holding an R b; and level2, holding an R c, which throws.
+
+The steps. One: the throw allocates the exception object and calls the unwinder. Two, the search phase: walk the stack frames, newest first, asking each function's personality routine whether a catch there matches. Nothing is destroyed yet. Three, the cleanup phase: walk again; in each frame, jump to its landing pad, which runs the destructors of the objects alive at the throw point, then resumes unwinding with the unwinder's resume routine. Four: in the handler's frame, jump into the catch block.
+
+If no handler matches, std terminate is called; whether the stack is unwound first is implementation-defined.
+
+Eight point three. Stack unwinding, measured.
+
+A struct R holds a name; its constructor prints "acquire" and the name, and its destructor prints "release" and the name. Level2 builds an R c, throws a runtime error "disk full", and would then build an R called never. Level1 builds an R b, calls level2, and would then print "not reached". Main, inside a try block, builds an R a and calls level1; the catch block takes a const reference to an exception and prints "handler" and its message.
+
+The real run printed seven lines: acquire a, acquire b, acquire c, release c, release b, release a, and handler: disk full.
+
+Every resource acquired before the throw is released, newest first, before the handler runs, including a, which is local to the try block. Never was not constructed, so it is not destroyed.
+
+Eight point four. Landing pads in real assembly.
+
+A function g builds an A a and a B b, then calls work.
+
+The real listing, condensed, with unwind tables kept. After the prologue, it computes the addresses of a and b on the stack. Inside the first call-site range, it calls A's constructor on a. Inside the second range, it calls B's constructor on b. Inside the third range, it calls work. On the normal path it then calls B's destructor, then A's destructor, and returns through the epilogue.
+
+Then come the cold landing pads. The pad for "B's constructor threw" saves the exception, calls A's destructor, and calls the unwinder's resume routine. The pad for "work threw" saves the exception, calls B's destructor, and then jumps into the previous pad, which runs A's destructor and resumes.
+
+The call-site table, in the section called gcc except table, has three rows. The call of A's constructor has no pad: nothing to undo. The call of B's constructor has the first pad: destroy a. The call of work has the second pad: destroy b, then a.
+
+The normal path has no exception code at all: the cost is in tables and cold code. That is what "zero-cost" exceptions means. A throw is expensive: table lookups, and two stack walks. And the table is exactly the state machine of "which objects exist here".
+
+Eight point five. On this toolchain: three exception schemes.
+
+The same g was compiled three ways on g plus plus 15.2 for MinGW-w64; only the flags changed. First, at optimisation level two with the native Windows x64 ABI: the scheme is SEH, structured exception handling, and the marker in the assembly is the GNU C plus plus personality routine for SEH. The normal-path cost is none. Second, at level two with the System V convention forced: the scheme is tables, marked by the gcc except table section. The normal-path cost is none. Third, adding the flag that turns off asynchronous unwind tables: the scheme is SJLJ, set-jump, long-jump, marked by a call that registers a set-jump, long-jump context. The normal-path cost is work on every call. The last row holds with or without the System V convention.
+
+With SJLJ, every function with cleanups registers a context record on entry and unregisters it on exit, and updates a call-site index before each call: the happy path pays. The lesson: "exceptions are zero-cost" is a property of a particular ABI and build, not of C plus plus. Check the generated code. On Linux x86-64 the scheme is table-based, with the DWARF eh frame section plus the gcc except table.
+
+Eight point six. Destructors must not throw.
+
+A struct Bad has a destructor that throws a runtime error "from destructor". Main, inside a try block, builds a Bad b, and catches everything.
+
+The real compile and run. The compiler warns that the throw will always call terminate, and notes that in C plus plus 11 destructors default to noexcept. At run time the program printed: terminate called after throwing an instance of std runtime error, what: from destructor. The exit code was 3.
+
+Destructors are implicitly noexcept since C plus plus 11: a throw escaping one calls std terminate, even inside a try. With noexcept false, a destructor that throws during unwinding, with a second exception in flight, still terminates; that was observed here too. The rule: release functions that can fail, such as fclose or close, report through an explicit close member, and the destructor swallows or logs.
+
+You should be able to explain why the standard vector copies instead of moving when the move may throw; describe the search phase and the cleanup phase of unwinding; predict the seven lines of the unwinding program; read a call-site table and its landing pads; name the three exception schemes of this toolchain and which one makes the normal path pay; and say why destructors must not throw.
+
+Part nine. Vec of T: a growable array from the machine up.
+
+Nine point one. The layout.
+
+The deck draws Vec of T as three pointers, 24 bytes: begin, end and cap. They point into a heap buffer obtained with the global operator new of capacity times the size of T. In the picture the buffer has eight slots: the first four hold constructed T objects, the last four are raw storage. Begin points at the first slot; end points just past the last constructed element, at slot four; cap points just past the last slot.
+
+Three facts. Separate allocation, with operator new, from construction, with placement new; and separate destruction, an explicit call of the destructor through the pointer, from deallocation, with operator delete. Growth by a constant factor, times 2 or times 1.5, makes push back amortised constant time; and each growth invalidates pointers and iterators into the buffer. And Vec of T is the same 24 bytes as a standard vector of int here, in a real run; the elements are contiguous, the best possible layout for caches, class 08.
+
+Nine point two. Push back with placement new.
+
+Push back of a const T reference x does three steps. If end equals cap, call grow, which may throw. Then placement-new a copy of x at end, after casting end to a void pointer. Then increment end: commit last.
+
+Grow does these steps. Let n be the current size; the new capacity is 2 times n, or 1 if n is zero. Allocate raw memory for capacity times the size of T and cast it to a T pointer, the new buffer. Move-construct the n old elements into the new buffer with uninitialized move n. Destroy the old elements from begin to end. Free the old buffer with the global operator delete. Finally set begin to the new buffer, end to the new buffer plus n, and cap to the new buffer plus the capacity.
+
+Four facts. Placement new of T of x at p calls only the constructor, on storage you supply. Allocate and fill the new buffer first, and switch the pointers last. A real run of the program vec, with five push backs of an lvalue Probe, printed 5 copies and 7 moves, and 0 objects alive afterwards: each push back copies its argument once, and growth moves the old elements, 0 plus 1 plus 2 plus 4, which is 7. And this version is simplified: with a throwing move it is not strongly exception-safe, and it should copy instead, as the standard vector does; and push back of v's own element zero breaks if grow runs first, because the argument lives in the buffer being freed.
+
+Nine point three. What it costs at the machine level.
+
+The deck's cost table has ten rows: the feature, its cost, and the evidence in this deck.
+
+A member function costs one hidden argument, in r d i; the evidence is Counter's inc. Access control and std move cost nothing; the evidence is as rvalue. A virtual function costs a vptr per object, two loads plus an indirect call, and no inlining; the evidence is callf twice. Final, or a known type, gives a direct call or none at all; the evidence is callf fin. Constructors and destructors are ordinary calls, often inlined; the evidence is g and Der's constructor. A non-trivial class argument is passed in memory and the caller destroys it; the evidence is pass own. Return by value costs a hidden slot pointer and no copy; the evidence is steal. Exceptions with tables cost nothing on the normal path, and a costly throw; the evidence is the landing pads. A unique pointer costs the size of a pointer with an empty deleter; the evidence is its size. A shared pointer costs 16 bytes, a control block and atomic counts; the evidence is the allocation count.
+
+Check claims like these in Compiler Explorer, at godbolt dot org, or by compiling to assembly at optimisation level two, not by intuition.
+
+You should be able to draw Vec of T as three pointers into a partly constructed buffer; give the order of operations of push back and grow, and say why the pointers are switched last; derive 5 copies and 7 moves for five lvalue push backs; name the two simplifications; and recite the cost table from member function to shared pointer.

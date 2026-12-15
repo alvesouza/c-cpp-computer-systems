@@ -1,0 +1,171 @@
+Class 05. Machine-Level Programming one: x86-64 Basics. File 5 of 6: Parts twelve to fifteen: syntax and conventions, the empirical side, pitfalls and the in-class exercises.
+
+Math is spoken; code and assembly are described as the order of operations and never read; register names are said as letters and hexadecimal values are spelled in words after the word hex. Every listing and program output comes from this course's machine, the Intel Core i7-9750H, with gcc 15.2 from MSYS2 targeting MinGW-w64, unless it is called typical Linux output, simplified, or quoted from CS APP, which is Computer Systems: A Programmer's Perspective, third edition. On this machine the C type long is 4 bytes, so CS APP's 64-bit long is written long long.
+
+Part twelve. AT and T against Intel syntax, and System V against Windows x64.
+
+AT and T versus Intel syntax. The deck shows the start of sum arr, compiled at level two, twice: once in AT and T syntax and once in Intel syntax, both real. The instructions are the same: test n, jump-if-less-or-equal, load effective address of the end pointer, zero the sum, add from memory, add 8 to the pointer. Only the writing differs.
+
+Four differences. Operand order: AT and T writes source then destination; Intel writes destination then source. Registers and immediates: AT and T prefixes registers with a percent sign and immediates with a dollar sign; Intel uses bare names and numbers. Operand size: AT and T puts it in a mnemonic suffix, as in add-quad; Intel infers it from the register or states it with a pointer-size keyword, Q WORD PTR. Memory: AT and T writes the displacement, then base, index and scale in parentheses; Intel writes the address as base plus index times scale plus displacement in square brackets.
+
+The tools switch syntax on request: objdump has an option for Intel output, and gdb has a setting for the disassembly flavour. Kusswurm's book uses Intel syntax with the MASM assembler and the Windows calling convention.
+
+System V versus Windows x64: same instruction set, different conventions. The deck compiles scale3, which returns x plus 4 y plus 12 z, twice at level two, both real; this is list L05, question 11, an original exercise.
+
+Under the System V convention: x plus 4 y from r d i and r s i, then 3 z from r d x, then the sum plus 4 times 3 z. Under the native Windows x64 convention, the same three load effective address instructions, but the first reads r c x and r d x, and the second reads r 8. The arguments arrived in different registers.
+
+Five differences. Arguments: System V uses r d i, r s i, r d x, r c x, r 8 and r 9; Windows uses r c x, r d x, r 8 and r 9, and then the stack. On Windows the caller reserves 32 bytes of shadow space, and there is no red zone. On Windows r d i and r s i are callee-saved; on System V they are caller-saved. The data model is LP64 on Linux and LLP64 on Windows: long is 8 bytes against 4. And the instructions are identical; only which register means what changes. Always check which convention a listing uses before naming registers.
+
+You should be able to: translate any AT and T instruction into Intel syntax and back, including memory operands; name the four syntax differences; and name the argument registers, shadow space, red zone, saving rules and data model of the two conventions.
+
+Part thirteen. The empirical side: how each reading is checked. This covers the tools, gdb at the instruction level, running assembly against C, level zero against level two, the branch-against-conditional-move benchmark, and perf.
+
+Tools for reading machine code. Five uses of the toolchain, described. Ask gcc at level two for assembly without the call-frame directives, to get a clean listing. Ask for assembly in Intel syntax. Compile to an object and run objdump to see bytes and disassembly together. Compile with debug information at level one and ask objdump to interleave the source lines. And in gdb, on the bomb: set a breakpoint on the explosion function, disassemble phase 1, step one instruction at a time, examine the string that r d i points to, and print the registers.
+
+Four pieces of advice. Compiler Explorer, at godbolt dot org, shows live C or C plus plus to assembly for many compilers, with colour-matched source lines: put level zero, the debugging level and level two side by side, or gcc next to clang. Strip the noise first: the call-frame and Windows unwind directives, and the alignment padding of no-operation instructions between functions. For a binary without source, start with the strings tool, then objdump, then gdb on the interesting functions. And in the Bomb lab, break before the explosion function and inspect registers rather than guessing: the breakpoint on the explosion function comes first.
+
+Gdb at the instruction level. A real batch session on the course machine, with sum arr compiled at level one with debug information, called on the four values 10, 20, 30 and 40. The commands, in order: turn pagination off; set a breakpoint on sum arr; run; examine the next five instructions at the program counter; print registers r d i and r s i; examine four 8-byte giant words in decimal at the address in r d i; step four instructions; examine the instruction at the program counter; print r a x, r c x and r d x.
+
+What it printed. The breakpoint hit sum arr with a equal to hex five f f d b zero and n equal to 4. The next five instructions: test n, jump-if-less-or-equal, copy the pointer into r a x, load effective address of the end pointer into r c x, and set e d x to zero. r d i was hex five f f d b zero, which is 6,290,864; r s i was 4. The four words in memory were 10, 20, 30 and 40. After four steps, the program counter sat at the instruction that sets e d x to zero, not yet executed. r a x was hex five f f d b zero, the pointer, 6,290,864. r c x was hex five f f d d zero, 6,290,896. And r d x still held an unrelated old value, hex c zero two six three zero, 12,592,688, because the zeroing had not run yet.
+
+So r c x equals a plus 32: the end pointer of 4 elements of 8 bytes. 6,290,896 minus 6,290,864 is 32. The command that examines the next five instructions shows the code ahead; the one that examines four giant words in decimal shows the array.
+
+Checking a reading: run the assembly against your C. Four steps. One, type the book's listing into an assembly file unchanged, with one global label per function, such as decode2 asm. Two, declare it in C with the attribute that selects the System V convention, because the listing expects System V registers. Three, write your reconstructed C next to it; call both on edge values and on 100,000 pseudo-random inputs from a fixed seed; stop at the first mismatch. Four, model the hardware where C differs: compute wrapping products in unsigned arithmetic, and mask the shift counts.
+
+The real run of the list's checker printed, in order. Problem 3.5, decode1: assembly equals C on 100,000 random triples. Problem 3.58, decode2: assembly equals C on 100,000 random triples. Problem 3.60, loop: assembly equals C on 100,000 random pairs, with n from 1 to 63. Problem 3.63, switch prob: assembly equals C on 100,000 random x, every n from 50 to 70. Then loop of hex five five five five and 2 is hex five five five five, and loop of minus 1 and 4 is sixteen hex ones. Then switch prob of 10 and n, for n from 59 to 66: 85, 80, 85, 80, 1, 22575, 175, 85.
+
+Then problem 3.14. Part A, the 64-bit test and set-if-greater-or-equal, matches only a signed 64-bit integer, at least zero. Part B, the 16-bit test and set-if-equal, matches a signed 16-bit integer equal to zero, an unsigned 16-bit integer at most zero, and an unsigned 16-bit integer equal to zero. Part C, the 8-bit test and set-if-above, matches a signed 8-bit integer not equal to zero, an unsigned 8-bit integer not equal to zero, and an unsigned 8-bit integer greater than zero. Part D, the 32-bit test and set-if-less-or-equal, matches only a signed 32-bit integer at most zero.
+
+The build used linker options that place the image at hex four zero zero zero zero zero and disable address randomisation, so that the book's absolute 32-bit jump-table address stays valid.
+
+The caveat: a test finds disagreements; it does not prove equivalence. Pick edge values deliberately: zero, minus one, and the sign boundaries.
+
+Level zero versus level two: what you are actually reading. Sum arr at level zero is long. It saves and sets up the frame pointer. It stores a, n, the sum and the index into four stack slots, setting the sum and the index to zero. It jumps to the test at the bottom. The body reloads the index, multiplies it by 8 with a load effective address, reloads a, adds to get the address of a of i, loads a of i, adds it into the sum in its stack slot, and adds 1 to the index in its stack slot. The test reloads the index, compares it with n in its stack slot, and jumps-if-less back to the body. After the loop it loads the sum into r a x, restores the frame pointer and returns.
+
+Four remarks. At level zero every variable sits in a stack slot and is reloaded for each statement; the loop is jump to the middle; the index arithmetic is spelled out. That is 10 instructions per iteration, 7 of them memory accesses. At level two, as seen earlier, the loop has 4 instructions, one load, and no stack traffic. Level zero exists so that the debugger can show and change every variable. It is not what ships: never benchmark or draw reverse-engineering conclusions from it. The debugging level is the readable middle ground CS APP uses.
+
+Measuring branch versus conditional move: the method. The kernel, compiled twice from one source file: a function takes a pointer to ints and a count n, starts a sum at zero, and for each i adds a of i to the sum if a of i is at least 128. It returns the sum.
+
+The first build compiles at level two with vectorisation off and with both if-conversion passes off, under the name sum branch. The second compiles at level two with vectorisation off only, under the name sum cmov.
+
+The real loop bodies. The branch build: load a of i with a sign-extending move, compare it with 127, jump-if-less-or-equal past the add, add it into the sum, advance the pointer by 4. The conditional-move build: load a of i, copy it, add the sum into the copy, compare the original with 128, and conditional-move-if-greater-or-equal the new sum into the sum register.
+
+Four points of method. The kernels sit in their own object files, are called through a function pointer, and their results are stored in a volatile sink, so the optimiser cannot delete or hoist the work. Check the assembly of each build: the flags really produced a jump-if-less-or-equal and a conditional-move-if-greater-or-equal. Plain level two already picks the conditional move here, and level three vectorises the loop and removes both. The data: 2 to the 20 ints, uniform between 0 and 255, from a fixed seed; a sorted copy has the same values. The timer is the Windows query-performance counter; five warm-up calls; 11 trials of 50 calls each; report the median nanoseconds per element. All four sums are checked equal first.
+
+Results, in nanoseconds per element, the median of 11 trials, measured on this course's machine, the Intel Core i7-9750H laptop under Windows 11, with no frequency pinning.
+
+Run one: branch on random data 7.39, branch on sorted data 1.12, conditional move on random data 0.94, conditional move on sorted data 0.86.
+
+Run two: branch random 6.22, branch sorted 0.95, conditional move random 0.74, conditional move sorted 0.80.
+
+Run three: branch random 5.02, branch sorted 1.47, conditional move random 1.60, conditional move sorted 1.17.
+
+The reading: the branch on random data costs three to nine times the other three cells in every run. Sorted data makes the branch predictable, and then it matches the conditional move.
+
+Threats to validity, four. Run-to-run spread reaches 2 times in one cell, from turbo and frequency scaling and from background load: report the spread, not one number, and pin the frequency on Linux. Timer resolution: time many calls per sample, never one. Dead-code elimination or vectorisation can silently change what is measured: read the assembly of the measured build. And this is one processor and one data size: the misprediction penalty differs across microarchitectures, so re-measure on your machine.
+
+Counting mispredictions directly with perf stat. This is typical Linux usage, and no numbers are shown, because perf was not run here. The usage: run perf stat on the branch benchmark with random data, counting branches, branch misses, cycles and instructions; run it again with sorted data; and run it counting branch misses on the conditional-move benchmark with random data. Run each variant separately.
+
+Five notes. Hardware performance counters count events, not time: branch misses divided by branches is the misprediction rate. The expected pattern to test: the random branch build shows far more misses than the sorted one, and the conditional-move build has only the loop-exit misses in both cases. Compare cycles and instructions: instructions per cycle collapse when mispredictions dominate. Threats: counter multiplexing when too many events are requested, and virtual machines and WSL may not expose the counters. On Windows the equivalents are Intel VTune and AMD uProf.
+
+You should be able to: name the tool for each view of machine code; read a gdb session and connect the register values to the C arguments; describe the four-step asm-against-C check and its limit; count the instructions and memory accesses per iteration at level zero and level two; describe the benchmark's method; quote the measured numbers with the machine; list the threats to validity; and say what perf would count and what pattern to expect.
+
+Part fourteen. Pitfalls, in five groups.
+
+Pitfalls one: operand order. Reading AT and T operands in Intel order, or the reverse: a subtract with r s i first and r d i second, in AT and T, means r d i minus equals r s i; the Intel subtract with r d i first and r s i second is the same instruction. A compare of r s i with r d i followed by jump-if-less jumps when r d i is less than r s i: the second operand is the left-hand side of the comparison. Gcc freely swaps compare operands and the condition; the unsigned greater-than function compared r d i with r s i and used set-if-below, so always read the pair together. And mixing syntaxes inside one set of notes: pick one dialect per file and say which. Gdb and objdump default to AT and T; the Intel manuals and Microsoft's compiler default to Intel.
+
+The rule to keep: before decoding a single line, write down the syntax and the calling convention of the listing.
+
+Pitfalls two: registers, addresses and values. Forgetting that any 32-bit write clears the upper half, while 8- and 16-bit writes do not: a 32-bit move of minus one into e a x gives eight hex zeros followed by eight hex f digits. Treating load effective address as a memory access: a load effective address of r d i plus 8 into r a x sets r a x to r d i plus 8, and nothing is read. Treating a load through r a x into r b x as copying the pointer: it copies the 8 bytes at the pointer. Assuming CS APP's long is 8 bytes on Windows: on MinGW and Microsoft's compiler it is 4, and the compiled code uses instructions with the suffix l. And assuming a register keeps a value across a call: caller-saved registers may change, which is class 06.
+
+Pitfalls three: signedness and flags. Mixing signed and unsigned conditions: jump-if-less against jump-if-below, arithmetic against logical right shift, sign-extending against zero-extending moves, signed against unsigned divide; each pair reveals the C types, and a wrong guess changes the meaning for negative values. Forgetting that almost every arithmetic instruction overwrites the flags: that is why gcc puts the zeroing exclusive-or before the compare and set. Expecting load effective address or move to set flags: they do not; and increment and decrement leave the carry flag unchanged. And missing the unsigned jump-if-above bounds check of a jump table and misreading the default: indices below the smallest label wrap around and also take the jump-if-above.
+
+Pitfalls four: conditional-move myths, four of them.
+
+Myth: "cheap sides make a conditional move legal". No: returning the value at p if p is non-null, and zero otherwise, has a one-instruction side and is still illegal to convert, because the load may fault. Legality is about side effects and faults; cheapness is about profit.
+
+Myth: "expensive sides make a conditional move illegal". No: heavy could legally use one; gcc branches because it judges it unprofitable.
+
+Myth: "a conditional move is always faster". No: on predictable, sorted data the branch matched it in our measurement, and a conditional move adds a data dependence on both inputs.
+
+Myth: "if it is legal, the compiler will use it". No: cread alt gets a conditional-move-if-equal at level one and a branch at level two. Check the assembly of the build you ship.
+
+Pitfalls five: methodology. Studying level-zero code: it is a debugging aid, not what ships. Assuming instruction count predicts speed: mispredictions, latency, dependencies and cache misses dominate, which is classes 08 and 16; the four-instruction loops in the benchmark differed by up to 9 times. Copying instructions into C literally: the shift left by 63 then right by 63 is undefined behaviour in C, even though the two shift instructions are well defined. Trusting one benchmark run: three runs of the same binary differed by up to 2 times in one cell. And in the bomb: running past the explosion function instead of setting a breakpoint on it first.
+
+You should be able to: state each pitfall and its correction; explain why the compare operand order matters; and refute each of the four conditional-move myths with an example from this class.
+
+Part fifteen. The in-class exercises, five of them.
+
+In-class exercise 1: why the assembler rejects these lines. The source is CS APP third edition, chapter 3, section 3.4.2, Practice Problem 3.3, printed page 222. The answer is in the book, on printed page 362. It is list L05, question 1.
+
+The statement says: "Each of the following lines of code generates an error message when we invoke the assembler. Explain what is wrong with each line." Seven lines, described rather than read. One: a byte move of the immediate hex f into the memory addressed by the 32-bit register e b x. Two: a move with the 4-byte suffix from the 8-byte register r a x into the memory at the stack pointer. Three: a word move from the memory at r a x into the memory at 4 plus the stack pointer. Four: a byte move from a l into a register written s l. Five: a quad move from r a x into the immediate hex one two three. Six: a move with the 4-byte suffix from e a x into the 8-byte register r d x. Seven: a byte move from the 16-bit register s i into the memory at 8 plus the frame pointer.
+
+The rules to apply: the suffix and the register sizes must agree; at most one memory operand; the destination cannot be an immediate; only the sixteen registers and their named views exist; and addresses in 64-bit code are 64-bit registers.
+
+Pause here and answer before you go on.
+
+The answer, line by line, with what the GNU assembler of MSYS2 gcc 15.2 says, as recorded in list L05.
+
+Line one: a 32-bit address register in 64-bit code. The assembler actually accepts it, and encodes it as the four bytes six seven, c six, zero three, zero f.
+
+Line two: the suffix l with an 8-byte register. The assembler says: "incorrect register r a x used with l suffix".
+
+Line three: both operands are in memory. The assembler says: "operand type mismatch for mov".
+
+Line four: there is no register s l; the byte view of r s i is s i l. The assembler says: "bad register name s l".
+
+Line five: an immediate as the destination. The assembler says: "operand type mismatch for movq".
+
+Line six: the destination is 8 bytes while the suffix and the source are 4. The assembler says: "operand type mismatch for mov".
+
+Line seven: the suffix b with a 2-byte register. The assembler says: "s i not allowed with movb".
+
+Two notes. Line one is a style error, not an assembler error: the hex six seven address-size prefix allows 32-bit addressing, which truncates a 64-bit pointer. The book's rule, "cannot use e b x as address register", is the right rule for code you write. And the Global Edition's printed solution quotes lines five and six differently from the statement; the explanations still apply.
+
+In-class exercise 2: type and comparison from test and set. The source is CS APP third edition, chapter 3, section 3.6.2, Practice Problem 3.14, printed page 241. The answer is in the book, on printed page 366. It is list L05, question 5.
+
+The statement: "The C code", a function test of data t a, which returns a TEST 0, "shows a general comparison between argument a and 0, where we can set the data type of the argument by declaring data t with a typedef, and the nature of the comparison by declaring TEST with a define declaration. The following instruction sequences implement the comparison, where a is held in some portion of register r d i. For each sequence, determine which data types data t and which comparisons TEST could cause the compiler to generate this code. (There can be multiple correct answers; list all correct ones.)"
+
+The four sequences. A: a 64-bit test of r d i against itself, then set-if-greater-or-equal into a l. B: a 16-bit test of d i against itself, then set-if-equal. C: an 8-bit test of d i l against itself, then set-if-above. D: a 32-bit test of e d i against itself, then set-if-less-or-equal.
+
+The hint: testing a against itself gives a zero flag equal to "a is zero", a sign flag equal to the sign bit, and carry and overflow flags of zero.
+
+Pause here and answer before you go on.
+
+The answer. The width comes from the suffix and register: A is 8 bytes, B 2, C 1, D 4. With the overflow flag 0, set-if-greater-or-equal reduces to "sign bit clear": signed a at least 0. Set-if-equal means a equals 0, for either signedness. Set-if-above, with the carry flag 0, reduces to "zero flag clear": unsigned a greater than 0. Set-if-less-or-equal means "sign set, or zero": signed a at most 0.
+
+So: A is a long, with greater-or-equal. B is a short or an unsigned short, with equals; for unsigned, at most zero is the same thing. C is an unsigned char with greater-than, or equivalently not-equal; a char with not-equal also works. D is an int, with less-or-equal.
+
+An erratum, from list L05: the Global Edition's printed solution to D says "for less than". But set-if-less-or-equal tests less-or-equal, and running the sequence shows that only "int, at most zero" matches. The checker output is in the empirical part.
+
+In-class exercise 3: zeroing a register with exclusive-or. The source is CS APP third edition, chapter 3, section 3.5.4, Practice Problem 3.11, printed page 233. The answer is in the book, on printed page 365. It is list L05, question 4.
+
+The statement: "It is common to find assembly-code lines of the form", an exclusive-or of r c x with itself, "in code that was generated from C where no exclusive-or operations were present. A. Explain the effect of this particular exclusive-or instruction and what useful operation it implements. B. What would be the more straightforward way to express this operation in assembly code? C. Compare the number of bytes to encode any two of these three different implementations of the same operation."
+
+Pause here and answer before you go on.
+
+The answer. A: x exclusive-or x is 0, so the instruction sets r c x to zero; it also sets the zero flag and clears the carry and overflow flags. B: a quad move of the immediate zero into r c x. C: the 64-bit exclusive-or is 3 bytes and the 64-bit move is 7. The 32-bit forms do the same job, by the zero-extension rule, in 2 and 5 bytes. Hence gcc's habit of zeroing with a 32-bit exclusive-or of e a x with itself.
+
+The bytes, assembled and disassembled as recorded in list L05: the 64-bit exclusive-or is four eight, three one, c nine; the 64-bit move is four eight, c seven, c one, then four zero bytes; the 32-bit exclusive-or is three one, c nine; the 32-bit move is b nine, then four zero bytes.
+
+In-class exercise 4: legal? profitable? For each conditional, can a conditional-move translation be legal? If legal, is it likely profitable?
+
+One: return a if a is greater than b, otherwise b. Two: return p's next field if p is non-null, otherwise null. Three: return total divided by n if n is non-zero, otherwise zero. Four: if x is negative, increment a negative counter. Five: return a degree-20 polynomial of x if c is true, otherwise zero, where the polynomial is pure and inlined.
+
+Pause here and answer before you go on.
+
+The answers. One: legal and profitable; a conditional-move-if-greater-or-equal, as in a signed max function. Two: illegal, because the load of p's next field faults when p is null, however cheap it is. Three: illegal, because the division traps when n is zero. Four: illegal as a select of a store, which is a side effect; but it can be rewritten branch-free as "negative counter plus-equals the truth value of x less than zero", which has no condition left to convert. Five: legal, since there are no side effects and no faults, but likely unprofitable: 20 multiply-adds are wasted whenever c is zero. Measure if the branch is truly random.
+
+In-class exercise 5: decode, then check. The source is CS APP third edition, chapter 3, section 3.4.3, Practice Problem 3.5, printed page 225. The answer is in the book, on printed page 363. It is list L05, question 2.
+
+The function decode1 takes three pointers to long, xp in r d i, yp in r s i, zp in r d x. Its code, as operations: load the value at xp into r 8; load the value at yp into r c x; load the value at zp into r a x; store r 8 at yp; store r c x at zp; store r a x at xp; return.
+
+The statement: "Write C code for decode1 that will have an effect equivalent to the assembly code shown."
+
+Pause here and answer before you go on.
+
+The answer. Load x from xp, y from yp and z from zp into locals. Then store x at yp, y at zp, and z at xp.
+
+Two remarks. All three loads come before any store, so the C must load into locals first. The effect is a rotation: the triple x, y, z becomes z, x, y. Gcc 15.2 at level two compiles this C back to the identical six quad moves, and the checker agrees on 100,000 random triples.
+
+You should be able to: diagnose each rejected move line and say which rule it breaks; derive type and comparison from a test-and-set pair, including the erratum in D; give the byte sizes of the four zeroing forms; classify a conditional as illegal, legal but unprofitable, or legal and profitable; and decode a sequence of loads and stores into C.

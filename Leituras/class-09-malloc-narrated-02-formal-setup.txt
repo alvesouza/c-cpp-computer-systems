@@ -1,0 +1,85 @@
+Class 09. Dynamic Memory Allocation: Writing a malloc. File 2 of 13: Part two, Formal setup.
+
+Math is spoken, code and assembly are described as the order of operations and never read, and hexadecimal values are spelled in words. Observed numbers come from this course's Windows machine with the MSYS2 mingw64 toolchain and GCC 15.2.
+
+Part two. Formal setup.
+
+Two point one, the contract, from the C 17 standard library header for general utilities. There are four calls, and each makes a promise.
+
+First, malloc of n: a pointer to at least n bytes, suitably aligned for any object type, with indeterminate contents; or null on failure.
+
+Second, calloc of k and n: like malloc of k times n, but zero-filled; and it must fail if k times n overflows.
+
+Third, realloc of p and n: a block of n bytes holding the old contents up to the minimum of the old and the new size. It may move the block. On failure it returns null, and the old block is untouched.
+
+Fourth, free of p: p must come from one of the calls above and must not have been freed yet. Free of null does nothing.
+
+Anything else, such as freeing twice, freeing a stack address, or freeing the middle of a block, is undefined behaviour. The allocator may assume the contract holds. A debugging allocator checks it.
+
+Two point two, the heap in the address space. The deck draws the Linux layout from CS APP Figure 9.33, from low addresses to high. At the bottom, the text segment, the code. Above it, the data and bss segments, the globals. Above those, the heap, growing upward; its top is marked brk, the program break. Then a gap. Then the mmap region, holding shared libraries and big blocks. Then the user stack, growing downward. And at the top, kernel memory.
+
+Four facts go with the picture. One: the heap starts after the bss segment, and its top is the program break. Two: glibc serves large requests with a private mmap instead of growing the heap; the threshold, the parameter called M mmap threshold, defaults to 128 kibibytes and adapts, as the manual page for mallopt describes. Three: both brk and mmap are system calls, a trap into the kernel, which class 10 covers, so an allocator asks rarely and in big chunks. Four: freed memory usually stays mapped in the process; only the top of the heap, or a block that was mapped on its own with mmap, can go back to the kernel.
+
+Two point three, growing the heap with brk and sbrk. These two calls come from the POSIX header for Unix standard functions, so they exist on Linux and not on MinGW. The call brk takes the desired end of the data segment, sets the break there, and returns zero on success or minus one on failure. The call sbrk takes a signed increment, moves the break by that much, and returns the old break.
+
+So sbrk of zero returns the current break, and sbrk of 4096 adds a page's worth and returns the start of the new region. That is from TLPI chapter 7.
+
+On failure sbrk returns minus one cast to a pointer, not null. K and R section 8.7 remarks that null would have been a better design.
+
+CS APP's memory library, the file mem lib dot c, models all this with one big array and a function called mem sbrk, which refuses to shrink the heap. This class's allocator code uses that model, so it runs anywhere, including this course's Windows machine, where there is no sbrk.
+
+And a note on real systems: glibc's malloc also calls mmap directly for large requests, while the MinGW runtime used on this machine sits on the Windows heap instead. The ideas are the same; the system calls differ.
+
+Two point four, the five constraints on an allocator, from CS APP section 9.9.3.
+
+Constraint one, arbitrary request sequences: any interleaving of malloc and free, with each free matching an earlier malloc.
+
+Constraint two, immediate responses: no reordering or buffering of requests.
+
+Constraint three, heap only: the metadata must live in the heap itself, with no unbounded side storage.
+
+Constraint four, alignment: every returned block is aligned for any type, which is 16 bytes on x86-64.
+
+Constraint five, no modification of allocated blocks: never move or compact a live block, because the program holds raw pointers into it.
+
+Key idea: constraint five is what separates C from garbage-collected languages. Without moving blocks, the allocator cannot undo fragmentation after the fact. It must avoid it up front.
+
+Two point five, goal one: throughput. Definition: throughput is the number of requests completed per unit of time. The deck's example: 500 malloc calls plus 500 free calls in 1 second is 1000 operations per second.
+
+You maximize it by making the worst-case cost of each operation small. For malloc, a cost linear in the number of free blocks is acceptable; linear in all blocks is a warning sign. For free, constant time is achievable, with the boundary tags of part three.
+
+The asymptotic count is only half the story. Every list step is a dependent load, so the constant factor is a count of cache misses, as class 08 showed.
+
+Two point six, goal two: peak memory utilization. The definitions are from CS APP section 9.9.3. Take a sequence of requests, R zero, R one, and so on up to R n minus one.
+
+The aggregate payload, P sub k, is the sum of the payloads of the blocks that are live after request R k.
+
+The heap size, H sub k, is the current size of the heap, assumed non-decreasing.
+
+The peak utilization after k plus one requests is U sub k equals the maximum, over i less than or equal to k, of P sub i, divided by H sub k. In words: the largest payload the program ever held so far, divided by the heap the allocator needed to hold it.
+
+U sub k is at most 1, and the ideal allocator reaches 1: at the peak, every heap byte is payload.
+
+Throughput and utilization conflict. A faster search usually wastes more space. The Malloc Lab score is a weighted combination of both.
+
+Two point seven, internal fragmentation. The deck draws one block: a header, then the payload of the requested n bytes, marked "useful", then padding, then a footer. The whole span is the block size, s.
+
+Definition: the internal fragmentation of a block is the block size minus the payload size, s minus n.
+
+Its sources are the header and footer words, the alignment padding, a minimum block size, and a placement policy that hands out a block larger than asked without splitting it.
+
+Internal fragmentation depends only on past requests, so you can compute it exactly at any moment.
+
+Two point eight, external fragmentation. The deck draws five blocks in a row: used, free 32, used, free 32, used. There are 64 bytes free in total, yet a 48-byte block cannot be placed.
+
+Definition: external fragmentation is enough free memory in aggregate, but no single free block large enough for the request.
+
+It depends on the future request sequence, so it cannot be measured from the heap alone; it can only be judged against a workload.
+
+Allocators fight it with placement policy, which decides which free block to use, and with coalescing, which merges neighbours. They cannot move live blocks.
+
+Two point nine, five design questions, from CS APP section 9.9.5. One, free block organization: how do we keep track of free blocks? Two, placement: which free block do we pick for a new request? Three, splitting: what do we do with the remainder of that block? Four, coalescing: what do we do with a block that was just freed? Five, size lookup: how does free of p learn the size of the block at p?
+
+Key idea: every allocator in this class, the implicit list, the explicit list, segregated fits, buddy systems and pools, is a different set of answers to these five questions.
+
+Checklist for part two. You should be able to state the contract of malloc, calloc, realloc and free, including what realloc does on failure and what free of null does. You should be able to place the heap, the program break and the mmap region in the address space, and say when glibc uses mmap. You should be able to say what sbrk returns on success and on failure. You should be able to list the five constraints and say why constraint five matters. You should be able to define throughput and peak utilization U sub k and say why they conflict. You should be able to tell internal from external fragmentation and say which one is computable from the heap alone. And you should be able to name the five design questions.

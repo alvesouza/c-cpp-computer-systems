@@ -1,0 +1,167 @@
+Class 08. The Memory Hierarchy and Caches. File 5 of 6: Parts fourteen to eighteen: the memory mountain, the empirical side, data layout in C and C plus plus, pitfalls, and the in-class exercises.
+
+Math is spoken; code, assembly and commands are described as order of operations, never read; cache traces are spoken access by access as tag, set index and offset, then hit or miss. Hexadecimal values are spelled in words after the word hex only where the value is the point. Timings are real runs on this course's machine, the Intel Core i7-9750H with gcc 15.2 from MSYS2 at optimisation level two, as medians of repeated runs; they hold for that CPU only. Hit and miss counts come from the course's cache simulator, sim dot py, and book figures are quoted, not measured. CS APP is Computer Systems: A Programmer's Perspective, third edition.
+
+Part fourteen. The memory mountain, CS APP section 6.6.1: the benchmark, CS APP's mountain, and our mountain measured on this machine.
+
+The benchmark, CS APP figure 6.40. A global array, data, of long long elements; CS APP uses long, which is 8 bytes on Linux, and our port uses long long because of L L P 64. The function test takes the number of elements to read and a stride. Its order of operations: precompute two, three and four times the stride; set four accumulators to zero; set the loop limit to the length minus four strides. Then a main loop, unrolled four by four, steps i by four strides at a time, and in each trip adds data of i into the first accumulator, data of i plus one stride into the second, data of i plus two strides into the third, and data of i plus three strides into the fourth. A short tail loop then adds any remaining elements one by one into the first accumulator. Finally it returns the sum of the four accumulators, combined in pairs.
+
+Our port, the file mountain dot c, changes two things: long long for L L P 64, and a Query Performance Counter timer instead of CS APP's cycle-counting timer.
+
+Five points. The size, the working set in bytes, controls temporal locality: small sizes fit in L1 and are re-read from it. The stride controls spatial locality. The read throughput is the bytes read divided by the seconds taken, in megabytes per second, where a megabyte is 10 to the 6 bytes, as in CS APP. The driver, run of size and stride, calls test once to warm the cache, then times it; the four accumulators expose instruction-level parallelism, as in CS APP chapter 5. And the return value is used, so the loop cannot be deleted as dead code.
+
+CS APP's mountain: Core i7 Haswell, figure 6.41. Everything here is quoted from CS APP figures 6.41 to 6.43, not measured. The figure plots read throughput over sizes from 16 kilobytes to 128 megabytes and strides from 1 to 12 elements of 8 bytes, for a Core i7 Haswell at 2.1 gigahertz with a 32 kilobyte L1 data cache, a 256 kilobyte L2, an 8 megabyte L3, and 64-byte blocks. What the book reads from it, pages 677 to 679, in four points.
+
+One, ridges of temporal locality, perpendicular to the size axis: the working set fits in L1, in L2, in L3, or only in main memory. There is "more than an order of magnitude" between the L1 peak, over 14 gigabytes per second, and the lowest point of the memory ridge, 900 megabytes per second.
+
+Two, slopes of spatial locality on the L2, L3 and memory ridges: throughput falls as the stride grows. On the memory ridge the highest point is a factor of 8 above the lowest.
+
+Three, a flat stride-1 ridge near 12 gigabytes per second, even beyond L1 and L2: that is hardware prefetching of sequential streams.
+
+Four, the slice at 4 megabytes, figure 6.43: throughput falls from stride 1 to stride 8, then stays flat. At stride 8, which is 8 times 8 bytes, equal to B, every read misses in L2.
+
+Our mountain, part one: ridges of temporal locality, at stride 8. Real output: one run of the mountain program, best of 5 timings per point, data in the file mountain dot out. Read throughput in megabytes per second, by working-set size:
+
+16 kibibytes, 34,325. 32 kibibytes, 33,501. 64 kibibytes, 18,432. 128 kibibytes, 15,710. 256 kibibytes, 20,543. 512 kibibytes, 8,829. 1 mebibyte, 9,597. 2 mebibytes, 7,634. 4 mebibytes, 9,674. 8 mebibytes, 7,252. 16 mebibytes, 2,817. 32 mebibytes, 2,495. 64 mebibytes, 2,293. 128 mebibytes, 2,079.
+
+Three readings. Stride 8 is 64 bytes: one read per cache line, so each step down measures a level. The plateaus: about 33 gigabytes per second while the set fits in the 32 kibibyte L1; 16 to 21 gigabytes per second in L2; 7 to 10 in L3; and 2 to 3 from DRAM, beyond 12 mebibytes. From L1 to DRAM: more than an order of magnitude, as in CS APP.
+
+Our mountain, part two: slopes of spatial locality. Real output, read throughput in megabytes per second, for strides 1 to 12, in units of 8 bytes, at three sizes.
+
+At 256 kibibytes, in L2: 34,662; 30,662; 28,274; 28,177; 21,493; 22,813; 21,919; 20,543; 19,681; 19,216; 18,224; 19,634.
+
+At 4 mebibytes, in L3: 28,260; 21,017; 18,325; 16,597; 11,982; 11,367; 10,652; 9,674; 9,063; 8,816; 8,549; 7,731.
+
+At 128 mebibytes, from DRAM: 14,342; 7,816; 4,905; 3,981; 3,188; 2,700; 2,293; 2,079; 2,099; 1,904; 1,743; 1,630.
+
+Three readings. Every slope falls with the stride: fewer useful bytes per line fetched. From DRAM, stride 1 reads 14.3 gigabytes per second and stride 12 only 1.6: a factor of about 9, against CS APP's 8. Prefetching rescues the small strides. And unlike CS APP's figure 6.43, our 4 mebibyte slope keeps falling past stride 8: this CPU's prefetchers differ. Explaining it would need hardware counters, not guesses.
+
+You should be able to: describe the test function of the memory mountain as order of operations and say what the size and the stride each control; explain why the cache is warmed and why the result is returned; state CS APP's four readings of its Haswell mountain; give our measured plateaus for L1, L2, L3 and DRAM at stride 8; and state the factor of about 9 between stride 1 and stride 12 from DRAM and why our 4 mebibyte slope differs from the book's.
+
+Part fifteen. The empirical side: rows versus columns measured on this machine, method and threats to validity, counting misses instead of timing, and testing a cache simulator.
+
+Empirical one: rows versus columns, measured. The program sum r c takes n and a repetition count, here 9. It makes one untimed warm-up call of each function, then 9 interleaved runs, rows, cols, rows, cols and so on, timed with Query Performance Counter, in milliseconds, compiled at optimisation level two. All raw runs are in the file sum r c dot out.
+
+For each n: the bytes of the matrix, the median for rows, the median for cols, and the ratio cols over rows.
+
+n equal to 256: half a mebibyte; rows 0.07 milliseconds; cols 0.10; ratio 1.3.
+n equal to 1024: 8 mebibytes; rows 1.05; cols 1.52; ratio 1.5.
+n equal to 2000: 30.5 mebibytes; rows 4.18; cols 23.05; ratio 5.5.
+n equal to 2048: 32 mebibytes; rows 4.65; cols 33.68; ratio 7.2.
+n equal to 4096: 128 mebibytes; rows 21.23; cols 186.93; ratio 8.8.
+
+The raw runs for n equal to 4096, in milliseconds. Rows: 22.20, 21.23, 17.41, 18.51, 17.08, 18.17, 22.19, 25.22, 22.60. Cols: 186.93, 172.53, 164.95, 166.03, 167.35, 188.30, 187.30, 211.32, 215.54.
+
+Five readings. Half a mebibyte fits in the 12 mebibyte L3: little difference. 8 mebibytes still fits in L3: the column walk pays L3 latency, a ratio of 1.5. From 30 to 128 mebibytes the data exceeds L3: ratios of 5.5 to 8.8. n equal to 2048 versus 2000: 5 per cent more data, but 46 per cent more time for the columns. The likely cause: rows 16 kibibytes apart all map to the same few L1 and L2 sets, because the row length is a power of two. And CS APP's "25 times" was another machine: never transplant a ratio.
+
+Empirical two: method and threats to validity. The method used here: data initialised before timing, so first-touch page faults are not measured; one untimed warm-up call; interleaved repetitions; the median and the full list of raw runs; the result printed so that it is used; and the CPU and compiler named.
+
+The threats, and what each does to the numbers. Six of them.
+
+Prefetching: hardware prefetchers hide most of the cost of stride-1 streams, and of small constant-stride streams; a "miss" in the model may cost little in reality.
+
+The T L B: a stride of 8 n bytes touches a new 4 kibibyte page on every access once n is at least 512. Part of the column penalty is T L B misses, not cache misses; class 10.
+
+Frequency scaling: a laptop changes its clock speed with temperature and load, Turbo. Report time, not cycles; interleave the variants; show the spread.
+
+Dead-code elimination: if the sum is never used, optimisation level two may delete the loop and you time nothing. Use the result: print it, or store it into a volatile sink.
+
+Warm-up and timer resolution: the first run pays cold caches and page faults; a 0.07 millisecond run is close to the timer's noise, so repeat the work or grow it.
+
+Noise: other processes and interrupts. The spread tells you how much to trust a 10 per cent difference.
+
+Empirical three: counting misses instead of timing. Typical Linux commands, not run here; no output is shown because none was generated on this machine. The deck lists five. perf stat, repeated 10 times, recording cycles, instructions, cache references, cache misses, level-one data cache loads and level-one data cache load misses, while running sum r c with n equal to 4096. perf list cache, which shows which cache events this CPU and kernel expose. Valgrind's cachegrind tool with cache simulation on, running sum r c with n equal to 1024. cg annotate on the cachegrind output file, which gives misses per function and per source line. And cachegrind again with its D1 cache set to 32,768 bytes, 8 ways, 64-byte lines, which models this CPU's L1 data cache.
+
+Three points. perf stat reads the CPU's hardware counters during a real run. Event names and meanings depend on the CPU; "cache misses" is usually last-level misses; and with many events the kernel multiplexes the counters and scales the counts. Cachegrind instead simulates a two-level hierarchy, an I1 and D1 pair plus a last level, on every instruction, and attributes misses to source lines: deterministic and portable, much slower than a native run, and a model without prefetchers. On Windows, Intel VTune or AMD uProf read the same counters; or you count by simulation, as sim dot py and Cache Lab's csim do.
+
+Empirical four: testing a cache simulator. An excerpt of sim dot py, which runs with all its assertions passing, in three steps.
+
+First, calibrate against answers printed in the book. Run the three-C classifier on the book's direct-mapped cache, 4 sets, 1 line, 2-byte blocks, with the trace 0, 1, 13, 8, 0, and assert that the kinds come out compulsory, hit, compulsory, compulsory, conflict: CS APP section 6.4.2. Then run dot prod with x padded to 48 bytes and assert 12 hits and 4 misses: three quarters hit, Practice Problem 6.10.
+
+Second, a property: L R U is a stack algorithm, so a fully associative L R U cache with more lines never misses more. Run 300 trials; in each, draw a random trace of 400 references over 64 blocks, count the fully associative misses for 1 line, 2 lines, and so on up to 19, and assert that the counts never increase.
+
+Four points. Oracle tests compare with known answers: the book's worked trace, the practice-problem solutions, and Cache Lab's reference simulator, csim ref; Part A is graded by test csim on the handout's traces. Property tests check invariants: hits plus misses equals accesses; a fully associative cache has no conflict misses; and L R U's inclusion property, the one above. A property that is false: "more ways never hurt". Worked example 7 is a counterexample, so test only properties that are theorems. And a Cache Lab detail: a trace line marked M, for modify, is a load and a store.
+
+You should be able to: recite the sum r c ratios by size and explain each in terms of which level holds the matrix; list the six threats to validity and the remedy for each; say what perf stat and cachegrind each measure and how they differ; and describe the oracle and property tests of the simulator, including the one property that is false.
+
+Part sixteen. From the machine back to C and C plus plus: data layout, then prefetching, the T L B and pointer chasing.
+
+Data layout. The deck shows three C plus plus declarations. First, an array of structs: a struct Particle A o S with four floats, x, y, z and mass, held in a standard vector of such structs. Second, a struct of arrays: a struct Particles S o A holding four standard vectors of floats, one each for x, y, z and mass. Third, a struct Counter declared with an alignment of 64 bytes, holding one atomic long, so that each counter occupies its own cache line.
+
+Four points. A standard vector is contiguous, while the nodes of a standard list or a standard map are scattered heap blocks, so traversal locality differs; the Unit 13 lab measures it. Array of structs versus struct of arrays: a loop that reads only x uses 4 of every 16 bytes in the array of structs, and all of them in the struct of arrays. Order struct members by use, and keep hot data small: a 32-bit integer instead of a 64-bit one, indices instead of pointers. And threads writing different variables that share one line ping-pong that line between cores: false sharing, class 15. C plus plus 17 offers the standard constant hardware destructive interference size for exactly this padding.
+
+Prefetching, the T L B and pointer chasing. Four points.
+
+Hardware prefetchers detect sequential and constant-stride streams and fetch lines before they are requested. That is why stride-1 loops over arrays far larger than L3 still run fast: CS APP's flat stride-1 ridge, and our 14 gigabytes per second at 128 mebibytes.
+
+Pointer chasing, where p is replaced by p's next field: the next address is known only after the current load completes. The loads are serialised, each one pays the full latency, and no prefetcher can guess the address.
+
+The T L B caches page translations, class 10. Large strides touch a new page per access, and a working set spread over many pages adds T L B misses on top of cache misses.
+
+Software prefetch, through the GCC built-in prefetch, exists but rarely beats a better data layout; measure before and after.
+
+The key idea: prefer contiguous containers and linear scans; when you must link nodes, allocate them from a contiguous pool so that neighbours in the structure are neighbours in memory.
+
+You should be able to: compare array of structs and struct of arrays for a loop that reads one field; explain why a standard vector beats a standard list for traversal; say what false sharing is and how alignment to 64 bytes prevents it; and explain why prefetchers help linear scans but not pointer chasing, and what the T L B adds.
+
+Part seventeen. Pitfalls, in four groups.
+
+Pitfalls one: traversal order and layout. Iterating a C array column-wise in the inner loop, or a column-major library's matrix row-wise: stride n instead of 1. Interchanging loops "for readability" in a hot loop nest without checking which index is innermost. Using an array of structs when the hot loop reads one field of many records: most of every line fetched is wasted. Pointer-heavy structures, lists and trees of separately allocated nodes, where an array or a vector would do. And shrinking a structure's fields without thinking of alignment: padding can make the "smaller" struct the same size.
+
+Pitfalls two: powers of two and alignment. Power-of-two leading dimensions, such as 512, 1,024 or 4,096 elements, make rows map to the same few sets. Seen today three times: homework 6.37, 100 per cent versus 25 per cent; j k i at n equal to 512 versus 500; and the transpose at 2048 versus 2000. The fix: pad each row by a block, or a few elements, or choose tile sizes that do not align the arrays with each other. Two arrays whose distance is a multiple of S times B, for example large allocations that all start at the same offset within a page, thrash together, as in dot prod. And believing that more associativity always helps: worked example 7 shows a trace where 2-way L R U misses more than direct-mapped.
+
+Pitfalls three: benchmarking. Benchmarking a working set that fits in L1 and generalising to large inputs, or the reverse: sweep the size, as the mountain does. Trusting a single run, and ignoring frequency scaling, warm-up and other processes. Timing the first touch of freshly allocated memory: you measure page faults, not caches. Letting the optimiser delete the measured loop because its result is never used. Quoting another machine's ratio, "25 times faster", as if it were yours. And reading the Win32 cache sizes as per-core values, or the C I M associativity code as a way count.
+
+Pitfalls four: models and simulators. Calling every miss in a busy set a "conflict" miss: apply the definition, does a fully associative cache of the same size hit? Worked example 3 corrected exactly this. Treating cachegrind's simulated cache as the real one: it models a simplified I1, D1 and last level without the hardware's prefetchers and replacement details. In Cache Lab, counting a modify trace line, M, as one access instead of a load followed by a store; and forgetting that the offset bits never affect hit or miss. Confusing block, line and set, CS APP's aside on page 670, or using C divided by B as the number of sets in an associative cache. And assuming blocking always helps: on prefetching hardware a stride-1 loop order may already be near the bandwidth limit, as CS APP's aside says.
+
+You should be able to: name at least three pitfalls in each of the four groups and the correction for each.
+
+Part eighteen. The in-class exercises. Five of them. Each is read as a question, then a pause, then the answer.
+
+In-class exercise 1: split an address for this L1 data cache. This machine's L1 data cache is 32 kibibytes, 8-way, with 64-byte lines. Take m equal to 48-bit addresses. One: give S, s, b and t. Two: split the address hex seven F F E one two three four A B C D into tag, set index and offset. Three: which bits must another address share to land in the same set?
+
+Pause here and answer before you go on.
+
+Answer one. S equals 32,768 divided by 8 times 64, which is 64; s equals 6; b equals 6; t equals 48 minus 12, which is 36.
+
+Answer two. The set index and the offset live in the low 12 bits, which are hex B C D. In binary, B C D is one zero one one, one one zero zero, one one zero one. The top six of these twelve bits, one zero one one one one, are the set: hex two F, which is 47. The bottom six, zero zero one one zero one, are the offset: hex zero D, which is 13. The tag is the address shifted right by 12 bits: hex seven F F E one two three four A.
+
+Answer three. Bits 11 down to 6. Any two addresses that differ by a multiple of S times B, which is 4,096 bytes, share the set, and at most 8 such lines can be cached at once. The simulator checked these answers.
+
+In-class exercise 2: classify a ping-pong. Take the cache of worked example 3: B equals 4, S equals 4, E equals 1, 16 bytes, cold. The trace alternates hex zero zero and hex one zero, that is addresses 0 and 16, three times each: 0, 16, 0, 16, 0, 16. One: give the hits and misses, with each miss classified. Two: the same trace in the 2-way cache of the same size, S equals 2, E equals 2.
+
+Pause here and answer before you go on.
+
+Answer one. Both addresses map to set 0, since they differ by 16, which is S times B. Access 1, miss, compulsory. Access 2, miss, compulsory. Then accesses 3 to 6 all miss, and all four are conflict misses: a fully associative 4-line cache would hold both blocks and hit. So 2 compulsory plus 4 conflict.
+
+Answer two. The set is the address divided by 4, modulo 2: both addresses fall in set 0, which now has two lines. Two compulsory misses, then 4 hits.
+
+This is the shortest answer to the rule file's self-check question 2: "a pattern that misses on every access in a direct-mapped cache but hits in a 2-way cache of the same size." The simulator checked it.
+
+In-class exercise 3: two arrays, one set. Two float arrays, a and b, of 256 elements each; a at address 0, b at address 2,048. A 2 kibibyte direct-mapped cache with 32-byte blocks, cold. The loop reads a of i, then b of i, for i from 0 to 255. One: how many of the 512 reads miss? Two: b is moved 32 bytes later, by padding; now how many? Three: b is back at 2,048, but the cache is 2-way with the same capacity; now how many?
+
+Pause here and answer before you go on.
+
+Answer one. S equals 2,048 divided by 32, which is 64. a of i and b of i are 2,048 bytes apart, which is S times B: the same set, and they evict each other. 512 misses of 512: 100 per cent.
+
+Answer two. b of i's block moves to the next set. Only compulsory misses remain: one per 8 floats per array, so 32 for a plus 32 for b, 64 misses: 12.5 per cent.
+
+Answer three. S equals 32; a of i and b of i share a set, but the set has 2 lines: 64 misses, 12.5 per cent. The simulator checked all three.
+
+In-class exercise 4: high-order indexing. This is CS APP third edition Practice Problem 6.11, page 660, with the answer on page 699. "Imagine a hypothetical cache that uses the high-order s bits of an address as the set index." A: how many blocks are in each of the contiguous array chunks that map to one set? B: with S, E, B and m equal to 512, 1, 32 and 32, and an int array of 4,096 elements summed in order, what is the maximum number of array blocks in the cache at any time?
+
+Pause here and answer before you go on.
+
+The answers, from the book, page 699. A: 2 to the t blocks, where t is the number of tag bits. The first 2 to the t contiguous blocks map to set 0, the next 2 to the t to set 1, and so on.
+
+B: t equals 32 minus 9 minus 5, which is 18. The array is 4,096 times 4 divided by 32, which is 512 blocks, far fewer than 2 to the 18. So all of them map to set 0, and the cache holds at most 1 array block at a time, although the array, 16 kilobytes, is exactly the size of the cache.
+
+In-class exercise 5: make it stride 1. This is CS APP third edition Practice Problem 6.7, page 644, with the answer on page 698. The function product array 3 d takes a three-dimensional int array a of side N, sets product to 1, and runs three nested loops, all counting down from N minus 1 to 0: i outermost, then j, then k innermost. The body multiplies product by a of j, k, i: the first subscript is j, the second k, the last i. It returns product. The book asks: "Permute the loops ... so that it scans the three-dimensional array a with a stride-1 reference pattern."
+
+Pause here and answer before you go on.
+
+The answer, from the book: "The loops must be permuted so that the rightmost indices change most rapidly." The index used in the last subscript, i, goes innermost; then k; then j outermost. The body stays the same, and the loops still count down.
+
+Two observations. The element a of j, k, i is at byte offset j times N plus k, times N, plus i, all times 4: so i has stride 1. And running downwards is fine: a stride of minus 1 uses each block just as well.
+
+You should be able to: split any address for this machine's L1 data cache; classify a ping-pong trace in direct-mapped and 2-way caches; count the misses of two arrays a cache-size apart, with padding and with associativity; explain why high-order indexing holds at most one block of a scanned array; and permute a loop nest so that the rightmost subscript varies fastest.

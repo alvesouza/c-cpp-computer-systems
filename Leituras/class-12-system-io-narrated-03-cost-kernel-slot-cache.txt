@@ -1,0 +1,249 @@
+Class 12. System-Level I O and Caching I O. File 3 of 6: Part six, the cost model; Part seven, the kernel side; and Part eight, caching I O with a single-slot cache.
+
+Math is spoken, code and shell commands are described as the order of operations and never read, and hexadecimal values are spelled in words. This deck quotes no timings, only exact system-call counts; programs were run on this course's Windows machine with MSYS2 mingw64 GCC 15.2 and are quoted exactly as printed, while fsync, O direct, mmap, the Linux page cache and strace are described from CS APP, Kerrisk and APUE.
+
+Part six. The cost model.
+
+This part turns the motivation into a model: time as calls times overhead plus bytes times per-byte cost; an exact proposition for the number of calls of a copy loop; and what the model predicts as the buffer grows. As always in this deck, no timings are quoted; only counts are exact.
+
+Six point one. A cost model for I O.
+
+The model. Move n bytes in calls of b bytes each. Each call has a per-call overhead s: the trap into the kernel, the argument checks, and the return. Each byte has a per-byte cost c: the copy between user and kernel memory, plus device time if the data are not cached. Then the time T, as a function of n and b, is approximately N of n and b times s, plus n times c, where N of n and b is the number of calls.
+
+TLPI section 13.1 states the core of it: "The kernel performs the same number of disk accesses, regardless of whether we perform 1000 writes of a single byte or a single write of a 1000 bytes." Only the term N times s changes with b.
+
+s and c depend on the CPU, the kernel, the security mitigations and the file system. Measure them; do not assume them. This deck quotes no timings.
+
+What we can compute exactly is N of n and b.
+
+Six point two. Proposition: the number of calls of a copy loop.
+
+The loop: while read on the input descriptor, with a buffer of b bytes, returns a positive count r, write those r bytes to the output descriptor.
+
+The proposition. On a regular file of n bytes with no short counts before end of file, this loop makes R of n and b reads, equal to the ceiling of n over b plus one, and W of n and b writes, equal to the ceiling of n over b.
+
+The derivation, in three steps.
+
+Step one. Each read before end of file returns the smaller of b and the bytes remaining. So there are q full reads, where q is the floor of n over b, then one partial read if b does not divide n. Together that is the ceiling of n over b reads that carry data.
+
+Step two. One more read returns zero and ends the loop: plus one.
+
+Step three. Each data-carrying read is followed by one write, since disk writes are not short: the ceiling of n over b writes. That ends the proof.
+
+The check, against TLPI section 13.1. With n equal to 10 to the 8, a hundred million bytes, and b equal to 1: 10 to the 8 reads and 10 to the 8 writes, plus the one final read. With b equal to 4096: the ceiling of 10 to the 8 over 4096 is 24,415 data calls of each kind. TLPI says "around 24,000".
+
+Six point three. Consequences of the model.
+
+The figure sketches T against the base-two logarithm of b, with tick marks at b equal to 1, 16, 256, 4 kibibytes and 64 kibibytes. The curve starts high and falls steeply, then flattens onto a dashed floor at n times c, labelled copy plus device. The curve is the shape of n over b times s, plus n times c. It is a shape only, not data.
+
+Four consequences.
+
+At b equal to 1, T is about n times the sum of s and c, dominated by s: a trap costs far more than copying a byte.
+
+Doubling b halves N, and with it the N times s term: big gains while N times s is much larger than n times c.
+
+Once N times s is much smaller than n times c, larger buffers stop helping. TLPI Table 13-1 shows the curve flattening near b equal to 4096 on its test system, where "near optimal performance is reached".
+
+A user-level buffer of B bytes lets B one-byte requests share one call. So N falls by a factor of B even if the program still asks byte by byte. That is what RIO, standard I O and the cache of part eight all do.
+
+The pitfall. The curve is a sketch of the model, not a measurement. Plot your own sweep in the lab, and say whether the page cache was warm or cold.
+
+Recap of part six. You should be able to write the cost model in words: calls times per-call overhead, plus bytes times per-byte cost. You should be able to derive the ceiling of n over b plus one reads and the ceiling of n over b writes for a copy loop, and check them on 10 to the 8 bytes with b equal to 4096. You should be able to explain why gains are large at small b and vanish once the per-byte term dominates. You should be able to say why a user-level buffer divides the number of calls by its size.
+
+Part seven. The kernel side.
+
+This part goes below the system call: the page cache for reads and for writes, durability with fsync and its relatives, readahead and hints, bypassing the cache with O direct, read versus mmap, and C plus plus streams on the same layers. Everything in it except the C plus plus streams is Linux behaviour described from TLPI and CS APP; this Windows machine cannot show it.
+
+Seven point one. The page cache: reads. TLPI section 13.1 and CS APP section 9.3.
+
+The figure stacks the user buffer above a dashed user-kernel line, then the page cache in DRAM, then the disk or SSD. On a hit, read is a copy from the page cache up into the user buffer. On a miss, the device first transfers the page into the page cache by DMA while the process sleeps.
+
+read and write do not touch the disk directly: they copy between a user buffer and the kernel's cache.
+
+On a miss, the kernel reads the page from the device first, and the process blocks.
+
+Later reads of that page, by any process, hit in DRAM.
+
+Since Linux 2.4 the "buffer cache" is part of the page cache, which also backs memory-mapped files; TLPI.
+
+It has no fixed size: it uses free memory and shrinks under pressure. This is section 9.3's "VM as a tool for caching", applied to files.
+
+Seven point two. The page cache: writes and write-back.
+
+A write of the three bytes a, b, c copies them into a cached page, marks the page dirty, and returns. In TLPI's words, section 13.1: "The system call is not synchronized with the disk operation".
+
+Another process reading those bytes gets them from the cache, so visibility is immediate.
+
+The kernel writes dirty pages back later: under memory pressure, or by age. TLPI, describing kernel 2.6, describes a kernel thread that flushes buffers that have been dirty for more than 30 seconds, set by the dirty expire centisecs setting under proc, sys, vm.
+
+This is fast, because write does not wait for the device; and efficient, because repeated writes to one page cost one device write.
+
+The key idea. A process crash after write: the data are safe, because the kernel has them. A power loss before write-back: the data are gone. Only the fsync family of calls closes that window.
+
+Seven point three. Durability: fsync, fdatasync, sync, O sync. TLPI section 13.3.
+
+Four mechanisms. fsync on a descriptor writes the data and all the metadata of that descriptor's file, then returns. fdatasync writes the data and only the metadata needed to read it back. sync, with no arguments, writes all the dirty buffers of the whole system. And opening a file with O sync, write only, makes every write behave like a write followed by an fsync.
+
+In the terms of SUSv3, the Single UNIX Specification version 3: synchronized I O file integrity is what fsync and O sync give; synchronized I O data integrity is what fdatasync and O dsync give. Data integrity skips metadata such as timestamps, but not a changed file size, because the size is needed to read the data back.
+
+fsync returns only after the transfer to the device, "or at least its cache", has completed.
+
+O sync makes every write wait for the device. TLPI Table 13-3 shows it raising the elapsed time by more than a factor of 1000 for 1-byte writes on its system. That number is TLPI's, from its machine. The advice: prefer large writes plus an occasional fsync.
+
+A new file also needs its directory entry made durable, by an fsync on the directory; that is question 9 of list L12.
+
+Seven point four. Readahead and posix fadvise. TLPI section 13.5.
+
+For sequential access, the kernel reads pages ahead of the requests, so the next read hits. Reverse and random patterns defeat it.
+
+posix fadvise takes a descriptor, an offset, a length and a piece of advice. It is a hint; it never changes the program's semantics. Four kinds of advice.
+
+POSIX FADV SEQUENTIAL: in TLPI's description of Linux, the readahead window is doubled from its default of 128 kilobytes.
+
+POSIX FADV RANDOM: readahead is disabled.
+
+POSIX FADV WILLNEED: start reading the range into the cache now.
+
+POSIX FADV DONTNEED: the cached pages of the range may be freed, dirty ones only once they are written.
+
+madvise gives the same kind of hints for a memory mapping.
+
+The pitfall. Hints are not guarantees. Under memory pressure, pages you asked for with WILLNEED can be evicted before you read them.
+
+Seven point five. Bypassing the cache: O direct. TLPI section 13.6.
+
+Opening a file read only with O direct, which is Linux-specific and needs the GNU source feature macro, makes transfers go straight between the user buffer and the device.
+
+The restrictions, otherwise the call fails with EINVAL: the buffer address, the file offset and the length must all be multiples of the block size, typically 512 bytes.
+
+It is not a speed trick. You lose readahead, the clustering of blocks, and the sharing of cached pages between processes. TLPI: "for most applications, using direct I O can considerably degrade performance."
+
+Who uses it: databases that run their own cache and do not want the kernel to cache the same data twice.
+
+Mixing O direct and cached access to one file gives no coherency between the two.
+
+Seven point six. read versus mmap. CS APP section 9.8, and question 10 of list L12.
+
+Compare the two in seven dimensions. In each, first read into a buffer, then mmap of the file.
+
+First, copies. read copies from the page cache into the user buffer. mmap makes none: the page-cache pages are mapped into the address space.
+
+Second, the per-access cost. read pays a system call per refill. mmap pays a page fault per page, the first time it is touched.
+
+Third, setup and teardown. read has none. mmap needs the mmap and munmap calls, plus page-table and TLB work.
+
+Fourth, what it works on. read works on files, pipes, sockets and terminals. mmap works on regular, seekable files only.
+
+Fifth, random access. read needs an lseek and a read per jump. mmap needs only pointer arithmetic.
+
+Sixth, errors. read reports them as a return value of minus one. mmap reports them as the signal SIGBUS if the file shrinks underneath the mapping.
+
+Seventh, the empty file. read returns zero. An mmap of length zero fails with EINVAL.
+
+CS APP Practice Problem 9.5, mmapcopy, maps a file and writes it to standard output. Question 10 of list L12 adds the empty-file case and a short-write loop. This is Linux only: MinGW has no sys mman header.
+
+Which wins depends on the file size, the access pattern and the cache state: an experiment, not a rule.
+
+Seven point seven. C plus plus streams sit on the same layers.
+
+The example program counts the lines of standard input. Its order of operations. First, turn off synchronization with C standard I O, so that the C plus plus streams can buffer independently. Second, untie standard input from standard output, so that output is not flushed before every read of input. Then read lines one by one with getline into a standard string, incrementing a counter for each. Finally print the count followed by a newline character, not by endl. The comment in the code makes the point: a newline character does not flush; endl does.
+
+By default, the standard streams are synchronized with C standard I O, so that mixed output stays in order. That can force them to give up their own buffering.
+
+endl is a newline plus a flush. Inside a loop, it turns buffered output back into one write per line.
+
+The file buffer class, the standard filebuf, is the C plus plus user-level buffer. Guntheroth's Optimized C plus plus, chapter 11, covers stream performance.
+
+Recap of part seven. You should be able to describe a read hit and a read miss in the page cache. You should be able to say what a write does to a page, when write-back happens, and what a process crash and a power loss each lose. You should be able to distinguish fsync, fdatasync, sync and O sync, and file integrity from data integrity. You should be able to describe readahead and the four posix fadvise hints, and say why hints are not guarantees. You should be able to state O direct's alignment restrictions and why it usually slows programs down. You should be able to compare read and mmap in seven dimensions. You should be able to say what turning off synchronization, untying, and avoiding endl each change for C plus plus streams.
+
+Part eight. Caching I O: a single-slot cache.
+
+This part builds the core of the lab: a small standard I O library with a cache of one slot. It covers the task, the design and its invariant, reading through the slot with a proof that the invariant holds, writing through the slot, seeking with aligned refills, and how access patterns behave.
+
+Eight point one. The task: io 61, a faster standard I O. CS 61 Problem Set 5.
+
+The library has functions such as io 61 read c, io 61 read, io 61 write c, io 61 write, io 61 seek, io 61 flush and io 61 close: a small standard I O on top of read, write and lseek. The exact names and signatures are in the handout.
+
+The starting code is correct but slow: one system call per byte. The handout's test programs read and write in many patterns, sequential, reverse, strided and random, and performance is compared with real standard I O.
+
+A single-slot cache is one buffer holding one contiguous range of the file, named by its file offset: a cache with one line. Class 8's vocabulary applies: tag, hit, miss, fill and write-back.
+
+Optional extras: mmap for seekable files, and prefetching for predictable strides.
+
+The key idea. The same ideas as the CPU cache: a hit costs a load, a miss costs a fill, and the access pattern decides the hit rate.
+
+Eight point two. Designing a single-slot cache.
+
+The figure draws the file as a line of offsets, with marks at 0, 4096 and 8192. Above the stretch from 4096 to 8192 sits the slot, the buffer c buf. Its left edge is labelled tag. Its first part is shaded as consumed, ending at a mark labelled pos tag. A little before 8192 is a mark labelled end tag, and the bytes from end tag to the end of the slot are grey, not valid.
+
+The three fields. tag is the file offset of the first byte of c buf. end tag is one past the last valid byte. pos tag is the next byte the program will read or write.
+
+The invariant, in two clauses. First, the order clause: tag is less than or equal to pos tag, which is less than or equal to end tag, which is less than or equal to tag plus the buffer size. Second, the content clause: the bytes of c buf from index zero up to, but not including, end tag minus tag, equal the file bytes from tag up to, but not including, end tag. For writes: they will equal them after the flush.
+
+A read hits if pos tag is less than end tag; otherwise refill the slot with one read.
+
+For writes, the bytes of c buf from index zero up to, but not including, pos tag minus tag hold bytes not yet given to the kernel.
+
+Eight point three. Reading through the slot.
+
+The structure io 61 file holds a descriptor; a constant buffer size of 4096; the buffer c buf of that size; and three file offsets, tag, pos tag and end tag, all starting at zero.
+
+The routine io 61 read c takes a file and returns the next byte or EOF. Its order of operations. If pos tag equals end tag, it is a miss, so refill the slot: set tag to pos tag; call read on the descriptor for a whole buffer, repeating the call while it fails with EINTR; if the result is zero or negative, return EOF, since zero means end of file and a negative value means an error; otherwise set end tag to tag plus the count. Then, hit or refilled, take the byte at index pos tag minus tag in c buf, increment pos tag, and return the byte. A hit makes no system call.
+
+This sketch was compiled and tested here, as the io 61 sketch program, with g plus plus 15.2. The field names are this class's; the problem set defines its own io 61 file. A block io 61 read should copy whole runs with memcpy, not loop on read c.
+
+A note on the rules file. Its sketch of the same routine refills by setting tag to the old end tag and filling the slot with the looping read n, rather than with a single read retried on EINTR. Both keep the invariant; this narration follows the deck.
+
+Eight point four. Proposition: why read c keeps the invariant.
+
+The proposition. If the invariant holds before io 61 read c, it holds after, and the byte returned is the file byte at the old pos tag.
+
+The proof, in three steps.
+
+Step one, a hit, where pos tag is less than end tag. The byte at file offset pos tag is c buf at index pos tag minus tag, by the content clause of the invariant. Incrementing pos tag keeps pos tag less than or equal to end tag.
+
+Step two, a miss, where pos tag equals end tag. The kernel's position equals end tag, because every refill so far read exactly up to it. Set tag to pos tag. read returns n bytes, n at most the buffer size, starting from that offset. So setting end tag to tag plus n satisfies end tag less than or equal to tag plus the buffer size, and satisfies the content clause.
+
+Step three. If n is at least 1, we are now in the hit case of step one. If n is zero, end of file, or minus one, an error, nothing was consumed and the state is unchanged except tag, which now equals pos tag, which equals end tag. That ends the proof.
+
+The count. Reading S bytes forward from offset zero costs the ceiling of S over 4096, plus one, calls. Observed: with S equal to 10,000, the program printed "forward: 10000 bytes, 4 read() calls, last one returns 0, ok". The ceiling of 10,000 over 4096 is 3, plus one is 4.
+
+Eight point five. Writing through the slot.
+
+The routine io 61 flush writes the bytes of c buf from index zero up to, but not including, pos tag minus tag. Its order of operations. Set the bytes done to zero and the length to pos tag minus tag. While done is less than the length: call write for the remaining bytes, from c buf plus done. If write returns a negative value, retry on EINTR and otherwise return minus one. Otherwise add the count to done; short writes are legal, which is why it loops. After the loop, set tag and end tag to pos tag, so the slot is empty again, and return zero.
+
+The routine io 61 write c takes a file and a byte. If the slot is full, meaning pos tag minus tag equals the buffer size, it flushes first, and returns minus one if the flush fails. Then it stores the byte at index pos tag minus tag, increments pos tag, sets end tag to the new pos tag, and returns zero.
+
+Observed: 10,000 write c calls, and the program printed "wrote 10000 bytes with 3 write() calls": two full slots of 4096 bytes, then the flush before close, which carried the remaining 1808 bytes.
+
+io 61 close must flush before it calls close. Forgetting it loses the tail of every output file.
+
+Eight point six. Seeking: aligned refills.
+
+The routine io 61 seek, in read mode, takes a file and a target position, pos. Its order of operations. First, if pos is at least tag and less than end tag, it is a hit: set pos tag to pos and return zero, with no system call. Otherwise, compute t, the start of the aligned block that holds pos: pos minus the remainder of pos divided by the buffer size. Call lseek to t, from the start, and return minus one if it does not return t. Call read for a whole buffer. If read failed, or if pos lies beyond t plus the count read, return minus one. Otherwise set tag to t, end tag to t plus the count, and pos tag to pos, and return zero.
+
+Why the alignment. The naive version empties the slot at pos, so that the slot starts exactly at the target. Reading backwards then refills on every byte, because the next byte wanted is always just below the slot.
+
+Aligning tag to a multiple of the buffer size makes the slot cover the bytes before pos too. Observed: reading the 10,000-byte file backwards with seek and read c, the program printed "3 read() calls, ok".
+
+In write mode, flush before moving, or the dirty bytes land at the wrong offset.
+
+Eight point seven. Access patterns and the slot.
+
+Compare a slot placed at pos, the naive policy, with an aligned slot, across five patterns.
+
+Sequential forward: one read per buffer-size bytes under the naive policy; the same under the aligned one.
+
+Reverse, byte by byte: one read per byte under the naive policy; one read per buffer-size bytes under the aligned one.
+
+Strided, with a stride smaller than the buffer size: several hits per fill under the naive policy; several hits per fill and no overlap between fills under the aligned one.
+
+Strided, with a stride at least the buffer size: one miss per access under both; prefetching could help.
+
+Random over a large file: mostly misses under both; use mmap, or accept it.
+
+Three further points. Aligned refills also coincide with page-cache pages and file-system blocks, so each read touches whole pages once; worked example 3 counts them. The kernel's readahead follows forward sequential access, but your slot can follow other patterns, because you see the program's requests. And mmap removes the slot altogether for seekable files: the page cache is the cache.
+
+The key idea. Your slot saves system calls; the page cache saves device accesses. They solve the same problem one layer apart.
+
+Recap of part eight. You should be able to state the io 61 task and why the starting code is slow. You should be able to define tag, pos tag and end tag and state both clauses of the invariant. You should be able to describe read c, flush, write c and seek as orders of operations. You should be able to prove that read c keeps the invariant, in its three cases. You should be able to predict 4 reads forward, 3 writes, and 3 reads backward with aligned refills, for 10,000 bytes and a 4096-byte slot. You should be able to say which access patterns the aligned slot helps and which it cannot.

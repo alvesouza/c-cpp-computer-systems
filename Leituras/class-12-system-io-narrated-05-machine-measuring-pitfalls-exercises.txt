@@ -1,0 +1,315 @@
+Class 12. System-Level I O and Caching I O. File 5 of 6: Part ten, what this machine can show; Part eleven, measuring and testing; Part twelve, pitfalls; Part thirteen, the in-class exercises; and Part fourteen, the wrap-up.
+
+Math is spoken, code and shell commands are described as the order of operations and never read, and hexadecimal values are spelled in words. This deck quotes no timings, only exact system-call counts; programs were run on this course's Windows machine with MSYS2 mingw64 GCC 15.2 and are quoted exactly as printed, while fsync, O direct, mmap, the Linux page cache and strace are described from CS APP, Kerrisk and APUE.
+
+Part ten. What this machine can show.
+
+This part says what the course's Windows machine can and cannot run, then shows three experiments that it can: a buffer-size sweep, the moments when standard I O calls write, and text mode rewriting bytes.
+
+Ten point one. Unix I O yes, the POSIX extras no.
+
+The machine runs MSYS2 mingw64 GCC 15.2 on Windows, with the msvcrt C runtime. It provides open, read, write, lseek, close, dup and dup2, through the unistd header and the io header with its underscore-prefixed versions; underscore pipe; underscore commit; stat; an emulated dirent header; and C standard I O.
+
+What the compiler printed, observed. A program calling fsync fails with an error: implicit declaration of the function fsync. A program using O sync fails: O sync undeclared. A program including sys mman fails with a fatal error: no such file or directory. And a program printing type sizes prints: long 4, size t 8, s size t 8, off t 4, st size 4. Built with the file offset bits macro set to 64, it prints: long 4, size t 8, s size t 8, off t 8, st size 8.
+
+So, three consequences. System-call counts, buffer-size sweeps, standard I O buffering and short counts are observed here, in the next frames. fsync, O sync, O direct, posix fadvise, mmap, the Linux page cache and strace are described from CS APP, TLPI and APUE, not observed; the lab runs on Linux, meaning WSL2 on a Linux file system, a virtual machine, or the CS 61 Docker image. And off t is 4 bytes by default here, so offsets above 2 gibibytes overflow unless you build with the file offset bits macro set to 64; TLPI section 5.10 covers the same issue on 32-bit Linux.
+
+Ten point two. A buffer-size sweep: counts, not times.
+
+The experiment, the buffer sweep program, copies a 1,000,000-byte file with read and write of b bytes, with counters wrapping both calls. The real output, row by row, giving b, the reads, the writes, the bytes, and whether the copy is correct.
+
+b equal to 1: 1,000,001 reads, 1,000,000 writes, 1,000,000 bytes, copy ok.
+
+b equal to 4: 250,001 reads, 250,000 writes, 1,000,000 bytes, ok.
+
+b equal to 16: 62,501 reads, 62,500 writes, 1,000,000 bytes, ok.
+
+b equal to 64: 15,626 reads, 15,625 writes, 1,000,000 bytes, ok.
+
+b equal to 256: 3908 reads, 3907 writes, 1,000,000 bytes, ok.
+
+b equal to 1024: 978 reads, 977 writes, 1,000,000 bytes, ok.
+
+b equal to 4096: 246 reads, 245 writes, 1,000,000 bytes, ok.
+
+b equal to 16,384: 63 reads, 62 writes, 1,000,000 bytes, ok.
+
+b equal to 65,536: 17 reads, 16 writes, 1,000,000 bytes, ok.
+
+Every row matches the proposition of part six: reads equal the ceiling of 10 to the 6 over b, plus one, and writes equal the ceiling of 10 to the 6 over b. For example, with b equal to 256, 10 to the 6 over 256 is 3906.25, whose ceiling is 3907.
+
+From b equal to 1 to b equal to 4096, the calls fall by a factor of about 4000; from 4096 to 65,536 they fall by only 229 calls.
+
+Turning this into time needs a timer, repeated runs and a stated cache state: that is the lab's job. Expect TLPI's shape, big gains and then a plateau, not its numbers.
+
+What the counts cannot show: the time spent copying, and on the device.
+
+Ten point three. When does standard I O call write?
+
+The experiment, the stdio buf program. Write bytes one fputc at a time, with a newline every tenth byte, and after each call watch the file size through a second descriptor, by an lseek to the end on that descriptor. The real output, case by case.
+
+The default, fopen in binary write mode: after byte 4097 the size is 4096; after byte 8193 it is 8192; after fclose it is 10,000.
+
+Fully buffered with a 100-byte buffer: after byte 101, 100; after 201, 200; after 301, 300; after fclose, 1000.
+
+Line buffered with a 100-byte buffer: after byte 101, 100; after 201, 200; after 301, 300; after fclose, 1000.
+
+Unbuffered: after byte 1, 1; after 2, 2; after 3, 3; after fclose, 1000.
+
+After one fgetc, which returned the character x: the descriptor's offset is 1000.
+
+And BUFSIZ is 512.
+
+Three lessons. First, the default file buffer here is 4096 bytes: the kernel sees nothing until the 4097th byte. BUFSIZ is 512, but it is not the buffer size.
+
+Second, line buffering behaved exactly like full buffering: newlines did not flush. Microsoft documents that line buffering is the same as full buffering on Win32; glibc flushes at each newline, per TLPI. Portable code calls fflush.
+
+Third, one fgetc on the 1000-byte file moved the descriptor to 1000: standard I O asked for a whole buffer and got a short count.
+
+Ten point four. Text mode rewrites your bytes.
+
+The text mode program writes the same 4 bytes, a, newline, b, newline, four ways. Through fopen in text write mode. Through fopen in binary write mode. Through a raw open, write only, create and truncate, with mode 644 in octal, followed by write. And through a raw open with the same flags plus O binary, followed by write. Then it reads each file's size with stat.
+
+The real output: the 4 bytes became 6 with fopen in text mode, 4 with fopen in binary mode, 6 with plain open, and 4 with open plus O binary.
+
+A dump of the plain-open file, character by character, shows: a, carriage return, newline, b, carriage return, newline.
+
+What it shows. The Windows C runtime opens in text mode by default, even with raw open: a write of 4 bytes put 6 in the file.
+
+So binary data gets corrupted, byte counts stop matching file offsets, and lseek arithmetic breaks.
+
+The fix: the "rb" and "wb" modes for fopen, and the O binary flag for open. Every program in this deck and in the list's check folder does this. POSIX has no text mode, so there O binary is defined as zero.
+
+CS APP's aside on end-of-line indicators is the same problem seen from Linux.
+
+Recap of part ten. You should be able to say what this machine provides, what fails to compile, and why off t matters here. You should be able to read the sweep table and check any row against the ceiling formula. You should be able to explain the 4096-byte default buffer, the line-buffering surprise on this runtime, and the short count behind one fgetc. You should be able to explain text mode, its effect on byte counts, and the fix.
+
+Part eleven. Measuring and testing.
+
+This part covers how to count system calls on Linux, how to time I O honestly, and how to test durability. The tools are described; this Windows machine does not run them. As stated at the start, this deck quotes no timings.
+
+Eleven point one. Counting system calls, on Linux, described.
+
+Four tools. strace with the counting option prints a summary of calls and errors per system call, here run on the io 61 cat program with its output discarded to the null device. strace with a trace filter for read and write, writing to a log file, records every read and write with its size and return value. ltrace with the counting option counts library calls, such as fgetc and fwrite, on the standard I O cat program. And the time program with its verbose option reports page faults and context switches.
+
+strace's count tables give the reads and writes per program: compare your io 61 build with the standard I O build of the same test, which is lab task 4. Predict the counts first with the ceiling of n over b, plus one.
+
+strace with a trace filter shows the sizes: a standard I O program's reads come in buffer-sized chunks, and short counts and EINTR are visible.
+
+strace itself slows every system call a lot: use it for counts and patterns, never for timing.
+
+On this machine, wrap read and write in counting functions, as the buffer sweep and rio count programs do. That is portable, but blind to calls made inside the C library.
+
+Eleven point two. Timing I O: method and threats.
+
+The sweep. For b equal to 1, 2, 4, and so on up to 2 to the 20, copy a large file; time it with clock gettime on the monotonic clock; take the median of at least 5 runs; and report the elapsed, user and system times, in the format of TLPI Table 13-1. TLPI Exercise 13-1 asks exactly this.
+
+Warm versus cold page cache. A second run reads from DRAM. Cold runs need the cache emptied. TLPI unmounted and remounted the file system between runs. On Linux, as root, run sync and then write 3 to drop caches under proc, sys, vm; or call posix fadvise with DONTNEED on the file.
+
+Writes lie. write returns before the device is touched, so a "write benchmark" without fsync measures memory copies; compare TLPI Table 13-2 with Table 13-1.
+
+Other threats: a file smaller than the cache's readahead; output to a terminal, which is slow, versus to the null device; WSL2's mount of the Windows drive, which adds Windows file-system overhead; the CPU frequency; and other processes doing I O.
+
+The pitfall. Report I O numbers only with the machine, the file system, the file size, the buffer size, the cache state, and how many runs. This deck quotes none.
+
+Eleven point three. Testing durability, described.
+
+What a test can check: that the program calls fflush and then fsync, and fsync on the directory for new files, before it reports success. strace, filtered to fsync, fdatasync and rename, shows the order.
+
+The process crash test. Kill the process with signal 9 right after write returns: the data must be in the file, because they are in the page cache. Data still in a standard I O buffer are lost, and that is what this test catches.
+
+The power-loss test. Only a real power cut, or a virtual machine or block-device layer that drops un-synced writes, shows what fsync saved. It is not reproducible on a laptop by a program.
+
+The atomic replace pattern. Write a temporary file; fsync it; rename it over the real name; then fsync the directory. Readers see the old file or the new one, never half of it.
+
+The cost. Measure with and without fsync, per record versus per batch. TLPI Exercise 13-1, part b, asks for the O sync version.
+
+Recap of part eleven. You should be able to say what each counting tool shows and why strace must never be used for timing. You should be able to describe an honest timing sweep and name its threats, cold versus warm cache first. You should be able to list the seven things every reported I O number needs. You should be able to say what a crash test can catch, what only a power-cut test can show, and the four steps of the atomic replace pattern.
+
+Part twelve. Pitfalls and misconceptions.
+
+The deck groups them in three frames: return values, buffers and layers, and the kernel side.
+
+Twelve point one. Pitfalls: return values.
+
+Treating a short count as end of file or as an error. Only zero is end of file; only minus one is an error. Loop, as rio read n and rio write n do.
+
+Ignoring EINTR when signal handlers are installed without the SA restart flag; class 11.
+
+Storing getchar's result in a char. EOF does not fit in a char, and the loop never ends where char is unsigned; in-class exercise 3.
+
+Looping while not feof. feof becomes true only after a read has failed, so the last item is processed twice. Test the read's return value instead.
+
+Ignoring the results of close and fclose: on some file systems a write error is first reported there.
+
+Using int for sizes and offsets. Use size t, s size t and off t, and on this machine build with the file offset bits macro set to 64.
+
+Twelve point two. Pitfalls: buffers and layers.
+
+Mixing layers on one descriptor: printf with a direct write to descriptor 1, or fread with read. The order breaks and data are skipped. Call fflush at every switch, or use one layer.
+
+Losing the tail: not flushing on close, in io 61 close, or calling underscore exit with standard I O data pending.
+
+A stale slot after a seek: a seek outside the slot must refill it or empty it; in write mode, flush before moving.
+
+Mixing buffered and unbuffered RIO, such as rio read line b and then rio read n, on one descriptor: the bytes in the rio t buffer are skipped.
+
+Using scanf or rio read line b on binary data; CS APP guideline G2.
+
+Text mode on Windows: the newline becomes a carriage return and a newline unless you use the "b" mode or O binary.
+
+The pitfall that closes the frame. An invariant you never check is an invariant you will break. Assert that tag is at most pos tag, which is at most end tag, which is at most tag plus the buffer size, at the top of every io 61 function while debugging.
+
+Twelve point three. Pitfalls and misconceptions: the kernel side.
+
+"write returned, so it is on disk." It is in the page cache. Durable needs fsync or fdatasync, and the directory for new files.
+
+"fsync is enough." Not if data still sit in a standard I O buffer: fflush first.
+
+"O direct is faster." Usually slower: no readahead, no shared cache; TLPI section 13.6.
+
+"mmap is always faster than read." It trades copies for page faults and TLB work; measure.
+
+"Bigger buffers are always better." Past a few pages the copy and device terms dominate; huge buffers waste memory and cache.
+
+Benchmarking with a warm page cache and reporting it as disk speed; or comparing io 61 warm against standard I O cold.
+
+mmap of an empty file, which fails with EINVAL, or of a file that shrinks underneath, which raises SIGBUS.
+
+Recap of part twelve. You should be able to name, for each of the three groups, the mistake and its correction: the return-value mistakes, the layer-mixing mistakes, and the beliefs about write, fsync, O direct, mmap and buffer size.
+
+Part thirteen. The in-class exercises.
+
+Four exercises. Each is asked, then you pause, then the answer is given with its reasoning.
+
+Thirteen point one. Exercise 1. CS APP Practice Problem 10.1 and Homework Problem 10.6; question 1 of list L12. The book's question, on pages 931 and 950: "What is the output of the following program?"
+
+Practice Problem 10.1, described. The program opens foo dot t x t read only, getting fd1; closes fd1; opens baz dot t x t read only, getting fd2; and prints "fd2 equals" and the value of fd2.
+
+Homework Problem 10.6, described. The program opens foo dot t x t, getting fd1, and keeps it open; opens bar dot t x t, getting fd2; closes fd2; opens baz dot t x t, storing the result in fd2 again; and prints "fd2 equals" and its value.
+
+Both use the CS APP wrappers with capital letters, Open and Close, which exit on error.
+
+Pause here and give both outputs before you go on.
+
+The answer: fd2 equals 3 for 10.1, and fd2 equals 4 for 10.6.
+
+Step one. A process starts with 0, 1 and 2 open, and open returns the lowest descriptor not open.
+
+Step two, problem 10.1. foo gets 3; Close frees 3; baz gets 3 again. So fd2 equals 3, which agrees with the book, page 951.
+
+Step three, problem 10.6. foo gets 3 and stays open; bar gets 4; Close frees 4; baz gets 4. So fd2 equals 4.
+
+Observed on this machine: the check programs for 10.1 and for 10.6, written with plain open and close, print exactly these lines.
+
+Why it matters: the shell's redirection code, from class 11, relies on this rule. Close descriptor 1, and the next open returns 1.
+
+Thirteen point two. Exercise 2. CS APP Practice Problem 10.5; question 3 of list L12. The question, page 946: "Assuming that the disk file foobar.txt consists of the six ASCII characters foobar, what is the output of the following program?"
+
+The program, described. Open foobar dot t x t read only, getting fd1. Open it again read only, getting fd2. Read one byte through fd2 into the character c. Call Dup2 with fd2 as the source and fd1 as the target. Read one byte through fd1 into c. Print "c equals" and the character.
+
+Pause here and give the character before you go on.
+
+The answer: c equals o.
+
+Step one. Two opens make two open-file entries, both at position zero.
+
+Step two. Reading through fd2 reads f; fd2's entry moves to position 1; fd1's stays at zero.
+
+Step three. Dup2 of fd2 onto fd1 closes fd1's entry, whose reference count drops to zero so it is freed, and makes slot fd1 point to fd2's entry, whose reference count becomes 2.
+
+Step four. Reading through fd1 reads at the shared position 1: o.
+
+This agrees with the book, page 952, and the check program for 10.5 prints "c equals o" here. Without the Dup2 the answer would be c equals f: that is Practice Problem 10.2.
+
+Thirteen point three. Exercise 3. APUE Exercise 5.4; question 6 of list L12. The source is Stevens and Rago, APUE third edition, chapter 5, Exercise 5.4, page 175, with the answer in Appendix C, page 913.
+
+The question: "The following code works correctly on some machines, but not on others. What could be the problem?"
+
+The program, described. It declares a variable c of type char. Then, in a loop, it calls getchar, stores the result in c, and compares c with EOF; while they differ, it calls putchar on c.
+
+The hint: what type does getchar return, and what values can it take?
+
+Pause here and find the problem before you go on.
+
+The answer: c must be an int.
+
+Step one. getchar returns an int: a byte from 0 to 255, or EOF, which is negative, minus one in practice. A char cannot hold all 257 values.
+
+Step two. With a signed char, as on x86, EOF becomes minus one and compares equal, so the loop stops. But a real input byte of value hex F F, 255, also becomes minus one and stops the loop early.
+
+Step three. With an unsigned char, as on AArch64 Linux or PowerPC, EOF becomes 255, and 255 never equals minus one: an endless loop printing the byte hex F F.
+
+Observed here, with the check program for APUE 5.4. Built normally, it echoes its input and stops. Built with the option that makes char unsigned, GCC warns "comparison is always true due to limited range of data type", under its type-limits warning, and the program writes hello and then endless bytes of hex F F, until the check kills it. This agrees with Appendix C.
+
+Thirteen point four. Exercise 4. APUE Exercise 3.6; question 5 of list L12. The source is Stevens and Rago, APUE third edition, chapter 3, Exercise 3.6, page 91, with the answer in Appendix C, page 908.
+
+The question: "If you open a file for read-write with the append flag, can you still read from anywhere in the file using lseek? Can you use lseek to replace existing data in the file? Write a program to verify this."
+
+The plan for the program. Create a file holding the ten letters a through j. Reopen it for reading and writing with O append. lseek to offset 4 and read 3 bytes. lseek to offset zero and write the two letters X Y. Print the offset and the file. Predict all three lines.
+
+Pause here and predict the three lines before you go on.
+
+The answer: read anywhere, write only at the end. Observed with the check program for APUE 3.6, three lines. Read at offset 4: "efg". Offset after write: 12. File: "abcdefghijXY".
+
+O append is a status flag of the open-file entry, and it changes only write: before every write, the position is set to the end of the file, atomically with the write.
+
+Reads use the position set by lseek, so reading anywhere works. A write after an lseek to zero still lands at the end, and leaves the offset there: 10 bytes plus 2 makes 12.
+
+So yes to the first question, and no to the second. This agrees with Appendix C.
+
+The caveat. The Windows C runtime emulates O append with a seek before each write, in user space. On Linux the kernel does it atomically, which is what makes concurrent appenders safe; TLPI Exercise 5-3.
+
+Recap of part thirteen. You should be able to apply the lowest-descriptor rule to any sequence of opens and closes. You should be able to trace positions through two opens and a dup2. You should be able to explain why getchar's result needs an int, on signed and on unsigned char. You should be able to say what O append does and does not change, and predict the three lines of exercise 4.
+
+Part fourteen. Wrap-up.
+
+This part gives the lab brief, the readings, the self-check questions, the summary and a preview of the next class.
+
+Fourteen point one. The lab brief.
+
+Lab 12 lives in the lab folder for system I O. It runs on Linux: WSL2 on a Linux file system, a virtual machine, or the CS 61 Docker image.
+
+The main task is CS 61 Problem Set 5, Stdio: io 61, a buffered I O library with a single-slot cache, built in order for reads, then writes, then seeks, forward, reverse and strided; optional mmap and prefetching; and a performance leaderboard. The handout is the Stdio page on the CS 61 site for 2026.
+
+The equivalent is Brown CSCI 0300 Project 3, Caching I O. Optional: CS APP chapter 11 and the CMU Proxy Lab, which prepare class 14.
+
+For each benchmark, time io 61 against the standard I O build, and count the system calls of both with strace.
+
+The measurable output. All correctness tests pass, with the command and the count recorded. Per benchmark, the time ratio of io 61 over standard I O, as the median of 5 runs with a warm page cache for both, and the ratio of system-call counts. The target is a time ratio of at most 1 on the sequential benchmarks. The deliverables are the io 61 source file and a results file.
+
+Fourteen point two. Readings.
+
+The main reading is CS APP third edition, chapter 10, System-Level I O, sections 10.1 to 10.12, with section 10.5 on Rio and section 10.10 on standard I O. The rest are named in the reading route among the support parts.
+
+Fourteen point three. Self-check questions.
+
+The deck closes with eight questions. They are asked here, and answered in the self-test among the support parts. One, name three situations in which read returns a short count in a correct program. Two, how many read calls does copying an n-byte file with a b-byte buffer make, and why the plus one? Three, why can rio read line b and rio read n b be mixed on one descriptor, but not rio read line b and rio read n? Four, which calls share a file position: two opens, dup, fork? Five, why does running the program with output redirected to a file reorder printf and write output, and what changes on this machine's C runtime with line buffering? Six, state the invariants of a single-slot cache; how should the tag be aligned for backward reading? Seven, what does a successful write guarantee about durability, and what do fflush, fsync and fdatasync add? Eight, when would you expect mmap to lose to read, and when is O direct appropriate?
+
+Fourteen point four. Summary.
+
+Unix I O is a handful of calls on descriptors; each pays a fixed system-call cost and may return a short count. Loop, as RIO does.
+
+The number of calls is computable: the ceiling of n over b, plus one, reads. Buffering, by RIO, by standard I O or by your slot, divides it by the buffer size.
+
+The position lives in the open-file entry: dup and fork share it; a second open does not.
+
+Standard I O's flush rules decide when data reach the kernel; the page cache decides when they reach the device; fsync makes them durable.
+
+A single-slot cache is a tag, a position and an end under one invariant; aligned refills make reverse and strided access cheap.
+
+Measure counts first, which are exact; then times, with the cache state stated.
+
+Fourteen point five. Next class: C plus plus templates and the STL.
+
+Back to C plus plus: template instantiation and its cost in compile time and code size, and constraining templates with concepts.
+
+The STL with a cost model: the memory layout of vector, deque, list, map and unordered map, and why a linear scan of a vector often wins; class 8 revisited.
+
+Smart pointers and lambdas as the compiler sees them.
+
+Today's buffers reappear: the standard vector is a growable buffer, with geometric growth, reallocation and iterator invalidation. The lab builds a small vector with a fixed inline capacity of N elements of type T.
+
+To prepare, read the rules file for class 13, on C plus plus templates and the STL, which points to Stroustrup, A Tour of C plus plus, second edition, chapters 6 to 13.
+
+Recap of part fourteen. You should be able to state the lab's measurable output: correctness tests passed, time ratios and system-call-count ratios against standard I O, with a target of at most 1 on sequential benchmarks. You should be able to give the six lines of the summary from memory.

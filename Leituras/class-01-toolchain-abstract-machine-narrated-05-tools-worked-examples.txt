@@ -1,0 +1,261 @@
+Class 01. The C Toolchain and the C Abstract Machine. File 5 of 7: Parts seven and eight: the daily tools, and the five worked examples from list L01.
+
+This is one file of the deep listening version of class 01, built from the final class 01 deck, the unit rules file and list L01. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Hexadecimal values are spelled in words after the word hex only where the value is the point. Every listing and tool output comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, where long is 4 bytes; Linux behaviour is labelled typical Linux. The class quotes no timings; CS APP's orders of magnitude are the book's, not measurements. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part seven. The daily tools: build flags, warnings, the warnings that need the optimiser, make, CMake with its target properties, and gdb.
+
+Seven point one. Build flags you should use every day.
+
+The deck gives two command lines, described here as the order of what they ask for.
+
+The development build, for Linux or clang: the C 17 standard; the warning groups wall, extra and pedantic; debug information with dash g; optimisation level one; the address and undefined-behaviour sanitizers; and the option that keeps the frame pointer, so that stack traces are reliable. The release-style build: the same standard and warnings, debug information, and optimisation level two.
+
+A note on the sources: the unit rules file gives a single recommended line with debug information at optimisation level two; the deck separates the development build, at level one with sanitizers, from the release-style build at level two. This narration follows the deck.
+
+Four points from the deck. First, the wall and extra groups catch implicit declarations, sign comparisons and format mismatches. Treat new warnings as bugs: make them errors with dash capital W error in continuous integration, not while exploring. Second, dash g adds DWARF debug information, line numbers and variable names for gdb; it does not change the generated code. Third, the sanitizers for address and undefined behaviour add run-time checks for memory errors and many kinds of undefined behaviour, Class 03; they are not for release builds. Fourth, MSYS2's MinGW gcc ships no address-sanitizer or undefined-behaviour-sanitizer libraries: the link fails with "cannot find lasan". Use Linux or WSL2, or the trap mode shown in Part nine.
+
+Why optimisation level one for the sanitizer build? The deck does not argue it, but the two reasons follow from what you have heard. Level zero hides the warnings that need flow analysis, as the next frames show; and level two can fold away code before the sanitizer instruments it, as Part nine shows with gt. Level one is a compromise that keeps most code recognisable while still running the middle end.
+
+Seven point two. Warnings in practice: what wall and extra find.
+
+The deck's file warn dot c has three short functions. seq, from Part six: assign i plus plus plus 1 to i. fmt, which takes a string, stores its length, a size t, in n, and prints n with percent d. And cmp, which takes an int a and an unsigned b and returns whether a is less than b.
+
+With the C 17 standard and the wall and extra groups, gcc reports three warnings. At line 4: "operation on i may be undefined", under the sequence-point warning. At line 8: "format percent d expects argument of type int, but argument 2 has type size t", which on this machine is "long long unsigned int", under the format warning. At line 11: "comparison of integer expressions of different signedness: int and unsigned int", under the sign-compare warning.
+
+Two observations from the deck. Without any warning option, gcc reports nothing at all for this file. And each warning is a real bug: the first is undefined behaviour; the second, a wrong format, is undefined behaviour too; and the third makes minus 1 less than 1u false.
+
+The third bug from first principles, a foundational example computed by the script. When an int meets an unsigned int in a comparison, the usual arithmetic conversions convert the int to unsigned. Minus 1 converted to a 32-bit unsigned is reduced modulo 2 to the 32: 2 to the 32 minus 1, which is 4294967295, UINT MAX. And 4294967295 is not less than 1. So cmp of minus 1 and 1 returns 0, false, although every human reads "minus 1 is less than 1" as true. Class 02 derives the conversion rule.
+
+The second bug from first principles. On this machine size t is 8 bytes, a long long unsigned, while percent d tells printf to fetch a 4-byte int. printf has no way to know the types of its variable arguments; it trusts the format string. Fetching an argument as the wrong type is undefined behaviour. Often it prints the right number for small values, which is why the bug survives; the fix is percent z u, the format made for size t.
+
+Seven point three. Some warnings need the optimiser.
+
+The deck's file uninit dot c declares an external function ext taking an int. Then two functions. maybe takes an int c, declares an int x without initialising it, sets x to ext of c only if c is non-zero, and then returns ext of x. never declares an int y without initialising it and returns y plus 1.
+
+With wall and extra, at optimisation level zero gcc reports one warning: at line 12, "y is used uninitialized". At optimisation level two it reports two: the same one about y, and at line 7, "x may be used uninitialized", the maybe-uninitialized warning.
+
+The deck's reading. maybe is only diagnosed at level two, because the path analysis runs in the optimising middle end. So compile at level zero and at level two in continuous integration.
+
+Why the difference between "is used" and "may be used"? In never, every path reads y before writing it: the bug is certain, and even a cheap analysis sees it. In maybe, the path where c is non-zero is fine, and only the path where c is zero reads x uninitialised. Telling the two paths apart needs the control-flow analysis of the middle end, which is the stage of Part four that runs only when optimising. That is the same reason the deck gave there: some warnings depend on the optimiser.
+
+Seven point four. make: rebuild only what changed.
+
+The deck's Makefile, described. It sets the compiler variable to gcc and the flags variable to C 17, wall, extra, debug information and optimisation level one. Then four rules. The program prog depends on main dot o and queue dot o; its recipe links them, using the automatic variables for "the target" and "all prerequisites". main dot o depends on main dot c and queue dot h; its recipe compiles main dot c with dash c. queue dot o depends on queue dot c and queue dot h, compiled the same way. And a clean rule removes the program and all object files.
+
+Five points from the deck. One: a rule is a target, a colon, its prerequisites, then a recipe; the recipe line must start with a tab character, not spaces. Two: make rebuilds a target when a prerequisite is newer, by comparing file timestamps. Three: the dollar-at variable means the target and the dollar-caret variable means all prerequisites. Four: forgetting queue dot h as a prerequisite gives stale objects after a header change; let the compiler write the dependencies, with the options dash capital M M D and dash capital M P. Five: on MSYS2 the program is called mingw32 make.
+
+A foundational example, an illustration, not from the book, of the timestamp rule. Suppose everything is built. Case one: you edit queue dot c. Now queue dot c is newer than queue dot o, so make recompiles queue dot o; then queue dot o is newer than prog, so make relinks prog. main dot o is untouched, because neither main dot c nor queue dot h changed. One compile, one link. Case two: you edit queue dot h. Both object files list queue dot h as a prerequisite, so both are recompiled, and prog is relinked: two compiles, one link. The narration's script lists that rebuild set. Case three, the bug: the Makefile forgot queue dot h in main dot o's line, and your edit to queue dot h changed a struct by adding a field at the front. make recompiles queue dot o with the new layout but leaves main dot o compiled against the old one. The link succeeds, because the linker only matches names; the two files now disagree about where each field lives, and the program misbehaves in a way no compiler diagnosed. This is the self-check question about a header change that triggers no rebuild.
+
+Seven point five. CMake: targets and properties.
+
+The deck's CMake file, described. It requires CMake 3.20 or later; declares a project called demo using the languages C and C plus plus; adds an executable target hello built from hello dot c; requires the C 17 language feature for that target, privately; and adds the compile options wall, extra and pedantic to that target, privately. Then two commands: configure, with the source directory as the current directory and the build directory called build, out of source; and build that directory.
+
+Four points. A project defines targets, with add executable and add library. Settings are properties of a target, set with target compile options, target compile features, target link libraries and their relatives. CMake generates the build, Makefiles or Ninja files, for your platform. Out-of-source builds keep the build folder disposable.
+
+The deck's pitfall: global strings in the variable for C flags apply to every target and cannot say who needs a setting. Use per-target properties.
+
+Seven point six. CMake: private, public and interface.
+
+The deck draws two targets. On the left, geom, a library. Its private properties: the definition GEOM INTERNAL CHECKS equal to 1, and the pedantic warning option. Its public properties: the include directory, and the definition GEOM API VERSION equal to 2. On the right, app, an executable. An arrow from app to geom is labelled "target link libraries, app, private, geom". A dashed arrow back from geom to app says "public and interface properties flow". As a result app gets the include directory option, the definition of GEOM API VERSION equal to 2, and links lib geom dot a.
+
+The rule: private, used to build this target only. Interface, used only by targets that link it. Public, both.
+
+The deck's two observations, from list L01 question 9, with CMake 3.26. In the compile commands database, main dot c gets the include directory and GEOM API VERSION, but neither GEOM INTERNAL CHECKS nor the pedantic option. And if the include directory is made private, app fails in the preprocessor: "geom dot h: No such file or directory".
+
+The full answer from the list key, question 9, an original exercise of the list built on the rules file and on Scott, Professional CMake, chapters 1 to 4. The CMake file it writes: a static library geom from src slash geom dot c, spoken here as "the source folder's geom dot c"; the include folder as a public include directory; GEOM INTERNAL CHECKS equal to 1 as a private definition and GEOM API VERSION equal to 2 as a public one; C 17 as a public feature; wall, extra and pedantic as private options of the library; then the executable app from the app folder's main dot c, linked privately to geom, with wall and extra as its own private options. Configured with CMake 3.26 for MinGW Makefiles, with the compile-commands export turned on, the observed compile line of geom dot c carries both definitions, the include folder and all three warning options; the compile line of main dot c carries only GEOM API VERSION equal to 2, the include folder, wall and extra. The program prints "GEOM API VERSION equals 2, area equals 42": geom area of 6 and 7 is 42. One surprise in the key: no standard option appears on either line, because gcc 15 already defaults to GNU C 23, which satisfies the C 17 requirement, so CMake adds nothing. And part (d): global flags and directory-wide include directories apply to every target in the directory whether it needs them or not, and do not travel to other projects that link geom; target properties say exactly who needs what and propagate through target link libraries. The private in "app private geom" would only matter if some other target linked app.
+
+Why each scope is needed, with a counterexample for each. If everything were private, a library's users could not find its headers, which is the observed preprocessor failure. If everything were public, the library's internal checks and its stricter warnings would leak into every user, changing their behaviour and flooding them with warnings about their own code. Interface exists for header-only libraries, which have nothing to build themselves but must pass include directories and definitions to their users. Class 07 returns to libraries and link order; Class 13 uses header-only templates.
+
+Seven point seven. gdb: watch the machine run your program.
+
+The deck lists a session's commands, described in order. Start gdb on the program. Set a breakpoint at main, or at a file and line, such as line 42 of queue dot c. Run with arguments. Next, which steps over a line. Step, which steps into a call. Print, which evaluates a C expression, such as the struct a pointer q points to. The examine command, x, with a count, a format and a unit, here 4 giant words in hex starting at the stack pointer. Info registers for the instruction pointer and the stack pointer. Backtrace. Disassemble, which shows the assembly of the current function. And step-i, which executes a single instruction.
+
+Five points. Build with dash g; at optimisation level two, variables may show as "optimized out": the as-if rule again. The examine command's suffix has three letters, count, format and unit: format x for hex, d for decimal, s for string, i for instructions; unit b for a byte, h for a half word of 2 bytes, w for a word of 4 bytes, g for a giant word of 8 bytes. The layout asm and layout regs views show source, assembly and registers together. The setting for disassembly flavour switches to Intel syntax; the course uses AT and T, like CS APP. And a crash under gdb stops at the faulting instruction, where backtrace gives the call chain.
+
+A foundational reading of the examine command, computed by the script. Four giant words in hex: 4 units of 8 bytes, so 32 bytes, printed as four 64-bit hex numbers. The rules file's variant, 8 giant words, shows 64 bytes. The self-check's variant, 8 bytes in hex, one byte per unit, shows the same first 8 bytes as the first giant word, but as eight separate bytes in address order: smallest address first. On a little-endian machine that is the reverse of how the giant word prints its digits. Reading both views of the same memory is a good exercise in Part zero's byte order.
+
+What "optimized out" means, said precisely. It does not mean the variable was lost. It means the debug information has no location for the variable at that point: its value lives in a register that has since been reused, or it was folded into a constant, or the object was never needed at all, as sum45's x and i were not. The abstract machine has the variable; this implementation does not keep it anywhere gdb can find.
+
+Think-aloud checks for part seven.
+
+Question one. A program compiles silently with no options. Does adding wall and extra change the generated code? Does it change what you learn? Pause here and answer before you go on.
+
+Answer. Warning options do not change the generated code; they ask the front and middle end to report what they already see. What changes is what you learn: the deck's warn dot c went from no diagnostics to three real bugs. The same is true of dash g: debug information changes the file, not the instructions.
+
+Question two. You edit only main dot c in the deck's Makefile project. What does make rebuild? Pause here and answer before you go on.
+
+Answer. main dot o, because main dot c is now newer than it, and then prog, because main dot o is now newer than prog. queue dot o is untouched: none of its prerequisites changed.
+
+Question three. A library's header must be found by its users, but its debug macro must not leak to them. Which scope for each? Pause here and answer before you go on.
+
+Answer. The include directory public, so the library and its users both get it; the debug macro private, so only the library's own sources see it. If the header itself used the macro, the macro would have to be public, because the users compile the header too.
+
+You should now be able to name the development and release-style flags and what each one buys; explain the three bugs of warn dot c, including why minus 1 is not less than 1u; explain why maybe-uninitialized needs optimisation level two; trace what make rebuilds from timestamps and say what goes wrong when a header is missing from a rule; write in words a target-based CMake file and predict which properties flow under private, public and interface; and drive gdb, including the examine command's count, format and unit.
+
+Part eight. Worked examples from list L01.
+
+Five worked examples, each from list L01. Three come from books, Kernighan and Ritchie, Gustedt and Seacord, and two are original exercises of the list. Each is given as the deck gives it, problem, method, steps, answer and interpretation, with the list key's additional observations and with extra illustrations where they help.
+
+Worked example 1. Breaking "hello, world". The problem.
+
+The source: Kernighan and Ritchie, second edition, chapter 1, section 1.1, Exercise 1-1, printed page 8; list L01, question 1. The book's statement, quoted: "Run the 'hello, world' program on your system. Experiment with leaving out parts of the program, to see what error messages you get."
+
+The program, as printed on page 6 of the book: include stdio dot h; main with empty parentheses and no return type; in its body, printf of "hello, world" with a newline.
+
+The method, three steps. Compile the printed program with the C 17 standard and the wall and extra warnings. Fix it, then remove one part at a time. For each first diagnostic, name the stage that emitted it.
+
+Step 1, observed. gcc 15 rejects the book's program: "error: return type defaults to int", under the implicit-int warning. Implicit int was removed in C 99; since gcc 14 it is an error in C 99 and later modes. The list key adds that with the C 89 standard the program compiles, with two warnings, and prints "hello, world". The fix: declare main as returning int and taking void.
+
+Pause here and predict, for each of the following changes, the first message and the stage, before you hear the table: a misspelt header name; the include removed; the semicolon after printf removed; the closing brace removed; a line break inside the string; printf misspelt as p r i n f t, in C 17 and in C 89; and main renamed to m i a n.
+
+Worked example 1. The diagnostics, stage by stage, observed with gcc 15.2 in C 17 mode, from list L01's key.
+
+The include of s t d o i dot h, a typo: "fatal error: stdoi dot h: No such file or directory". The preprocessor.
+
+The include of stdio dot h removed: "error: implicit declaration of function printf", with a note suggesting the header. The compiler.
+
+The semicolon after the printf call removed: "error: expected semicolon before closing brace token". The compiler.
+
+The closing brace removed: "error: expected declaration or statement at end of input". The compiler.
+
+A newline inside the string: "error: missing terminating double-quote character". The compiler's lexer.
+
+printf misspelt p r i n f t: "error: implicit declaration of function prinft; did you mean printf?". The compiler.
+
+The same misspelling with the C 89 standard: a warning only, then "undefined reference to prinft". The linker.
+
+main renamed m i a n: "undefined reference to WinMain", from the MinGW start-up file. The linker.
+
+Worked example 1. The answer and interpretation.
+
+The answer. After declaring main as int with void, each omission is caught by one stage. The preprocessor: a header that cannot be found. The compiler: syntax errors, and names used without a declaration, an error since gcc 14. The linker: a name declared, or implicitly declared in C 89, but defined nowhere, including main itself.
+
+The interpretation. The stage is visible in the message. "fatal error, No such file" is the preprocessor. A file, line and column followed by "error" is c c 1. "undefined reference" followed by a collect 2 line is l d. On Linux the last row reads "undefined reference to main", from c r t 1 dot o; MinGW's start-up code falls back to WinMain. And an old textbook is a program written for an older abstract machine, C 89: modern compilers enforce the newer rules.
+
+Discussion: why does the misspelt function move from the compiler to the linker when the standard changes? In C 89, calling an undeclared function was allowed: the compiler invented a declaration, "a function returning int, with unknown parameters", and compiled the call against it. So the compiler had no error to report, only a warning, and the missing definition surfaced at link time. C 99 removed implicit declarations; gcc 14 and later make that an error. The rule moved the discovery of the bug earlier in the pipeline, from the stage that sees all files to the stage that sees one file, which is where it belongs, since the cause, a missing declaration, is local to one file.
+
+Worked example 2. Fixing a flawed program. The problem.
+
+The source: Gustedt, Modern C, chapter 1, section 1.2, exercises Exs 3 and Exs 4, printed page 9, with Listings 1.1 and 1.2; list L01, question 4. The statements, quoted: "Exs 3: Correct listing 1.2 step by step. Start from the first diagnostic line, fix the code that is mentioned there, recompile, and so on, until you have a flawless program. Exs 4: There is a third difference between the two programs that we didn't mention yet. Find it."
+
+Listing 1.2, the flawed program, has no include at all. It declares main as returning void with empty parentheses. It declares an int i and a double array A of 5 elements, initialised by listing four values in order: 9.0, 2.9, 3 times 10 to the 25, and 0.00007. A loop runs i from 0 while i is less than 5 and prints "element i is A of i, its square is A of i times A of i", with percent d for i and percent g for the doubles. Then it returns 0.
+
+Listing 1.1, the correct program, includes stdlib dot h and stdio dot h, declares main as int with void, and initialises A with designators: element 0 is 9.0, element 1 is 2.9, element 4 is 3 times 10 to the 25, and element 3 is 0.00007. Its loop uses a size t index printed with percent z u, and it returns EXIT SUCCESS.
+
+Pause here and look for the third difference before you go on: besides the return type of main and the missing include, what else differs?
+
+Worked example 2. The steps and the answer.
+
+Step 1, compile listing 1.2 with the C 17 standard and wall, observed. A warning, "return type of main is not int", then two errors where the book shows warnings: the implicit declaration of printf, and "return with a value, in function returning void", under the return-mismatch warning. Since gcc 14 both are errors in C 99 and later modes, so no executable is produced.
+
+Step 2, the first diagnostic, at line 4: change "void main with empty parentheses" to "int main with void". This also removes the error about return 0, since main now returns int.
+
+Step 3, the next diagnostic: add the include of stdio dot h, and stdlib dot h for EXIT SUCCESS. Now the program is silent under wall and extra.
+
+Step 4, Exs 4: run both. Listing 1.1 prints elements 2, 3 and 4 as 0, 7e minus 05 and 3e plus 25. The fixed listing 1.2 prints 3e plus 25, 7e minus 05 and 0.
+
+The answer. The third difference is the initialiser. Listing 1.1 uses designators, as in "element 4 equals 3 times 10 to the 25", leaving element 2 at zero. Listing 1.2 fills positionally, so 3 times 10 to the 25 lands in element 2, and element 4 is zero. The list key notes a further, harmless difference: int i with percent d, against size t i with percent z u.
+
+A foundational trace of the designated initialiser, computed by the narration's script, not an observed run. Listing 1.1's array, in index order, is 9, 2.9, 0, 0.00007 and 3 times 10 to the 25. The rule that fills element 2 with zero: any element not named in a brace initialiser is initialised as if it were static, which for a double is 0. So the five lines would read: element 0 is 9, square 81; element 1 is 2.9, square 8.41; element 2 is 0, square 0; element 3 is 7e minus 05, square 4.9e minus 09; element 4 is 3e plus 25, square 9e plus 50. Notice two things. The order of the designators in the source, 4 before 3, does not matter: each designator names its slot. And the square of 3 times 10 to the 25 is 9 times 10 to the 50, far inside the range of a double, whose maximum is about 1.8 times 10 to the 308, so nothing overflows.
+
+Worked example 2. Interpretation.
+
+Three points from the deck. First, the book, from 2020, shows warnings; gcc 14 and later turned implicit function declarations and return mismatches into errors in C 99 and later modes. Read diagnostics top down: the first one often causes the rest. Second, a side observation from the list key: built with the GNU C 89 dialect, listing 1.2 prints the large number as 3e plus 025, with a three-digit exponent. Without the header, printf binds to Microsoft's C run-time library; with stdio dot h, MinGW redirects printf to its C 99 function, double-underscore mingw printf, which prints 3e plus 25. Third, so a missing declaration, at the compiler stage, changed which definition the linker picked, and with it the output.
+
+The key idea: a declaration is a promise to the compiler about a definition somewhere else; if the promise is absent or wrong, the stages after it cannot repair it.
+
+Discussion. This is the subtlest example of the class, because nothing failed. Both builds ran and printed plausible output. The header did two jobs at once: it declared printf's parameters, and, through a MinGW macro, it renamed the function to the C 99 conforming one. Without the header, the call went to a different function with the same name in a different library. Class 07 explains how the linker chooses among definitions, and why the order of libraries can change which one wins.
+
+Worked example 3. A swap macro. The problem and the method.
+
+The source: Kernighan and Ritchie, second edition, chapter 4, section 4.11.2, Exercise 4-14, printed page 91; list L01, question 5. The statement, quoted: "Define a macro swap of t, x, y that interchanges two arguments of type t. Block structure will help."
+
+The method. A block can declare its own temporary. Wrap the block in "do, braces, while 0", so the macro is one statement that needs its semicolon. The definition: swap of t, x and y expands to: do, open brace; declare a variable of type t, named swap tmp with a trailing underscore, initialised to x in parentheses; assign y in parentheses to x in parentheses; assign the temporary to y in parentheses; close brace, while 0.
+
+Checking the expansion with the preprocess-only option without line markers, observed in the list key: swap of int, a, b, with its semicolon, becomes: do, open brace; int swap tmp equals a; a equals b; b equals swap tmp; close brace, while 0, semicolon.
+
+Worked example 3. Why do, while 0, and the limits.
+
+The deck's counterexample. With a bare braces macro, write "if a is greater than b, swap of int, a, b, semicolon, else a equals 0". The braces close the block, and the semicolon after them is an empty statement that ends the if. The else then has no if to attach to: a syntax error. With do, while 0, the semicolon completes one statement, and the else binds correctly.
+
+The answer: the definition above. The list's test program compiles clean under wall, extra and pedantic, and prints "a equals 1, b equals 2, u equals minus 4, v equals 0.5, arr equals 20, 30, 10".
+
+The limits a macro cannot avoid. First, each argument is evaluated twice: swap of int, a of i plus plus, b, is wrong. Second, a caller's variable named swap tmp is shadowed. Third, nothing checks that t matches the arguments' type. A static inline function per type, or C 23's typeof, removes the third.
+
+A foundational trace of the simple case, an illustration, not from the book. a is 2 and b is 1. The temporary takes a, 2. a takes b, 1. b takes the temporary, 2. Now a is 1 and b is 2: swapped.
+
+A foundational trace of the first limit, an illustration, not from the book, computed by the narration's script. The array arr holds 10, 20 and 30, i is 0, and b is 99. You mean to swap arr of 0 with b. The macro expands x to "arr of i plus plus" in two places. Step one: the temporary takes arr of i plus plus: it reads arr of 0, 10, and i becomes 1. Step two: "arr of i plus plus equals b" writes 99 into arr of 1, not arr of 0, and i becomes 2. Step three: b takes the temporary, 10. The result: arr is 10, 99, 30; b is 10; i is 2. What you wanted: arr 99, 20, 30; b 10; i 1. The wrong element was overwritten, and i moved twice.
+
+The second limit, traced. swap of int, swap tmp, y expands to a block whose first line declares a new swap tmp initialised from swap tmp. Inside the block, that name already refers to the new variable, so the initialiser reads the new, uninitialised variable, not the caller's. The unusual trailing underscore in the name is there to make such a clash unlikely, not impossible.
+
+Worked example 4. Static storage and retrieve. The problem.
+
+The source: Seacord, Effective C, chapter 2, Exercises, item 1, printed page 34, with Listing 2-6; list L01, question 6. The statement, quoted: "Add a retrieve function to the counting example from Listing 2-6 to retrieve the current value of counter."
+
+Listing 2-6: a function increment with a block-scope static unsigned int counter initialised to 0; each call increments counter and prints it with percent d and a space. main calls increment five times in a loop and returns 0. The book says the program outputs 1 2 3 4 5, and that the same behaviour could be achieved with file scope, but that it is good practice to limit the scope of an object wherever possible.
+
+The method, three steps. Separate the two properties of counter: its scope, a block, so only increment can name it; and its storage duration, static, so it lives for the whole run. A second function needs a wider scope, not a longer life. Keep the linkage internal so no other translation unit can reach it.
+
+Pause here and write the solution in words before you go on.
+
+Worked example 4. Solution and check.
+
+The solution: include stdio dot h; at file scope, a static unsigned int counter initialised to 0; increment adds 1 to counter and prints it with percent u; retrieve returns counter; main as before, then prints "retrieve equals" followed by retrieve's result.
+
+Observed, in the list key: 1 2 3 4 5, then "retrieve equals 5". nm shows lower-case b counter, internal linkage, in b s s because it is zero-initialised; capital T increment; capital T retrieve.
+
+A bug in the listing. It prints an unsigned int with percent d. wall is silent; the format-signedness warning reports it, "format percent d expects argument of type int, but argument 2 has type unsigned int". Use percent u.
+
+The interpretation. A file-scope static gives static storage duration and internal linkage. A block-scope static gives static storage duration and no linkage. Same keyword, two jobs.
+
+Discussion. Why must the moved counter keep its static keyword? Without it, the file-scope counter would have external linkage, and any other file could declare it extern and change it, or a second file with its own global counter would collide at link time with a multiple definition. Why is the percent d bug silent under wall? Because the values printed, 1 to 5, are the same whether read as signed or unsigned; the format warning in wall checks size and kind, not signedness. It would matter for values above INT MAX, 2147483647, which would print as negative numbers. Classes 02 and 03 return to both points.
+
+Worked example 5. The as-if rule at optimisation level two. The problem.
+
+The source: list L01, question 8, an original exercise on the as-if rule, built on the rules file and this deck. Predict what gcc emits at optimisation level two, compiling to assembly, for each of four functions.
+
+delay: a loop with an int i from 0 while i is less than 100 million, with an empty body. delay v: the same loop, but i is declared volatile. dead store: takes an int x, sets t to x times 3, then sets t to x plus 1, and returns t. greet: takes a string s, and calls printf three times: "hello" with a newline; percent s with a newline, for s; and the single character "x" with no newline.
+
+The method: for each statement, ask "is anything observable lost if this goes?"
+
+Pause here and predict each function before you go on.
+
+Worked example 5. The real output, at optimisation level two with the System V convention.
+
+delay is a single instruction: return.
+
+dead store is two: load effective address of r d i plus 1 into e a x, that is, x plus 1, then return.
+
+greet saves r b x by pushing it; copies the argument s from r d i into r b x, because r d i will be overwritten; loads the address of the string L C 0, which is "hello" with its terminating zero, into r d i; calls puts; copies s back into r d i; calls puts again; moves the constant 120 into e d i; pops r b x; and jumps to putchar.
+
+delay v keeps the loop. It stores 0 into a stack slot 4 bytes below the stack pointer; loads it into e a x; compares with 99999999; if greater, jumps to the end. The loop body: load the slot into e a x, add 1, store e a x back into the slot, load the slot again, compare with 99999999, and jump back to the body if less than or equal. At the end, return.
+
+The deck's notes: L C 0 is "hello" with a zero byte; 120 is the code of the letter x; and the slot 4 bytes below the stack pointer is the System V red zone, an area below the stack pointer that a function may use without moving the pointer, Class 06.
+
+Worked example 5. The answer and interpretation, which agree with the list key.
+
+delay becomes a return: the loop has no observable effect. delay v keeps the loop and every load and store of i: accesses to a volatile object are observable behaviour. dead store becomes "return x plus 1": the first value of t is never read, so x times 3 is gone. greet becomes puts, puts and putchar, a tail call: the output must happen, in order, but not through printf. And the option that turns off the printf builtin keeps the three printf calls.
+
+The interpretation: volatile is the tool for memory-mapped hardware, not for timing loops. A busy wait is either deleted or, with volatile, kept with a memory access per iteration. Neither tells you how long it takes.
+
+Foundational checks of each line, with numbers from the narration's script. The loop condition "i less than 100 million" became a comparison with 99999999 and a "less than or equal" jump: for integers, i less than 100000000 is the same as i less than or equal to 99999999, the same rewriting sum45 showed in GIMPLE. The volatile loop therefore performs 100 million iterations, each with two loads and one store to the slot in the body, all of which must happen because each is an observable access. dead store with x equal to 5, an illustration: the dead value t equal to 15 is never read; the returned value is 6, computed directly as 5 plus 1 by the load-effective-address instruction. greet: printf of "hello" and a newline prints exactly the characters of puts of "hello"; printf of percent s and a newline with s prints exactly what puts of s prints; printf of "x" prints exactly what putchar of 120 prints. Three identical observable outputs, three cheaper calls. The last call became a jump rather than a call because nothing remains to do after it: putchar's return goes straight back to greet's caller.
+
+The list key adds two details. With the option that turns off the printf builtin, gcc emits three calls to double-underscore mingw printf, MinGW's name for the C 99 printf; on Linux they are calls to printf. And part (d) of the question asks why, in the default Windows build, dead store's argument arrives in e c x rather than e d i: the register is set by the calling convention, not by C. The Microsoft x64 convention passes the first four integer arguments in r c x, r d x, r 8 and r 9; the System V convention passes them in r d i, r s i, r d x, r c x, r 8 and r 9. The key's default-convention build kept delay v's counter at a slot 12 bytes above the stack pointer rather than below it; the Windows convention has no red zone, which Class 06 explains.
+
+Discussion: a "what if we change" variation on delay. What if delay returned i at the end? Then the result is observable, but it is always 100 million, so the as-if rule allows "return 100 million" with no loop, like sum45. What if the loop called an external function on each iteration? Then the compiler cannot see whether that function performs output, so it must keep all 100 million calls. The observable boundary is drawn by what the compiler can prove.
+
+Think-aloud checks for part eight.
+
+Question one. A student writes printf of "done", with no newline, and finds puts nowhere in the assembly. Why? Pause here and answer before you go on.
+
+Answer. puts always appends a newline, so replacing printf of "done" with puts of "done" would add a character to the output, changing observable behaviour. gcc only makes the replacement when the format ends with a newline and has no conversions, and drops the newline from the string. For a single character it uses putchar, as greet's last call showed.
+
+Question two. In worked example 2, why did a missing header change the printed exponent from two digits to three? Pause here and answer before you go on.
+
+Answer. Because on MinGW the header does more than declare printf: it redirects the name printf to MinGW's own C 99 function. Without the header, the call was compiled against an implicit declaration of a function named printf, and the linker found the Microsoft run-time's printf, which formats exponents with three digits. A different declaration led to a different definition.
+
+Question three. Is the deck's swap macro safe to use as swap of int, a of i, a of j, where i and j are plain variables? Pause here and answer before you go on.
+
+Answer. Yes. Each argument is evaluated more than once, but evaluating a of i has no side effect, so reading it twice is harmless. The danger is only with side-effecting arguments, like a of i plus plus, or with a caller variable named like the temporary.
+
+You should now be able to name the stage behind each of worked example 1's diagnostics; correct Gustedt's listing 1.2 step by step and explain the designated initialiser; write the swap macro, justify do, while 0, and trace its double-evaluation failure; move a block-scope static to file scope without widening its linkage; and predict, with reasons, what the as-if rule does to a dead loop, a volatile loop, a dead store and three printf calls.

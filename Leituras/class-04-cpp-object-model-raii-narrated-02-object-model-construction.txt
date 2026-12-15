@@ -1,0 +1,125 @@
+Class 04. C plus plus for C Programmers, part one: the Object Model, RAII and Move Semantics. File 2 of 6: Part four, the object model in the machine; and Part five, construction and destruction.
+
+Math is spoken, and code, assembly and compiler flags are described as the order of operations and never read; hexadecimal values are spelled in words. Every program output and assembly listing comes from this course's Windows x64 machine, g plus plus 15.2 from MSYS2 targeting MinGW-w64, in C plus plus 20, unless it is called typical Linux output, simplified, or quoted from a book. That toolchain has no sanitizer run-time, so address sanitizer reports are typical Linux output. No timings are quoted in this class.
+
+Part four. The object model in the machine.
+
+Four point one. A member function is a function with a hidden pointer.
+
+A struct called Counter holds one long long, n, and declares two member functions: inc, which adds one to n, and add, which adds a long long k to n. Next to them is a plain C-style function, Counter inc with an underscore in the name, which takes a pointer to Counter called self and adds one to self's n.
+
+The real assembly, at optimisation level two with the System V convention. The member function inc is a single add instruction that adds the constant one to the eight bytes at the address in r d i, then returns. The member function add is a single add instruction that adds r s i to the eight bytes at the address in r d i, then returns: k is the second argument. The free function compiles to exactly the same body as inc: add one to the memory at r d i, return.
+
+So this arrives in r d i, exactly like a first pointer argument, and the declared parameters shift one register to the right: k arrives in r s i. The member function and the C-style free function compile to the same instructions. The object holds only the data members: the real run printed that the size of Counter is 8. Under the native Windows x64 ABI, this would arrive in r c x instead; that is list L04, question 8.
+
+Four point two. Name mangling: how overloads survive a C-style linker.
+
+The deck pipes five symbols through c plus plus filt, the demangler from binutils in MSYS2. The real output: the first symbol is Counter colon colon add, taking a long long. The second is the destructor of Der. The third is operator new taking an unsigned long long. The fourth is operator delete taking a void pointer and an unsigned long long. The fifth is the vtable for Der.
+
+How to read the pieces. Underscore Z marks a mangled C plus plus name. N, then the parts, then E, wraps a nested, qualified name. Names are length-prefixed: seven, Counter, then three, add. Parameter types are letters: x is long long, y is unsigned long long, and v means no parameters. K means const, P means pointer, R means reference. So the symbol for Counter add reads: underscore Z, N, seven Counter, three add, E, x; that is "the function add nested in Counter, taking a long long".
+
+Why it exists. The linker only matches names; that is class 07. C plus plus encodes the scope and the parameter types into the name, so add of int and add of long long get different symbols. MinGW g plus plus uses the Itanium scheme, like Linux. One visible LLP64 difference: on Linux size t is unsigned long, letter m, so operator new is underscore Z, n, w, m; here it is underscore Z, n, w, y. Writing extern "C" turns mangling off: that is how C plus plus calls C libraries and is called back from them. MSVC, Microsoft's compiler, uses a different scheme that starts with a question mark, one reason C plus plus object files from different compilers do not link.
+
+Four point three. Proposition 1: data members follow the C layout rules.
+
+Two structs hold the same three members. Bad declares a char a, then a long long b, then a char c. Good declares the long long b first, then the two chars.
+
+The real run printed: Bad has size 24, with a at offset 0, b at offset 8, c at offset 16, and alignment 8. Good has size 16, with b at 0, a at 8 and c at 9.
+
+The derivation. Members are laid out in declaration order, for members with the same access, each at the next offset that is a multiple of its alignment, and the size is rounded up to the class alignment; that is class 03, theorem 2. In Bad, a takes byte 0. The long long needs an offset that is a multiple of 8, so bytes 1 to 7 are padding and b sits at 8, taking bytes 8 to 15. The char c goes at 16. The class alignment is 8, so the size 17 rounds up to 24, and bytes 17 to 23 are padding. In Good, b takes bytes 0 to 7, a takes byte 8, c takes byte 9, and the size 10 rounds up to 16. Member functions, static members and access specifiers add no bytes.
+
+So a C plus plus class with only data members and member functions is a C struct: the same bytes, the same offsets. That is what makes extern "C" interfaces possible.
+
+Four point four. Empty classes and the empty base optimisation.
+
+Four declarations. Empty is a struct with no data. EmptyMember holds an Empty e and an int x. EBO derives from Empty and holds an int x. NUA, a C plus plus 20 form, holds an Empty e marked with the no unique address attribute, and an int x.
+
+The real run printed: Empty has size 1. EmptyMember has size 8, with x at offset 4. EBO has size 4. NUA has size 4.
+
+Why. A complete object has size at least one, so distinct objects have distinct addresses. As a member, that one byte plus three bytes of padding before the aligned int costs 4 bytes here: e at byte 0, padding at 1 to 3, x at 4 to 7, total 8. As a base, or with no unique address, the empty object may occupy no storage at all: only x, 4 bytes.
+
+Why it matters: stateless policy objects, such as allocators, comparators and deleters, are stored as empty bases or no-unique-address members. Measured: a unique pointer to FILE with an empty function object called Closer as its deleter is 8 bytes; with a function-pointer deleter it is 16. That is a real run.
+
+Four point five. Layout with virtual functions: the vtable pointer.
+
+A struct Base declares a virtual destructor, a virtual const function f, and a long long x; its size is 16. A struct Der derives from Base, overrides f, and adds a long long y; its size is 24. A function callf takes a pointer to const Base and returns b's f. The real run printed: Base 16, Der 24, and in Der, x at offset 8 and y at offset 16.
+
+The picture of a Der object: at offset 0, the vtable pointer, which the deck calls the vptr; at 8, x, the Base part; at 16, y. The vtable for Der lives in read-only data and has five slots: offset-to-top, which is zero; the address of the typeinfo for Der; the complete-object destructor of Der; the deleting destructor of Der; and Der's f. The vptr points not at the start of the table but at the third slot, the complete destructor. From there, the deleting destructor is 8 bytes further, and f is 16 bytes further.
+
+The real assembly of callf is two instructions. First, load the vptr from the eight bytes at the address in r d i into r a x. Second, an indirect jump through the address stored 16 bytes past r a x: a tail call through slot 2.
+
+One pointer per object, one table per class. The call costs two dependent loads plus an indirect jump, and usually blocks inlining.
+
+Four point six. The vtable as the compiler emits it.
+
+The real listing of the vtable symbol for Der, underscore Z, T, V, three, Der, is five eight-byte words: a zero for offset-to-top; the typeinfo for Der; the complete destructor, whose symbol ends in D1; the deleting destructor, whose symbol ends in D0; and Der's const f. Next comes the typeinfo for Der: three words, a pointer into the C plus plus ABI library's class-type-info vtable for single inheritance, plus 16; the name string, "3Der"; and a pointer to the typeinfo for Base. Last comes the deleting destructor itself: it moves the constant 24, the size of Der, into the second argument register, and jumps to the sized operator delete.
+
+Four facts follow. First, the vptr points at the first function slot, the vtable symbol plus 16; the two slots before it serve dynamic cast and typeid. Second, there are two destructor entries: complete, D1, which destroys the object, and deleting, D0, which destroys and then frees it, used by delete p through a pointer to Base. Third, here Der's destructor does nothing, so D0 is just the sized operator delete of p and 24. Fourth, the typeinfo records the base: that chain is what dynamic cast walks.
+
+Four point seven. Virtual dispatch in real assembly.
+
+A function callf twice takes a pointer to const Base and returns b's f plus b's f.
+
+The real assembly, in order. Push r b x and reserve 16 bytes of stack. Load the vptr from the object into r a x. Save b on the stack. Call indirectly through slot 2, 16 bytes past the vptr: the first call to f. Reload b from the stack into r d i, and keep the first result in e b x. Load the vptr again from the object: the vptr is reloaded. Call indirectly through slot 2 again. Release the stack space, add the saved first result to the second, pop r b x, and return.
+
+What it shows. The call site does not know which f runs: it loads the vptr from the object, loads slot 2 from the table, and calls through it. The vptr is reloaded after the first call, because f is opaque, so the compiler does not assume the object at b still has the same dynamic type. An indirect call cannot be inlined, so constant folding and other optimisations stop at it, and the branch predictor must guess the target; that is class 09. And this, for the callee, is simply b again in r d i.
+
+Four point eight. Devirtualisation: when the dynamic type is known.
+
+A struct Fin derives from Base, is marked final, and overrides f to return 3. A function callf fin takes a pointer to const Fin and returns b's f.
+
+The real assembly: Fin's f is two instructions, move the constant 3 into e a x and return. And callf fin has no code of its own: a set directive makes its symbol an alias of Fin's f.
+
+Final says no class derives from Fin, so calling f through a pointer to Fin can only reach Fin's f: a direct call. Here g plus plus went further: callf fin has exactly the body of Fin's f, so it became an alias of it. Other ways the compiler learns the dynamic type: the object is a local, or was just built with new in view; or whole-program or link-time optimisation, class 07. The rule: virtual where you need a run-time choice, final on leaf classes.
+
+Four point nine. Derived classes: the base is a subobject at the front.
+
+The picture: a Der object with the vptr at 0, x at 8, and y at 16. The first 16 bytes, the vptr and x, are the Base subobject; y is Der's own. A pointer to Der and a pointer to Base initialised from it both point at offset 0.
+
+A Der contains a complete Base at offset 0, then its own members, so code compiled for Base works on that prefix unchanged. With single inheritance the upcast from pointer to Der to pointer to Base is free: the same address. The shared vptr slot holds Der's table. With multiple inheritance the second base sits at a non-zero offset, and casts add or subtract it, using offset-to-top and thunks; that is class 06. And slicing: initialising a Base b from a Der copies only the Base subobject and gives b the Base vptr.
+
+You should be able to show that this is a hidden first argument in r d i, or r c x on native Windows; decode a mangled name piece by piece; derive the sizes 24 and 16 of Bad and Good; explain why an empty class has size 1 yet an empty base costs nothing; draw a Der object and its vtable, and say where the vptr points; read the two-instruction virtual call and the reload in callf twice; and say what final and slicing do.
+
+Part five. Construction and destruction.
+
+Five point one. Constructors and destructors are inserted calls.
+
+A function g declares an A a, which inserts a call to A's constructor with the address of a. In an inner block it declares a B b built from a, which calls B's constructor with the address of b and a. If cond returns true, the function returns, and the compiler inserts B's destructor then A's. Otherwise it declares a C c, calling C's constructor, then calls work on c. If work throws, the unwinding path runs C's, B's and A's destructors. At the end of the inner block, C's and B's destructors run. Then g calls more, and at its closing brace A's destructor runs.
+
+A constructor runs when the object's lifetime begins; it turns raw storage into an object satisfying its invariant. Destructors run in reverse order of construction at every scope exit: fall-through, return, break, or exception unwinding. Only objects whose construction completed are destroyed: if C's constructor throws, C's destructor does not run. The compiler builds a little state machine per scope: which objects exist at this point, and which destructors does each exit owe?
+
+Five point two. Theorem 1: the order of construction and destruction.
+
+The statement. A constructor of class D executes, in this order: first, the constructors of its base classes, in the order the bases are declared; second, the constructors of its non-static data members, in the order the members are declared; third, its own body. The destructor executes the exact reverse: its body, then the members in reverse declaration order, then the bases in reverse order.
+
+Why this order, in three steps. One: a member's initialiser and the constructor body may use the bases, so the bases must exist first; the body may use every member, so it runs last. Two: the order cannot follow the member initialiser list, because a class may have many constructors with differently ordered lists, but only one destructor, which must undo construction in one fixed order; so both use the declaration order. Three: reverse destruction keeps, for every destructor, the invariant "everything built before me is still alive", exactly like a stack.
+
+Five point three. Construction order, measured.
+
+A struct Base prints, in its constructor and in its virtual destructor, the name returned by a virtual function who, which returns "Base". A struct Der derives from Base and declares two members of a printing type M, a then b. Its constructor's initialiser list names b first, then a, and its body prints what who returns. Der's destructor prints that its body ran, and Der's who returns "Der".
+
+The compiler, with warnings on, said: Der's member b will be initialised after, the reorder warning.
+
+The real run printed, for construction: Base's constructor sees Base; M of a; M of b; Der's body sees Der. For destruction: Der's destructor body; the destructor of M of b; the destructor of M of a; and Base's destructor sees Base.
+
+So a is built before b although the list says b first, and the warnings flag it. And inside Base's constructor and destructor, the virtual call reaches Base's who. The next frame explains why.
+
+Five point four. Virtual calls during construction: the vptr is set per stage.
+
+Der's constructor here initialises y to 5. The real assembly, with unwind tables kept. Push r b x and keep this in it. Call Base's base-object constructor: step one, the base first. Load the address of Der's vtable through a MinGW indirection pointer. Store 5 at offset 16 of the object: step two, y equals 5. Add 16 to the vtable address. Store that into offset 0 of the object: step three, the vptr becomes Der's. Pop and return. A set directive makes the complete-object constructor an alias of the base-object constructor.
+
+What it shows. Base's constructor stores Base's vtable address; only after it returns does Der's constructor overwrite the vptr with Der's. Inside Base's constructor the object is a Base. So a virtual call in a constructor or destructor reaches the class under construction, never a derived override, whose members do not exist yet, or no longer exist. The indirection pointer is a MinGW detail: the vtable could live in a DLL. And the C1 complete-object and C2 base-object constructors differ only when there are virtual bases; here C1 is an alias of C2.
+
+Five point five. New and delete are two steps each.
+
+Three functions. Make t returns new T of x. Kill t deletes p. Place t takes a buffer and an int and returns placement new of T of x in that buffer.
+
+The real assembly of make t, with omitted lines marked. Move 4, the size of T, into the first argument register and call operator new. Move x into the second argument register and the returned pointer into the first, and call T's constructor taking an int. And a landing pad: if T's constructor throws, call the sized operator delete of p and 4, then call the unwinder's resume routine to keep unwinding.
+
+Kill t: test the pointer against zero, and if it is null, jump to the end, because delete of a null pointer is a no-op. Otherwise call T's destructor, then jump to the sized operator delete of p and 4.
+
+Place t: push r b x, keep the buffer address in it, call T's constructor and nothing else, return the buffer address, pop and return.
+
+So new is allocate plus construct, with a landing pad that frees the memory if the constructor throws. Delete is destroy plus free. Placement new is construct only: the tool Vec of T needs.
+
+You should be able to state theorem 1 and give its three reasons; predict the eight lines of the measured order program and explain the reorder warning; explain why a virtual call in a constructor reaches the class under construction, using the per-stage vptr store; and say what new, delete and placement new each compile to, including the landing pad of new.

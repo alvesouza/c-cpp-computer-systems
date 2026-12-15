@@ -1,0 +1,253 @@
+Class 13. C plus plus for C Programmers, part two: Templates, the STL and the Cost Model. File 3 of 5: Part six, the five worked examples; and Part seven, the lab, a small vector with a small-buffer optimisation.
+
+Math is spoken, and code, assembly and compiler flags are described as the order of operations and never read. Every size, count and capacity was printed on this course's Windows x86-64 machine with MSYS2 MinGW 64, g plus plus 15.2 and lib std C plus plus, the GNU standard library; these are implementation choices, not guarantees of the standard. The deck quotes no times: timings belong to the lab, as medians of nine runs reported as a ratio to the standard vector in the same run.
+
+Part six. Worked examples.
+
+This part works five examples. Three come from Stroustrup's The C plus plus Programming Language, third edition, which the course abbreviates as TC plus plus PL; that edition is C plus plus 98, so read its code with that in mind. One comes from Sutter's More Exceptional C plus plus. One is an original exercise built for this course. Each is posed as a question, with a pause, and then answered from the deck, with the output the programs printed on this machine.
+
+Six point one. Worked example 1: inserting through an invalidated iterator.
+
+The source: Stroustrup, TC plus plus PL third edition, section 16.5, exercise 15, page 460, referring to section 16.3.6, page 454. It is list L13, question 7. The book gives no answer.
+
+The exercise, as the book words it: "15. Outline the possible behavior of duplicate elements from section 16.3.6 for a vector of string with the three elements don't do this." The book rates it one point five in difficulty.
+
+And the passage it refers to, from section 16.3.6: "beware of using the iterator that was used to indicate where an insertion took place; insert makes its first argument invalid." The book's example is a function duplicate elements that takes a vector of string by reference and loops with an iterator p from begin while p is not end, incrementing p each time; in the body it inserts, at p, a copy of the element p points to. The book's comment on that line is "No!". The book goes on: "Just think of it. A vector implementation would move all elements, or at least all elements after p, to make room for the new element."
+
+So the question is: what can this loop do to a vector holding the three strings don't, do and this?
+
+Pause here and answer before you go on.
+
+The method: apply the invalidation rule, then follow both layouts the vector can be in.
+
+Step one. Insert at p of x invalidates every iterator if it reallocates, and otherwise every iterator at or after p. Either way, p itself is invalid after the call. So incrementing p is undefined behaviour from the very first iteration.
+
+Step two, the case with no spare capacity. A vector built from an initializer list of three elements gets capacity 3; observed, size 3 and capacity 3. The first insert reallocates. P now points into the freed buffer. Incrementing p and reading through it read freed memory: a crash, garbage, or heap corruption.
+
+Step three, the case with spare capacity. No reallocation happens. The copy goes to position 0 and the original shifts to position 1. Incrementing p lands on the original don't, and the loop duplicates it again, and again, forever, until some reallocation makes p dangle.
+
+What was observed. The deck built the book's loop with lib std C plus plus's debug mode, which turns on safe, checked iterators, at optimisation level zero in C plus plus 20 mode. The program printed size 3, capacity 3, and then the debug library stopped it at once, from its safe iterator header, with the message: "Error: attempt to increment a singular iterator." A singular iterator is one that no longer refers to any container.
+
+The fix. Use the iterator that insert returns, which points to the inserted copy, and step over both copies. In order: start p at begin; while p is not end, set p to the result of inserting a copy of the element at p, before p; then advance p by two.
+
+It printed: don't, don't, do, do, this, this. That is list L13, question 7.
+
+Two more points. The fix is still order n squared, because each insert shifts the whole tail; building a new vector in one pass is order n. And the interpretation: the same source line is a crash or an infinite loop depending on the capacity. Undefined behaviour has no single "wrong answer".
+
+Six point two. Worked example 2: what remove removes.
+
+The source: Sutter, More Exceptional C plus plus, Item 2. It is list L13, question 5. The book gives the solution.
+
+The question, as Sutter words it. "1. What does the std remove algorithm do? Be specific. 2. Write code that eliminates all values equal to 3 from a std vector of int. 3. A programmer working on your team wrote the following alternative pieces of code to remove the n-th element of a container."
+
+Method 1 is a special-purpose function remove nth, taking first, last and n. Method 2 is described in the book's own comment: "Write a function object which returns true the nth time it's applied, and use that as a predicate for remove if." The function object is a class Flag Nth. Its constructor takes n and sets a counter, current, to zero and a constant n to the argument. Its call operator is a template that accepts a const reference to any T, ignores it, increments current, and returns whether current now equals n. The example invocation is remove if over v from begin to end with Flag Nth of 3.
+
+Then: "a. Implement the missing part of Method 1. b. Which method is better? Why?"
+
+Pause here and answer before you go on.
+
+The steps.
+
+Step one, what remove does. Remove sees only an iterator range, so it cannot change the container's size. It moves the kept elements to the front, in order, and returns the new logical end.
+
+Step two, eliminating all the 3s: the erase-remove idiom. Call remove on the whole vector with the value 3, then erase from the iterator it returns up to the end. In C plus plus 20 there is a single call, std erase of v and 3.
+
+Step three, the two methods. Method 2 is wrong: algorithms may copy their predicate, and Flag Nth's counter lives in each copy. Lib std C plus plus's remove if first runs find if with a copy of the predicate, then continues with the original, whose count restarts.
+
+What was observed, from the list L13 check program for question 5, the remove program, built with g plus plus 15.2. Five lines.
+
+Remove of the value 3 returned index 6.
+
+After remove, before erase, the vector read 1, 2, 1, 2, 1, 2, 1, 2, 3, with size 9. The first six positions are the kept elements; the rest is whatever was left behind, and the size has not changed.
+
+After erase it read 1, 2, 1, 2, 1, 2, with size 6.
+
+Remove nth with n equal to 2, on the vector 10 to 90 in steps of 10, gave 10, 20, 40, 50, 60, 70, 80, 90, size 8: one element, 30, removed.
+
+Remove if with Flag Nth of 3 gave 10, 20, 40, 50, 70, 80, 90, size 7.
+
+The answer and interpretation: Method 1 is better. Predicates must be pure functions of their arguments, Sutter Item 3. Here two elements, 30 and 60, disappeared instead of one: the copy counted to three and flagged 30, then the original started again from zero and flagged the third element it saw after that, which was 60.
+
+Six point three. Worked example 3: the space overhead of the containers.
+
+The source: Stroustrup, TC plus plus PL third edition, section 17.8, exercise 22, page 505. It is list L13, question 9. The book gives no answer.
+
+The exercise: "22. Determine the space overhead of each of the standard containers on your implementation." The book rates it two point five.
+
+Pause here and decide how you would measure it before you go on.
+
+The method, in three steps.
+
+Step one, define it. Overhead is the size of the container object, plus the heap bytes beyond the payload, measured for N equal to one thousand ints.
+
+Step two, give each container a counting allocator. On allocate, add the bytes and count one block; on deallocate, subtract them. What remains at the end is the live footprint.
+
+Step three, predict each node size by hand from the layouts, then compare.
+
+The results, observed with lib std C plus plus and g plus plus 15.2. For each container: the object's size, the heap bytes, the number of blocks, the bytes per element, and where the bytes go.
+
+Vector of int: object 24 bytes; heap 4,096 bytes in 1 block; 4.12 bytes per element; the capacity is 1024.
+
+Vector of int after reserve: object 24 bytes; heap 4,000 bytes in 1 block; 4.02 bytes per element; exact capacity.
+
+Deque of int: object 80 bytes; heap 4,240 bytes in 9 blocks; 4.32 bytes per element; eight blocks of 512 bytes plus the map.
+
+List of int: object 24 bytes; heap 24,000 bytes in 1000 blocks; 24.02 bytes per element; each node holds next, previous and the int, plus 4 bytes of padding.
+
+Forward list of int: object 8 bytes; heap 16,000 bytes in 1000 blocks; 16.01 bytes per element; each node holds next and the int, plus 4 bytes of padding.
+
+Set of int: object 48 bytes; heap 40,000 bytes in 1000 blocks; 40.05 bytes per element; each node holds the colour, three pointers and the int.
+
+Map of int to int: object 48 bytes; heap 40,000 bytes in 1000 blocks; 40.05 bytes per element; the same node, with an 8-byte pair as the value.
+
+Unordered set of int: object 56 bytes; heap 24,872 bytes in 1001 blocks; 24.93 bytes per element; 16-byte nodes plus 1109 buckets.
+
+The hand check. A list node is 8 plus 8 plus 4, rounded up to 24. A tree node is 8 for the colour, plus 3 times 8 for the pointers, plus 4 for the int, rounded up to 40. A hash node is 8 plus 4, rounded up to 16. And for the buckets: 8,872 bytes divided by 8 bytes per bucket pointer gives 1109 buckets.
+
+The interpretation: node-based containers cost 4 to 10 times the payload, plus the allocator's own header per block, which this count does not include, plus scattering.
+
+Six point four. Worked example 4: when order N squared beats order N.
+
+The source: Stroustrup, TC plus plus PL third edition, section 18.13, exercise 1, page 547. It is list L13, question 8.
+
+The exercise: "1. Learn O notation. Give a realistic example in which an O of N times N algorithm is faster than an O of N algorithm for some N greater than 10." The book rates it two.
+
+Pause here and answer before you go on.
+
+The steps.
+
+Step one, a model. The quadratic algorithm takes about c 2 times N squared. The linear one takes about c 1 times N, plus c 0. Ignoring c 0, the quadratic one wins while N is less than a crossover N star of about c 1 over c 2.
+
+Step two, an example. The question is: does this array of N distinct ints contain a duplicate? The quadratic answer compares all N times N minus 1 over 2 pairs in place; its constant c 2 is one compare in the level-one cache. The linear answer inserts every element into an unordered set; its constant c 1 is an allocation, a hash and a pointer chase per element.
+
+Step three, measure both: the median of 9 trials, in two separate runs, with the list's N-squared-against-N program.
+
+The result on this machine, list L13, question 8: the pairwise scan was faster for every N up to and including 512, and slower from N equal to 1024 on, in both runs. The absolute times vary from run to run, so the deck does not quote them: reproduce them, do not quote them.
+
+Six point five. Worked example 5: smart pointers and closures.
+
+The origin: an original exercise, list L13, question 10, built on the rules file's sections on smart pointers and on lambdas. The books on disk have no exercise on the smart pointers or lambdas of C plus plus 11. The deck takes three of its parts, b, c and e.
+
+Part b. How many heap allocations do these two lines perform, and why? A std shared pointer of int named a, constructed from new int of 42. And b, initialised with std make shared of int with 42.
+
+Part c. A std weak pointer of Big outlives the last shared pointer to an object created with make shared of Big, where Big holds a 4 kibibyte array. When does Big's destructor run, and when are the 4 kibibytes returned to the heap?
+
+Part e. Does a std function from int to int allocate when it stores a lambda that captures n and returns x plus n? And when it stores a closure capturing a std array of four long longs?
+
+The exercise adds: "Verify every answer with a program that replaces the global operator new to count allocations."
+
+Pause here and answer all three before you go on.
+
+The answers.
+
+Part b. Shared pointer from new int: two allocations, first the int, then the control block. Make shared: one allocation, both side by side.
+
+Part c. Big's destructor runs at the last shared pointer. The 4 kibibytes go back only at the last weak pointer, because they share the control block's allocation.
+
+Part e. Lib std C plus plus's std function stores small, trivially copyable callables, up to 16 bytes, in place: no allocation for the lambda capturing n. The 32-byte closure holding the array is heap-allocated.
+
+What was observed, from the question 10 program, the smart-pointer and lambda program, built with the flag that stops g plus plus assuming that operator new and delete are sane. In order.
+
+Shared pointer of int from new int: allocations 2, deallocations 2.
+
+Make shared of int: allocations 1, deallocations 1.
+
+Make shared of Big with a weak pointer that outlives it: Big's destructor runs, with new equal to 1 and delete equal to 0 so far. After the last shared pointer: expired is 1, deallocations 0. After the weak pointer is reset: deallocations 1.
+
+Std function holding the lambda capturing n: allocations 0.
+
+Std function holding the closure with the array of four long longs: allocations 1.
+
+The measurement trap. Without that flag, g plus plus 15 assumes a replaced operator new touches no global state, so it caches the counter, and it reported 1 allocation for case b. That is a measurement artefact, recorded in list L13, question 10.
+
+Checklist for part six. You should be able to explain why the book's duplicate-elements loop is undefined from the first iteration, and why it crashes with capacity 3 but loops forever with spare capacity, and give the fix that steps by two. You should be able to say what remove does and does not do, write the erase-remove idiom in words, and explain why the stateful Flag Nth removed 30 and 60. You should be able to set up the counting-allocator measurement and reproduce the hand check of 24, 40 and 16-byte nodes and 1109 buckets. You should be able to state the crossover model c 1 over c 2 and the duplicate-detection example, with the observed crossover between 512 and 1024. You should be able to give the allocation counts for shared pointer from new, make shared, the weak pointer case and the two std function cases, and say why the counting flag matters.
+
+Part seven. The lab: a small vector of T and N.
+
+This part covers the lab's design, what the small-buffer optimisation does to moves and invalidation, the starter's real output and allocation counts, and the tasks with their measurable targets.
+
+Seven point one. Lab 13 design: a small-buffer optimisation.
+
+The picture: one small vector of T and 8 object, drawn as a dashed box. Inside it are three header fields, data, size and capacity, and then an inline buffer of eight cells, four filled and four empty, inside the object itself. A solid arrow from data curves to the first inline cell, labelled: while size is at most N, data points into the object. Below, a heap buffer of ten cells, and a dashed arrow from data to it, labelled: size greater than N.
+
+So up to N elements live inside the object: no allocation. Beyond N, the vector switches to a heap buffer, and it returns to inline storage when the heap buffer is released.
+
+The origin: this is an original lab; no public graded lab exists for this unit, as the lab's README says. It continues lab 04's Vec of T.
+
+Seven point two. What the small-buffer optimisation does to moves and invalidation.
+
+Heap mode. Moving steals the pointer: no allocation, no element moves, and it cannot throw.
+
+Inline mode. The elements are inside the source object, so they must be moved one by one into the destination's own buffer. That can throw if T's move can throw. So the small vector's move constructor is declared noexcept on the condition that T is nothrow move constructible.
+
+By contrast, std vector's move constructor can be unconditionally noexcept: it always just steals the buffer.
+
+Invalidation differs too. After moving a std vector, iterators into the source stay valid and point into the destination, because the buffer itself moved over. For an inline small vector they do not: the elements were copied to a new address.
+
+The constraints, in C plus plus 20. On the class: N greater than 0, std destructible of T, and std move constructible of T. On the copy operations: requires std copy constructible of T.
+
+Seven point three. The starter state: real output, g plus plus 15.2 at optimisation level two with debug information.
+
+The starter's test program printed ten lines, in order.
+
+PASS, differential against std vector, std string, N equal to 4.
+
+PASS, differential against std vector, int, N equal to 8.
+
+PASS, differential against std vector, std string, N equal to 1.
+
+PASS, strong guarantee of push back for every throw position, N equal to 4.
+
+PASS, a move-only element type, unique pointer, works.
+
+FAIL, concepts: small vector of unique pointer of int and 2 is not copy constructible.
+
+FAIL, small-buffer optimisation: 8 push backs into small vector of int and 8 allocate 0 times.
+
+FAIL, small-buffer optimisation: the 9th push back into small vector of int and 8 allocates exactly once.
+
+PASS, no leaks: operator new calls equal operator delete calls.
+
+And the summary: 3 checks failed.
+
+The exit status is 3. By design, the three failures are your targets; the README says so under "Starter state".
+
+The differential test runs 200,000 random operations against std vector with fixed seeds. That is a model-based test: the standard container is the oracle.
+
+Seven point four. Allocation counts of the starter: real output.
+
+The lab's benchmark counts operator new calls to push back n ints. The starter is heap-only. Five rows, each giving small vector of int and 8, then vector, deque and list.
+
+For n equal to 1: 1, 1, 2, 1.
+
+For n equal to 8: 4, 4, 2, 8.
+
+For n equal to 9: 5, 5, 2, 9.
+
+For n equal to 100: 8, 8, 2, 100.
+
+For n equal to 10,000: 15, 15, 84, 10,000.
+
+The reading. Vector grows through capacities 1, 2, 4 and so on, so it needs the ceiling of log base 2 of n, plus 1, allocations; for n equal to 100 that is 8. List needs one per node. Deque needs a block map, regrown now and then, plus one 512-byte block per 128 ints. The starter small vector matches vector exactly, because it is heap-only.
+
+The target after the small-buffer optimisation: 0 allocations for n up to 8, and the growth formula for n above 8. That is lab task 5. Throughput numbers: measure them yourself; they vary between runs.
+
+Seven point five. Tasks and measurable targets.
+
+Six tasks.
+
+Task 1, the small-buffer optimisation, marked TODO 1 in the starter: inline up to N, heap beyond, with every operation correct in both modes and across the transition.
+
+Task 2, moves: steal in heap mode, element by element in inline mode, and justify the conditional noexcept.
+
+Task 3, concepts, TODO 2: constrain the class and the copy operations; split the by-value assignment operator; paste the compiler errors for small vector of int and 0, and for copying a small vector of unique pointer of int and 4.
+
+Task 4, exception safety and invalidation, TODO 3 and TODO 4: the strong guarantee and aliasing safety in both modes; fill the invalidation table; and write one test per row that differs from std vector.
+
+Task 5, measure: size of, allocation counts, and push back throughput, as the median of 9 and the ratio to vector.
+
+Task 6, bloat: the symbols and the size of the text section at optimisation levels zero and two, with and without extern template.
+
+The targets: the lab's test program all PASS, with exit status 0; 0 allocations for n up to 8; and on Linux, the address sanitizer and the undefined-behaviour sanitizer report 0 errors.
+
+Checklist for part seven. You should be able to draw the small vector's two modes and say where data points in each. You should be able to explain why its move constructor is conditionally noexcept while std vector's is unconditionally noexcept, and why iterators survive a vector move but not an inline small vector move. You should be able to list the class and copy-operation constraints. You should be able to read the starter's three failures as targets and explain the differential test. You should be able to reproduce the allocation counts, 8 for 100 pushes into a vector, 84 for 10,000 into a deque, and say what the small-buffer optimisation must change.

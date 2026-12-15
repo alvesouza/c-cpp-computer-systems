@@ -1,0 +1,133 @@
+Class 09. Dynamic Memory Allocation: Writing a malloc. File 3 of 13: Part three, The core mechanism.
+
+Math is spoken, code and assembly are described as the order of operations and never read, and hexadecimal values are spelled in words. Observed numbers come from this course's Windows machine with the MSYS2 mingw64 toolchain and GCC 15.2.
+
+Part three. The core mechanism.
+
+Three point one, the answer to question five: a header word. The deck draws a block as an 8-byte header, then the payload, then padding. The pointer returned to the user, called bp for block pointer, points at the start of the payload, just past the header.
+
+The header sits just below the payload, so free of bp reads the word at bp minus 8.
+
+Block sizes are multiples of 16, so the four low bits of the size are always zero. Bit zero stores the allocated flag. Bits one to three are free for other flags.
+
+So the header value is the size combined with the allocated bit by a bitwise or. Example: an allocated 48-byte block. Forty-eight is hex three zero; or-ing in the allocated bit gives hex three one, which is 49.
+
+CS APP section 9.9.6 uses 4-byte headers and 8-byte alignment, which leaves three free bits. This class uses the x86-64 version.
+
+Three point two, a proposition: the adjusted block size. Statement. With an 8-byte header, an 8-byte footer, 16-byte alignment, and a heap start that is 16-byte aligned, the smallest legal block for a request of n bytes, with n at least 1, is asize of n equals the maximum of 32 and 16 times the ceiling of n plus 16, divided by 16.
+
+The derivation, in three steps.
+
+Step one: the block must hold the header, the payload and the footer, so it needs at least n plus 16 bytes.
+
+Step two: block sizes are multiples of 16, so that the next block's payload is also 16-aligned. So round n plus 16 up to a multiple of 16. That is 16 times the ceiling of n plus 16 over 16.
+
+Step three: a free block must be able to hold its own header and footer and, for explicit lists, two pointers. That is 8 plus 8 plus 8 plus 8, which is 32. Hence the floor of 32.
+
+The deck checks it with a script in the scratch folder: asize of 1 is 32, asize of 24 is 48, asize of 40 is 64, and asize of 100 is 128. Walk them. One plus 16 is 17, which rounds up to 32, and the floor is also 32. Twenty-four plus 16 is 40, which rounds up to 48. Forty plus 16 is 56, which rounds up to 64. One hundred plus 16 is 116, which rounds up to 128.
+
+Three point three, the implicit free list: the heap is the list. The deck draws a heap as a row of blocks, each labelled with its size and allocated bit. First a prologue, size 16, allocated. Then a 32-byte allocated block. Then a 48-byte free block. Then a 32-byte allocated block. Then a 64-byte free block. And last an epilogue, size zero, allocated. Arrows hop from each block to the next.
+
+The "next" pointer is implicit: next equals bp plus size. Nothing is stored for it; the size in the header is the link.
+
+The prologue, which is allocated, and the epilogue, which has size zero and is allocated, remove the edge cases at both ends.
+
+Free and allocated blocks sit on the same chain, so a search touches every block.
+
+The cost is order of the total number of blocks per malloc. Simple, and slow on big heaps.
+
+Three point four, placement policies, from CS APP section 9.9.7. Compare three policies on their rule and their behaviour.
+
+First fit. The rule: scan from the start and take the first free block that fits. The behaviour: it leaves small splinters near the front, while larger blocks survive at the end.
+
+Next fit. The rule: resume the scan where the last one stopped. The behaviour: faster scans, but studies cited by CS APP find worse utilization than first fit.
+
+Best fit. The rule: examine every free block and take the smallest one that fits. The behaviour: the best utilization, at the price of an exhaustive search on simple lists.
+
+Two remarks. With a list sorted by increasing size, first fit returns the best fit; that is list L09, question 7, group 2, statement d. And segregated lists, later, give best-fit-like placement without a full scan.
+
+Three point five, splitting the chosen block. The deck shows three rows. Before: one free block of 96. After a split: an allocated 48 followed by a free 48. With no split: one allocated 96, carrying 48 bytes of internal fragmentation.
+
+The rule: split when the remainder is at least the minimum block size, 32 here; otherwise hand out the whole block. Splitting improves utilization. Never splitting is faster and simpler, but wastes the remainder.
+
+Three point six, when no block fits: get more heap. Four steps.
+
+Step one: first try to coalesce adjacent free blocks into a big enough one. This is only needed if coalescing is deferred.
+
+Step two: otherwise ask the kernel, with sbrk, or with mem sbrk in the CS APP model, for at least the larger of the adjusted size and the chunk size.
+
+Step three: turn the new memory into one free block. The old epilogue header becomes its header, and a new epilogue is written at the new end.
+
+Step four: coalesce it with the last block if that one was free, then place the request in it.
+
+CS APP's extend heap routine rounds the request to keep alignment and asks for a chunk size of 4 kibibytes at a time, so that most malloc calls never reach the kernel.
+
+Three point seven, coalescing and the false-fragmentation problem. The deck draws: used, free 32, free 32, used. A 48-byte request fails, although 64 contiguous bytes are free.
+
+False fragmentation: adjacent free blocks that are not merged look like two small blocks.
+
+Immediate coalescing merges on every free. It is simple and, with boundary tags, constant time; but it can thrash when a block is repeatedly freed and reallocated.
+
+Deferred coalescing merges only when a request fails, or periodically. Fast allocators often defer.
+
+Three point eight, boundary tags, Knuth's idea: a footer copies the header. The deck draws a block as an 8-byte header, the payload, padding, and an 8-byte footer that holds the same value as the header. The pointer bp is 16-aligned, and the whole block size is a multiple of 16.
+
+The footer is the last word of the block. So the word just below a block's header is the previous block's footer.
+
+From bp we therefore reach both neighbours with one load each. The next block's header is at bp plus size minus 8. The previous block's footer is at bp minus 16: minus 8 to reach our own header, minus 8 more to reach the word below it.
+
+Three point nine, a proposition: coalescing in constant time. Statement. Take a heap where every block carries a header and a footer, bounded by an allocated prologue and an allocated epilogue, and where no two free blocks are adjacent before the call. Then free of bp restores the property "no two adjacent free blocks" with a constant number of memory accesses.
+
+The proof idea, in four steps.
+
+One: only the blocks immediately before and after bp can become adjacent free blocks, because the invariant held everywhere else.
+
+Two: the previous block's allocated bit and size are in its footer, one word below bp's header; the next block's are in its header, one word past bp's end.
+
+Three: there are four combinations of "is the previous block allocated" and "is the next block allocated". Each is handled by a constant number of reads and writes.
+
+Four: the prologue and the epilogue are allocated, so a previous block and a next block always exist, and no boundary checks are needed.
+
+Three point ten, the four cases. The deck draws each as three blocks: the previous neighbour, the freed block in the middle, and the next neighbour.
+
+Case one: previous used, next used. No merge.
+
+Case two: previous used, next free. Merge with the next block.
+
+Case three: previous free, next used. Merge with the previous block.
+
+Case four: previous free, next free. Merge all three.
+
+On free of bp you read the previous block's footer and the next block's header; both are one load away. Without footers, case three would need a scan from the start of the heap to find the previous block.
+
+Three point eleven, cases one and two, step by step. Let s be the size of the freed block, and s p and s n the sizes of its previous and next neighbours.
+
+Case one, previous allocated and next allocated. Step one: write the header and footer of bp as s with the allocated bit zero. Step two: nothing to merge. The result is one free block of size s at bp.
+
+Case two, previous allocated and next free. Step one: the new size, s prime, is s plus s n. Step two: write s prime with bit zero into bp's header. Step three: write the same value into the footer computed from the new header; that position lands exactly on the next block's old footer. Step four: the next block's old header is now dead bytes inside the merged block. The result starts at bp.
+
+Three point twelve, cases three and four, step by step.
+
+Case three, previous free and next allocated. Step one: s prime is s p plus s. Step two: write s prime with bit zero into the previous block's header and into bp's footer. Step three: the merged block starts at the previous block, so bp becomes the previous block's pointer.
+
+Case four, previous free and next free. Step one: s prime is s p plus s plus s n. Step two: write s prime with bit zero into the previous block's header and into the next block's footer. Step three: bp becomes the previous block's pointer. Two headers and two footers become dead bytes.
+
+Each case needs at most two reads of neighbour tags, two size reads, and two writes. Constant, as claimed. That closes the proof.
+
+Three point thirteen, an optimization: footers only in free blocks. The deck draws two block formats. An allocated block has a header whose low bits are zero, p and a, and then the payload, with no footer. A free block has a header and a footer, each with the low bits zero, one, zero: previous allocated, this one free.
+
+Bit one of every header now means "the previous block is allocated"; call it the p bit.
+
+Why this works: the footer was only ever read when the previous block was free, and free blocks still keep theirs.
+
+The cost: every state change must update the next block's p bit. The benefit: 8 more payload bytes per allocated block. This is CS APP section 9.9.11 and list L09, question 5.
+
+Three point fourteen, the CS APP heap invariant, Figure 9.42. The deck draws the start of the book's heap from left to right: a padding word, then the prologue header, size 8 allocated, then the prologue footer, size 8 allocated, then the regular blocks one to n, each with header and footer, and at the end the epilogue header, size zero allocated. A pointer named heap list p points between the prologue's header and its footer.
+
+The book's version uses 4-byte words, 8-byte alignment, a minimum block of 16 bytes, and a chunk size of 4 kibibytes.
+
+The padding word aligns the first payload. The prologue is an 8-byte allocated block with a header and a footer and nothing else. The epilogue is a size-zero allocated header.
+
+Heap list p points between the prologue's header and footer, which makes it a block pointer for the prologue.
+
+Checklist for part three. You should be able to explain why the four low bits of a size can hold flags, and build a header value such as hex three one for an allocated 48-byte block. You should be able to derive asize of n in three steps and compute it for 1, 24, 40 and 100. You should be able to describe the implicit list, its prologue and epilogue, and its cost. You should be able to compare first, next and best fit. You should be able to state when to split, and what happens when no block fits. You should be able to state and prove the constant-time coalescing proposition, and walk all four cases with their reads and writes. And you should be able to explain the footer-elision optimization and its cost.

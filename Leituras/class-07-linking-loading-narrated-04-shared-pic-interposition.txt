@@ -1,0 +1,165 @@
+Class 07. Compilation, Linking and Loading. File 4 of 6: Parts ten to twelve: shared libraries, position-independent code with the G O T and P L T, and interpositioning, with worked example 7.
+
+Math is spoken; code, assembly, commands and tool output are described, never read. Hexadecimal values are spelled in words, digit by digit, after the word hex, and stored bytes are said lowest address first. Every output called real comes from this course's machine, the Intel Core i7-9750H, with gcc and g plus plus 15.2 from MSYS2 targeting MinGW-w64, where files are in the Windows P E COFF format, not ELF; Linux material is quoted from CS APP, which is Computer Systems: A Programmer's Perspective, third edition, or labelled typical Linux output or simplified.
+
+Part ten. Shared libraries and loading them from applications, CS APP sections 7.10 and 7.11.
+
+Shared libraries and dynamic linking, section 7.10, figure 7.16. The picture, left to right. main 2 dot o, together with lib vector dot s o and lib c dot s o, goes into the linker, ld. Out comes prog 2 l, partially linked: it holds relocation and symbol information, but no library code. At load time, prog 2 l goes into the loader, execve, together with the dynamic linker, l d linux dot s o; the dynamic linker brings in the code and data of lib vector dot s o and lib c dot s o; and the result is a program fully linked in memory.
+
+Three points. First, the build: the shared library is made by compiling addvec dot c and multvec dot c as position-independent code into one shared object, and the program is built from main 2 dot c and that shared object. No library code is copied into prog 2 l.
+
+Second, at load time the loader sees the dot interp section, recorded in a program header of type P T INTERP, and runs the dynamic linker named there. The dynamic linker relocates lib c and lib vector into memory, patches prog 2 l's references to them, and then passes control to the program.
+
+Third, one copy of a library's code pages is shared by every process; each process gets private copies of its writable data. Update the library and every program uses the new version without relinking. Versioning and sonames are Stevanovic's chapter 10.
+
+Shared libraries on this machine: a DLL and its import table. Real output, with the load addresses removed from the ldd listing.
+
+The build: the two position-independent objects become lib vector dot d l l, and main 2 dot o is linked against that DLL to make prog d dot exe.
+
+objdump's private headers for prog d show an import entry for the DLL named lib vector dot d l l, listing two names: addcnt, with hint zero, at relative address hex f three five eight; and addvec, hint one, at hex f three six zero. The DLL's own export table lists four names, with ordinals 1 to 4: addcnt, addvec, multcnt and multvec. And MSYS2's ldd on prog d lists the DLLs the loader would map: ntdll dot d l l from the Windows system folder, others, and lib vector dot d l l from the lab's build folder.
+
+Four readings. The executable records which DLL and which names it needs, nothing else: the P E form of ELF's NEEDED entries and dynamic relocations. The DLL exports all four globals: unlike an archive, the whole library is mapped, whether you call multvec or not. MSYS2 ships an ldd that works on P E files, listing the DLLs the loader would map, like Linux ldd. And the Linux equivalent is readelf's dynamic-section listing, filtered for NEEDED; that is lab task 1.
+
+Loading and linking from applications, section 7.11. The program, abridged from CS APP figure 7.17, d l l dot c, Linux only, not run here, is built with the switch that exports the executable's symbols dynamically and linked with the d l library.
+
+Its order of operations. It defines two input arrays, x holding 1 and 2 and y holding 3 and 4, and an output array z of two ints. Main calls d l open on the file lib vector dot s o in the current directory, with lazy binding; if the handle is null, it prints d l error's message and exits. It calls d l sym on the handle with the name addvec, getting a function pointer; if d l error now reports an error, it exits. It calls addvec on x, y and z with length 2, prints z, then calls d l close on the handle, checking for failure, and returns zero.
+
+Three points. d l open loads and links a library while the program runs: with the flag R T L D NOW it resolves everything at once, and with R T L D LAZY on first use. d l sym looks a symbol up by name, which in C plus plus means the symbol must be extern C. And the uses: plug-ins, servers that load new handlers without restarting, and the Java native interface.
+
+The Windows version on this machine uses Load Library A, Get Proc Address and Free Library in the same three roles. The real run of dll 3 dot exe, compiled at optimisation level two, prints z equals 4 and 6. Its import list names only two DLLs, kernel 32 dot d l l and m s v c r t dot d l l. lib vector dot d l l is not imported: it is opened at run time.
+
+Checklist for part ten. You should be able to say what a partially linked executable contains; describe what the dynamic linker does at load time; explain what is shared between processes and what is private; read an import and an export table; and give the four steps of using d l open, d l sym, d l error and d l close, with their Windows counterparts.
+
+Part eleven. Position-independent code, the global offset table, the procedure linkage table and lazy binding, CS APP section 7.12.
+
+The problem. Five points.
+
+The goal: one copy of a shared library's code in memory, shared by every process, mapped at any address, because of address randomisation and because different programs load different sets of libraries.
+
+So the code must run without being modified. That is position-independent code, P I C, compiled with gcc's f pic or f P I C switch. Shared libraries must always be compiled this way; position-independent executables use f pie at compile time and pie at link time.
+
+References inside the module are easy: PC-relative addressing, fixed by the static linker.
+
+References to globals and functions that may live in another module need help: the module cannot know where that other module will be mapped.
+
+The key fact: the distance between a module's code segment and its data segment is a constant fixed at link time, wherever the module is loaded.
+
+The key idea: put the unknown addresses in a table in the data segment, which is writable and private to each process, and reach the table PC-relatively from the code.
+
+P I C data references: the global offset table, the G O T, CS APP figure 7.18, from lib vector dot s o.
+
+The picture. In the data segment, the G O T, with entries numbered from zero; entry 3 holds the address of addcnt. In the code segment, inside addvec, two instructions. First, a move from memory at the instruction pointer plus hex two zero zero eight b nine into r a x: that loads G O T entry 3, the address of addcnt. Second, add 1 to the int that r a x points to: addcnt plus plus, said as increment addcnt. And an arrow marks the fixed distance, hex two zero zero eight b nine, between that instruction and G O T entry 3, constant at run time.
+
+Four points. The G O T has one 8-byte entry per global object, variable or function, that the module references, and a relocation record for each. At load time the dynamic linker writes each entry with the absolute address of the object; each module that references globals has its own G O T. Code loads the address from the G O T entry PC-relatively, then dereferences it. And here addcnt is defined in lib vector dot s o itself, yet the compiler still used the general G O T path, because addcnt could be interposed by another module.
+
+P I C data references in real code. The C source: an extern int g, and a function get that returns g.
+
+The simplified Linux form, not compiler output. In a non-P I C executable, get is one RIP-relative load of g into the return register, then return. Compiled at optimisation level two with f P I C for a shared library, get first loads, RIP-relatively, g's G O T entry, which holds the address of g; then loads the int at that address; then returns.
+
+On this machine, real assembly from gcc 15.2 at optimisation level two, with or without f P I C, get is the same two loads: first, RIP-relatively, a pointer cell named refptr dot g; then the int it points to; then return. The pointer cell is defined in a read-only data section of its own, marked link-once discard, and it holds one 8-byte word: the address of g.
+
+Two readings. MinGW always reaches an external variable through a pointer cell, refptr dot g: the P E form of a G O T entry, merged across objects by the link-once discard marking. And f P I C changes nothing on P E: all x86-64 P E code is already RIP-relative.
+
+P I C function calls: the procedure linkage table and the G O T, CS APP figure 7.19.
+
+The picture has three pieces of code and two cells. The call site: a call to hex four zero zero five c zero, which is the call to addvec. The stub P L T entry 2, at hex four zero zero five c zero: an indirect jump through G O T entry 4; then, at hex four zero zero five c six, push the constant 1; then, at hex four zero zero five c b, jump to hex four zero zero five a zero. The stub P L T entry zero, at hex four zero zero five a zero: push the contents of G O T entry 1; then, at hex four zero zero five a six, an indirect jump through G O T entry 2, into the dynamic linker. The cells are G O T entry 4, and addvec in the shared object.
+
+The numbered arrows. One: the call goes to P L T entry 2. Two: the stub reads the slot, G O T entry 4. Three: on the first call, control goes on to P L T entry zero. Four: the resolver writes the address of addvec into G O T entry 4. And for later calls, G O T entry 4 leads straight to addvec.
+
+Three points. The P L T lives in the code segment: a 16-byte stub per called function. P L T entry zero jumps into the dynamic linker, and P L T entry 1 calls libc start main. The G O T lives in the data segment: entry zero holds the address of the dot dynamic section, entry 1 holds relocation information, entry 2 the dynamic linker's entry point; and entry 4 pairs with P L T entry 2 for addvec. Initially G O T entry 4 holds hex four zero zero five c six: the address of the second instruction of P L T entry 2.
+
+Lazy binding, step by step.
+
+The first call of addvec, in four steps.
+
+Step one. The program calls P L T entry 2 instead of addvec.
+
+Step two. The stub jumps indirectly through G O T entry 4. But G O T entry 4 still points to the next instruction of P L T entry 2, so control falls back into the stub.
+
+Step three. P L T entry 2 pushes the I D of addvec, which is 1, and jumps to P L T entry zero.
+
+Step four. P L T entry zero pushes G O T entry 1, the relocation information, and jumps through G O T entry 2 into the dynamic linker. The dynamic linker finds addvec, overwrites G O T entry 4 with its address, and jumps there.
+
+Every later call, in two steps. Control passes to P L T entry 2 as before. The indirect jump through G O T entry 4 now goes straight to addvec.
+
+The key idea. Lazy binding moves the cost of resolving a function from load time to its first call, and pays nothing for functions that are never called. After that, a call costs one extra indirect jump and memory reference.
+
+Lazy versus eager binding. Five points.
+
+Lazy binding, selected with the linker option z lazy, resolves a function at its first call, by the walk above. Startup pays only for the functions called.
+
+Eager binding resolves every jump slot at load time. It is selected with the linker option z now, which sets the flag BIND NOW in the dynamic section; or at run time with the environment variable L D BIND NOW set to 1; or with d l open's flag R T L D NOW. Startup pays for every function the module references, called or not.
+
+Why eager is common anyway. With full RELRO, which combines the linker options z relro and z now, the G O T is made read-only after loading, so an overwritten G O T entry cannot redirect a call. And errors for missing symbols appear at startup, not in the middle of a run. Some distributions link with z now by default; the lab's Makefile states both flags explicitly.
+
+The switch f no plt calls through the G O T directly, an indirect call through the function's G O T entry, with no P L T stub; it implies eager binding.
+
+And a design rule for an experiment: the gap between lazy and eager appears only when the executable references many functions it does not call.
+
+The P E contrast: the import address table, and no lazy binding. Real output, lab 07, task 2 part d, the Windows column.
+
+In prog d's main, the call at hex one four zero zero zero eight eight one four carries the bytes c seven, f f, f f, f f, and goes to hex one four zero zero zero eight seven e zero, labelled addvec. The next instruction loads, RIP-relatively, from a cell named fu 0 addcnt, with two leading underscores. And at hex one four zero zero zero eight seven e zero sits a stub generated by ld from the import library: a single indirect jump through the cell imp addvec, at hex one four zero zero zero f three six zero.
+
+Four points. Imp addvec is a slot of the import address table, the I A T, at hex one four zero zero zero f three six zero, which is the relative address hex f three six zero seen in the import listing.
+
+The I A T plays the G O T's role; the stub that jumps through imp addvec plays the P L T entry's role, without the second half that pushes an I D and jumps to P L T entry zero.
+
+The Windows loader fills every I A T slot before any code runs. That is always eager for ordinary imports, so no resolver stub is needed. Delay-loading is a separate, opt-in mechanism.
+
+And data: addcnt is reached through a pointer cell that MinGW's start-up code patches, a so-called pseudo-relocation, the cell fu 0 addcnt, because main 2 dot c was not compiled with the d l l import marking.
+
+Checklist for part eleven. You should be able to explain why shared code cannot be patched and what fact makes the G O T reachable; describe a G O T data access as two loads; say what refptr cells are on MinGW; draw P L T entries zero and 2 and G O T entries zero to 4 with their contents; walk through the first and a later call of addvec; contrast lazy and eager binding, with the ways to select each and why eager is common; and map the I A T and its stub onto the G O T and P L T.
+
+Part twelve. Library interpositioning, CS APP section 7.13, with worked example 7.
+
+Three moments. The picture is a timeline of three boxes.
+
+Compile time, done by the preprocessor. A local header named malloc dot h defines malloc of s as a macro that becomes mymalloc of s; the build adds the current directory to the include path. It sees the calls in recompiled source.
+
+Link time, done by the static linker. The linker option wrap malloc makes references to malloc resolve to a function named wrap malloc, with two leading underscores, and references to real malloc, also with two leading underscores, resolve to the real malloc. It sees every statically linked object.
+
+Run time, done by the dynamic linker. Setting L D PRELOAD to the shared object mymalloc dot s o, together with a lookup of malloc through d l sym with the handle R T L D NEXT, needs no rebuild at all. It sees every dynamic reference.
+
+Two points. The idea: intercept calls to a library function and run your own wrapper, which usually calls the real one. The uses: counting and tracing malloc or input and output, leak checkers, profilers, fault injection and sandboxing. And the later the moment, the more call sites it sees, and the less it needs from the program's build.
+
+Compile-time and link-time interpositioning, CS APP figures 7.20 and 7.21, in the form of list L 07 question 10 part a.
+
+Compile time. The local malloc dot h, found first because of the include-path switch, includes the standard library header, defines malloc and free as macros that become mymalloc and myfree, and declares those two. The file mymalloc c t dot c, compiled without the include-path switch so that it sees the real functions, defines mymalloc, which increments a malloc counter and calls the real malloc, and myfree, which increments a free counter and calls the real free. The build compiles mymalloc c t dot c, then compiles the program with the include-path switch and links it with that object.
+
+Link time. The file mymalloc l t dot c declares real malloc and real free, with the double-underscore prefix, and defines wrap malloc, which increments the malloc counter and calls real malloc, and wrap free, which increments the free counter and calls real free. The build compiles that file and the program, then links them with the wrap option for malloc and for free.
+
+The real relocation listing of prog dot o, abridged, shows two REL 32 entries: one at offset hex one three against malloc, one at offset hex four four against free.
+
+The reading. The wrap option acts on these undefined references: they resolve to wrap malloc and wrap free, while real malloc goes to the real one. It works on P E.
+
+Run-time interpositioning with L D PRELOAD, Linux only.
+
+The file mymalloc dot c defines a function named malloc itself, which wraps malloc in any program. Its order of operations. It keeps two statics: a pointer to the real malloc, and a per-thread busy flag, because fprintf may call malloc. If the real pointer is not yet set, it looks up the next malloc after itself with d l sym and R T L D NEXT. It calls the real malloc on the size. If the busy flag is clear, it sets it, prints the size and the returned pointer to standard error with fprintf, and clears it. It returns the pointer.
+
+The build compiles it at optimisation level two as a shared, position-independent object, linked with the d l library; then the program is run with L D PRELOAD set to that object.
+
+Four points. L D PRELOAD libraries are searched first, so their malloc interposes on libc's for every dynamic call site in the process: the program's and the libraries' own. R T L D NEXT finds the next definition in search order, which is the real one. The busy guard stops the recursion fprintf, malloc, fprintf, and so on; the lab instead prints from a destructor with the write system call. And this is Linux only, not run on this machine: P E has no equivalent of L D PRELOAD.
+
+Worked example 7: explain the counts. An original exercise of list L 07, question 10, since no book exercise covers interpositioning.
+
+The program, prog dot c, includes omitted. Main allocates a, room for 10 ints, with malloc; allocates b, 100 bytes, with malloc; makes c a copy of the string "hello" with strdup; frees a; allocates a again, room for 20 ints; prints c; frees a, b and c; and returns zero.
+
+The real runs, with no optimisation flag. The compile-time build prints hello, then: compile-time, malloc equals 3, free equals 4. The link-time build prints hello, then: link-time, malloc equals 5, free equals 4. The link-time build run with three arguments, a, b b and c c c, prints hello, then: link-time, malloc equals 8, free equals 4.
+
+Three questions. One: why does compile time count 3 mallocs but 4 frees? Two: where do link time's 2 extra mallocs come from, and why 3 more with three arguments? Three: what would L D PRELOAD on Linux see?
+
+Pause here and answer before you go on.
+
+The answers.
+
+One. The 3 mallocs written in main are renamed by the macro. Strdup's allocation happens inside the C runtime DLL, and is not renamed. But the free of c is written in main, so it is counted: 4 frees. Unbalanced counts are the hazard of compile-time wrapping.
+
+Two. The wrap option also rewrites MinGW's statically linked start-up code, which copies the argument vector with 1 plus argc mallocs. With no arguments argc is 1, so that is 2, and 3 plus 2 is 5. With three arguments argc is 4, so 5 start-up mallocs, and 3 plus 5 is 8. Strdup's call is still inside the DLL, so it is still not counted.
+
+Three. On Linux every dynamic reference binds to the preloaded malloc, including the one inside strdup and libc's own, for example the buffer for standard output. So expect a malloc count of at least 4. Not run here; the list marks it unverified.
+
+And the optimisation-level-two twist. Compiling prog dot c at level two to assembly and filtering for calls shows only four: the main hook, strdup, puts and free. Linking that object with the wrap options and running it prints hello, then: link-time, malloc equals 2, free equals 1. Real output.
+
+The reading: at level two gcc deletes malloc and free pairs whose memory is never used. Only the start-up mallocs and the free of c remain to be wrapped. Compile-time wrapping would survive, because mymalloc is opaque to the optimiser.
+
+Checklist for part twelve. You should be able to name the three interposition moments, the tool that does each, and what each sees; describe the compile-time macro and the link-time wrap and real names; describe an L D PRELOAD wrapper and its two traps, recursion and finding the real function; and explain every count in worked example 7, including the level-two result of 2 and 1.

@@ -1,4 +1,4 @@
-/* Original exercise (L16): dot product -- scalar, 4 scalar accumulators, and AVX2+FMA with
+/* L16 (worked example in the solution of Q11, Bakhvalov Ch. 9 Q2): dot product -- scalar, 4 scalar accumulators, and AVX2+FMA with
    4 vector accumulators. Checks results against a long double reference and times each
    (TSC ticks per element, best of REPS). Build (x86-64 with AVX2+FMA):
    gcc -std=c17 -O2 -fno-tree-vectorize -mavx2 -mfma -Wall -Wextra dot_avx2.c -o dot_avx2

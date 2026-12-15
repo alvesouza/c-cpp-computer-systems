@@ -1,0 +1,197 @@
+Class 02. Bits, Integers and Floating Point. File 4 of 7: Part four, second half: integer arithmetic and the C rules, Theorems 5 to 11.
+
+This is one file of the deep listening version of class 02, built from the final class 02 deck, the unit rules file and list L02. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Bit patterns are said in groups of four from the most significant bit, and hexadecimal values are spelled digit by digit after the word hex. Every program output and listing comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, in C 17 mode, where long is 4 bytes; sanitizer messages are typical Linux output. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part four, second half. Integer theory: arithmetic. Theorem 5, unsigned addition; detecting unsigned overflow; Theorem 6, two's-complement addition, with its proof in two steps and the 4-bit table; Theorem 7, detecting signed overflow; Theorem 8, negation; Theorem 9, multiplication; multiplying by constants; Theorems 10 and 11, division by a power of two; division in real compiler output; the C abstract machine's line between wrap and undefined behaviour; the undefined shifts; and checking for overflow correctly. CS APP sections 2.3.1 to 2.3.8.
+
+Four point ten. Theorem 5: unsigned addition is addition modulo 2 to the w.
+
+The statement, CS APP equation 2.11. Let x plus-u-w y denote the integer sum truncated to w bits. For x and y between 0 and 2 to the w minus 1: if x plus y is less than 2 to the w, the normal case, the result is x plus y. If x plus y is at least 2 to the w and less than 2 to the w plus 1, the overflow case, the result is x plus y minus 2 to the w. In both cases it equals x plus y modulo 2 to the w.
+
+The proof. The true sum is between 0 and 2 to the w plus 1, minus 2, so it needs at most w plus 1 bits. By Theorem 4, dropping bit w leaves the sum modulo 2 to the w. Bit w is 0 in the normal case and 1, worth 2 to the w, in the overflow case. End of proof.
+
+The deck's example with w equal to 4: 9 plus 12 is 21, which is at least 16, so the result is 21 minus 16, which is 5. The deck's picture, after CS APP Figure 2.22, shows the true sum on a tall axis from 0 to 2 to the w plus 1, and the result on a short axis from 0 to 2 to the w: the bottom half maps straight across, labelled normal; the top half drops by 2 to the w, labelled overflow.
+
+Extra examples, an illustration, not from the book, from the script. In 8 bits, 200 plus 100 is 300, which overflows, giving 300 minus 256, 44. In 32 bits, U max plus 1 is 2 to the 32, which overflows to 0. And on the wheel: 9 plus 12 in 4 bits is twelve clockwise steps from one zero zero one, crossing the dashed line once, landing on zero one zero one, 5.
+
+Four point eleven. Corollary: detecting unsigned overflow.
+
+The statement, CS APP section 2.3.1. For x and y between 0 and U max sub w, and s equal to x plus-u-w y, the addition overflowed if and only if s is less than x, equivalently, if and only if s is less than y.
+
+The proof. With no overflow, s equals x plus y, which is at least x. With overflow, s equals x plus the quantity y minus 2 to the w, and since y is less than 2 to the w, that quantity is negative, so s is less than x. End of proof.
+
+Check it on the 8-bit example: 200 plus 100 gave 44, and 44 is less than 200, so the corollary says overflow, correctly.
+
+Unsigned negation, CS APP equation 2.12. The unsigned negation of x is 0 for x equal to 0, and otherwise 2 to the w minus x. Indeed x plus 2 to the w minus x, modulo 2 to the w, is 0. With this addition, the w-bit unsigned numbers form an abelian group: addition is associative and commutative, 0 is the identity, and every element has an inverse. Two illustrations, not from the book: in 4 bits, the unsigned negation of 5 is 16 minus 5, 11, and 5 plus 11 is 16, which wraps to 0. In 8 bits, the negation of 1 is 255, which is why decrementing an unsigned zero gives U max.
+
+The deck compiles a function u add ok, which returns whether x plus y is greater than or equal to x, for unsigned x and y. At optimisation level two, gcc produces two instructions and a return: an add of the second argument into the first, and "set if no carry" into the low byte of the return register. gcc recognised the idiom: the test became the carry flag, C F, of the add. The carry flag is set exactly when the unsigned addition wraps, so "no carry" is exactly "no overflow". The theorem and the hardware flag are the same fact.
+
+Discussion. Why is this safe in C? Because unsigned arithmetic is defined to wrap, so computing x plus y and then comparing is legal. The same trick on signed ints is not legal, as Theorem 7's pitfall shows. A "what if": what if you test s less than x plus y, instead of s less than x? In C that compares s with the same wrapped sum, so it is always false; the corollary works only because it compares the result with an operand.
+
+Where it is used later: class 09, where an allocator must check that a header size plus a payload size did not wrap before calling the system; and class 12, where buffer offsets are added to positions.
+
+Four point twelve. Theorem 6: two's-complement addition.
+
+The statement, CS APP equation 2.13. Let x plus-t-w y be the integer sum truncated to w bits and read as two's complement. For x and y between T min and T max, there are three cases. If x plus y is at least 2 to the w minus 1, positive overflow: the result is x plus y minus 2 to the w. If x plus y is at least minus 2 to the w minus 1 and less than 2 to the w minus 1, normal: the result is x plus y. If x plus y is less than minus 2 to the w minus 1, negative overflow: the result is x plus y plus 2 to the w.
+
+Three remarks from the slide. Equivalently, x plus-t-w y equals U 2 T sub w of x plus y modulo 2 to the w. It produces the same bits as unsigned addition, so one add instruction serves both. And overflow needs operands of the same sign. The deck's picture, after CS APP Figure 2.24, shows the true sum on an axis from minus 2 to the w to plus 2 to the w, mapping into the band from minus 2 to the w minus 1 to plus 2 to the w minus 1: the middle maps straight across; the top band drops by 2 to the w; the bottom band rises by 2 to the w.
+
+The proof, part one: reduce to modular addition. Since the bit-level operation is the unsigned one, convert, add, convert back, CS APP equation 2.14: x plus-t-w y equals U 2 T sub w of T 2 U sub w of x, plus-u-w, T 2 U sub w of y. By Theorem 2, T 2 U of x is x plus x sub w minus 1 times 2 to the w, and similarly for y. By Theorem 5, unsigned addition is addition modulo 2 to the w. So the result is U 2 T of the quantity x plus x sub w minus 1 times 2 to the w, plus y plus y sub w minus 1 times 2 to the w, all modulo 2 to the w. The two correction terms are multiples of 2 to the w, so they vanish modulo 2 to the w, leaving U 2 T of x plus y, modulo 2 to the w.
+
+The slide's key idea: two's-complement addition is modular addition; the only question left is which representative of the residue class U 2 T picks.
+
+The proof, part two: four cases. Let z be x plus y, which lies between minus 2 to the w and 2 to the w minus 2. Let z prime be z modulo 2 to the w, and z double prime be U 2 T of z prime. Then z double prime is the result. Recall that U 2 T of u is u when u is less than 2 to the w minus 1, and u minus 2 to the w otherwise.
+
+Case one: z between minus 2 to the w and minus 2 to the w minus 1, below the band. Then z prime is z plus 2 to the w, which lies between 0 and 2 to the w minus 1, so U 2 T leaves it alone: the result is z plus 2 to the w. Negative overflow: two negatives gave a non-negative result.
+
+Case two: z between minus 2 to the w minus 1 and 0, negative but in range. Then z prime is z plus 2 to the w, which lies between 2 to the w minus 1 and 2 to the w, so U 2 T subtracts 2 to the w, and the result is z. Normal.
+
+Case three: z between 0 and 2 to the w minus 1. Then z prime is z, U 2 T leaves it, and the result is z. Normal.
+
+Case four: z between 2 to the w minus 1 and 2 to the w. Then z prime is z, which is in the upper half, so U 2 T subtracts 2 to the w: the result is z minus 2 to the w. Positive overflow: two non-negatives gave a negative result.
+
+Cases two and three together are the normal case of equation 2.13. End of proof.
+
+The deck's table for w equal to 4, rows of CS APP Figure 2.25, recomputed by script. Minus 8, one zero zero zero, plus minus 5, one zero one one: the exact sum is minus 13, five bits one zero zero one one; dropping the top bit gives zero zero one one, 3. Case one. Minus 8 plus minus 8: minus 16, five bits one zero zero zero zero; the result is zero zero zero zero, 0. Case one. Minus 8 plus 5, zero one zero one: minus 3, five bits one one one zero one; the result is one one zero one, minus 3. Case two. 2, zero zero one zero, plus 5: 7, five bits zero zero one one one; the result is zero one one one, 7. Case three. 5 plus 5: 10, five bits zero one zero one zero; the result is one zero one zero, minus 6. Case four.
+
+The slide's reading: the 5-bit column is the exact sum; dropping its top bit gives the 4-bit result. Case one results are 16 more than the integer sum; case four results are 16 less. On the wheel, case four crosses the green line clockwise and case one crosses it counter-clockwise.
+
+Extra examples in 8 bits, an illustration, not from the book, from the script. 100 plus 100 is 200, at least 128, so positive overflow: 200 minus 256 is minus 56. Minus 100 plus minus 100 is minus 200, below minus 128, so negative overflow: minus 200 plus 256 is 56. 127 plus minus 128 is minus 1, in range: mixed signs never overflow, because the sum lies between the two operands.
+
+Discussion. The assumption that both operands are in range, between T min and T max, is what bounds z between minus 2 to the w and 2 to the w minus 2, so that at most one correction of 2 to the w is ever needed. The intuition: overflow happens when the true sum leaves the band, and since one step of the wheel is 2 to the w, a single correction always brings it back. A common confusion: "overflow means the result is wrong by a little". No; it is wrong by exactly 2 to the w, which for 32 bits is about 4.3 billion, and it flips the sign.
+
+The five foundations for this result. The formal setup: the operation plus-t-w on w-bit two's-complement values. The conditions: the three ranges of the true sum. The assumptions: operands in range, which buys at most one wrap; two's complement, which buys equality with the unsigned bit operation. The formal statement: equation 2.13, or its compact form, U 2 T of the sum modulo 2 to the w. The empirical test: the deck's exhaustive 8-bit tester in Part eight checks this equation for all 65536 pairs of 8-bit values.
+
+Four point thirteen. Theorem 7: detecting two's-complement overflow.
+
+The statement, CS APP section 2.3.2. For x and y between T min and T max, and s equal to x plus-t-w y: positive overflow happens if and only if x is greater than 0, y is greater than 0, and s is less than or equal to 0. Negative overflow happens if and only if x is less than 0, y is less than 0, and s is greater than or equal to 0.
+
+The proof. Forward, for the positive case: overflow means x plus y is at least 2 to the w minus 1; each operand is less than 2 to the w minus 1, so both must be positive. Then s is x plus y minus 2 to the w, which is at most 2 times the quantity 2 to the w minus 1, minus 1, minus 2 to the w, which is minus 2. So s is negative. Backward: if x and y are positive and there were no overflow, s would be x plus y, which is positive; so s less than or equal to 0 forces overflow. The negative case is symmetric: x plus y less than minus 2 to the w minus 1 needs both negative, and then s, which is x plus y plus 2 to the w, is at least minus 2 to the w plus 2 to the w, which is 0; without overflow, s would be x plus y, negative. End of proof.
+
+The slide's pitfall: this rule is about the machine. In C, computing x plus y to test it is already undefined behaviour for int. Test before adding, which is worked example 2.
+
+An extra check on the 8-bit cases: 100 plus 100 gave minus 56: both operands positive, result not positive, so positive overflow, correctly. Minus 100 plus minus 100 gave 56: both negative, result non-negative, negative overflow. Note that the forward proof shows something stronger than the slide states: a positive overflow result is never 0, it is at most minus 2. So the test "s less than 0" would also work; the theorem's "less than or equal to 0" is simply safe.
+
+The hardware reads this theorem directly: the overflow flag, O F, of an add instruction is set exactly in the cases of Theorem 7. That is why the builtin add-overflow, in the next slides, compiles to an add followed by "set if no overflow".
+
+Four point fourteen. Theorem 8: two's-complement negation.
+
+The statement, CS APP equation 2.15 and web aside DATA colon TNEG. For x between T min and T max, minus-t-w x is T min if x equals T min, and otherwise minus x. At the bit level, minus-t-w x equals the complement of x, plus 1.
+
+The proof. For x greater than T min, minus x is representable and x plus minus x is 0. For T min: T min plus T min is minus 2 to the w, which is negative overflow, and the result is minus 2 to the w plus 2 to the w, which is 0. So T min is its own inverse. At the bit level: x plus the complement of x is all ones, because each position adds one 1 and one 0, with no carries. All ones is minus 1 in two's complement. So x plus the quantity complement of x plus 1 is congruent to 0 modulo 2 to the w, hence complement of x plus 1 is congruent to minus x. End of proof.
+
+The deck's 4-bit table. 5 is zero one zero one; its complement is one zero one zero, minus 6; plus 1 gives one zero one one, minus 5. And minus 8 is one zero zero zero; its complement is zero one one one, 7; plus 1 gives one zero zero zero, minus 8 again. In C, minus INT MIN and abs of INT MIN are signed overflow, so undefined behaviour.
+
+An extra example, an illustration, not from the book, from the script: negate 37 in 8 bits. 37 is zero zero one zero, zero one zero one. The complement is one one zero one, one zero one zero. Add 1: one one zero one, one zero one one. That is the pattern of minus 37 from Part three. The circle closes.
+
+A shortcut, which CS APP also gives in section 2.3.3: to negate, keep the rightmost 1 and every 0 to its right, and complement every bit to its left. An illustration, not from the book: 36 is zero zero one zero, zero one zero zero. The rightmost 1 is in the weight-4 place. Keep "one zero zero" at the right, and complement the five bits to its left, zero zero one zero zero, giving one one zero one one. The result is one one zero one, one one zero zero, which the script confirms is minus 36. Why it works: adding 1 to the complement turns the trailing ones of the complement, which were the trailing zeros of x, back into zeros, and carries into the position of the rightmost 1, restoring it.
+
+Discussion. Why does T min have no positive partner? Counting: there are 2 to the w patterns, zero uses one, and the remaining 2 to the w minus 1 cannot be split evenly into positive and negative pairs, because that number is odd. One value must be its own negative besides zero, and in two's complement it is T min. A "what if": in sign-magnitude, negation is just flipping the top bit and every value has a partner, but zero has two spellings. You cannot have both a symmetric range and a single zero with an even number of patterns.
+
+Where it returns: list L02, question 7, the absolute value function from Seacord's Effective C, whose remaining bug is exactly minus INT MIN. Part nine and the support parts come back to it.
+
+Four point fifteen. Theorem 9: multiplication keeps only the low w bits.
+
+The statement, CS APP equations 2.16 to 2.18. Unsigned multiplication is the product modulo 2 to the w. Two's-complement multiplication is U 2 T of the product modulo 2 to the w. And the bit patterns agree: T 2 B of the signed product equals U 2 B of the unsigned product of T 2 U of x and T 2 U of y. In words: the low w bits of the product are the same for both encodings.
+
+The proof of the bit-level equivalence. Write x prime for T 2 U of x, which is x plus x sub w minus 1 times 2 to the w, and y prime likewise. Then x prime times y prime is x y, plus 2 to the w times the quantity x sub w minus 1 times y plus y sub w minus 1 times x, plus x sub w minus 1 times y sub w minus 1 times 2 to the 2 w. Every term except x y is a multiple of 2 to the w, so x prime y prime is congruent to x y modulo 2 to the w. End of proof.
+
+The deck's 4-bit table. Zero one zero one times zero zero one one: 5 times 3 is 15; unsigned, 15 is one one one one; signed, the same bits are minus 1. One one zero one times zero zero one one: signed, minus 3 times 3 is minus 9; unsigned, 13 times 3 is 39; both truncate to zero one one one, 7. Zero one one one times zero one one zero: 7 times 6 is 42; the low four bits are one zero one zero, 10 unsigned and minus 6 signed. The slide notes that the full product needs 2 w bits, and the multiply instruction keeps the low w. In row two, the signed product minus 3 times 3 and the unsigned product 13 times 3 have the same low bits.
+
+Extra examples, an illustration, not from the book, from the script, in 8 bits. 20 times 13 is 260; modulo 256 that is 4, for both readings, since 4 has top bit 0. Minus 2 times 100 is minus 200; as a signed byte that wraps to 56. The same bits read as unsigned are 254 times 100, which is 25400, and 25400 modulo 256 is also 56. And the deck's motivation product, 50000 times 50000 in 32 bits, is 2500000000 modulo 2 to the 32, read as signed: minus 1794967296.
+
+Discussion. The assumption is truncation to w bits; it is what makes the high half of the product disappear and with it every difference between the encodings. The intuition: signed and unsigned values with the same bits differ by multiples of 2 to the w, and multiplying a multiple of 2 to the w by anything gives another multiple of 2 to the w, invisible in the low w bits. A common confusion: "signed and unsigned multiplication are different instructions, so they must give different bits". The low halves are always the same; only the high halves differ, and x86-64 has separate one-operand multiplies when the full 2 w-bit product is wanted.
+
+Four point sixteen. Multiplying by constants: shifts and load-effective-address.
+
+The deck compiles two functions: m 12, which multiplies a long long by 12, and m 14, which multiplies an int by 14. At optimisation level two, m 12 becomes a load-effective-address that computes the argument plus twice the argument, 3 x, into r a x, then an arithmetic left shift by 2, giving 12 x, then a return. m 14 became a single integer multiply by the constant 14.
+
+The principle, CS APP section 2.3.6: x shifted left by k computes x times 2 to the k for both encodings: shifting left appends k zeros, which multiplies by 2 to the k, then truncates. So x times 12 is the quantity x plus 2 x, times 4: one load-effective-address and one shift. For 14, which is 2 to the 3 plus 2 to the 2 plus 2 to the 1, or 2 to the 4 minus 2 to the 1, gcc chose a plain multiply here: whether shifts win depends on the target's costs. The slide's advice: read the output; do not guess. And overflow behaves identically: the shift also keeps only the low w bits.
+
+An illustration, not from the book, with x equal to 5, from the script. x times 12: 5 plus 10 is 15, shifted left by 2 is 60. x times 14 as 2 to the 4 minus 2 to the 1: 5 shifted left by 4 is 80, 5 shifted left by 1 is 10, and 80 minus 10 is 70. Both match the direct products.
+
+Four point seventeen. Theorem 10: right shift divides by 2 to the k, rounding down.
+
+The statement, CS APP section 2.3.7, "rounding down". For k from 0 to w minus 1: the logical right shift of an unsigned u by k equals the floor of u divided by 2 to the k. The arithmetic right shift of a two's-complement x by k equals the floor of x divided by 2 to the k.
+
+The proof. Unsigned: write u as 2 to the k times u prime plus r, where u prime is the unsigned value of the high w minus k bits and r is the unsigned value of the low k bits, between 0 and 2 to the k minus 1. Then u prime is the floor of u over 2 to the k. The logical shift produces exactly u prime, since zeros in front do not change it. Two's complement: write x as 2 to the k times x prime plus r, where x prime is the high part read as signed, B 2 T sub w minus k of the high bits, and r is between 0 and 2 to the k minus 1. Hence x prime is the floor of x over 2 to the k. The arithmetic shift produces the high bits with k copies of the sign bit in front, which is the sign extension of x prime to w bits, whose value is x prime by Theorem 3. End of proof.
+
+The deck's example. Minus 13 is one one one one, zero zero one one. Minus 13 shifted right by 3 is the floor of minus 1.625, which is minus 2. But C's minus 13 divided by 8 is minus 1, truncation toward zero.
+
+The extra example from Part three, now proved: hex b seven shifted right by 2. Logically, 183 becomes 45, the floor of 45.75. Arithmetically, minus 73 becomes minus 19, the floor of minus 18.25. But C's minus 73 divided by 4 is minus 18. The shift and the division disagree, by one, for negative values that are not multiples of 2 to the k.
+
+Why is the remainder r always non-negative in the signed case? Because the low k bits always have positive weights; only the top bit is negative, and it belongs to the high part. That is why the shift rounds down, toward minus infinity, and not toward zero.
+
+Four point eighteen. Theorem 11: the bias makes the shift round toward zero.
+
+The statement, CS APP section 2.3.7, "rounding up". For two's-complement x less than 0, and k from 0 to w minus 1, with arithmetic right shift: x plus 1 shifted left by k, minus 1, all shifted right by k, equals the ceiling of x over 2 to the k, which is C's x divided by 1 shifted left by k.
+
+The proof uses an identity: for integers x and y with y positive, the ceiling of x over y equals the floor of x plus y minus 1, over y. Write x as q y plus r, with r between 0 and y minus 1. If r is 0, both sides are q, because the floor of q plus y minus 1 over y is q. If r is positive, the ceiling is q plus 1, and x plus y minus 1 is the quantity q plus 1 times y, plus r minus 1, with r minus 1 between 0 and y minus 1, so its floor over y is q plus 1. With y equal to 2 to the k and Theorem 10, the shift computes the floor. And since x is negative, adding the bias 2 to the k minus 1 cannot overflow. End of proof.
+
+The deck's table. Minus 13 with k equal to 3: the plain shift gives minus 2, the biased shift gives minus 1, and C's division gives minus 1. Minus 12340 with k equal to 4: the plain shift gives minus 772, the biased shift gives minus 771, and C gives minus 771. Minus 16 with k equal to 4: all three give minus 1, since minus 16 is an exact multiple and the bias does not push it over a boundary.
+
+An illustration, not from the book, checked by the script: minus 73 divided by 4. The bias is 3. Minus 73 plus 3 is minus 70, and minus 70 shifted right by 2 is the floor of minus 17.5, which is minus 18. C's minus 73 divided by 4 is also minus 18. The bias turned the floor into the ceiling, which for a negative number is rounding toward zero.
+
+Discussion. Why must x be negative? For non-negative x, floor and truncation already agree, and adding a bias would be wrong: 5 plus 3, shifted right by 2, is 2, but 5 divided by 4 is 1. So the compiler adds the bias only when x is negative, with a conditional move or a mask. Why no overflow? The bias is positive and is added to a negative number, so the sum moves toward zero and stays in range. The intuition: the floor of a negative non-integer is one step further from zero than truncation; adding "almost one step", 2 to the k minus 1, before rounding down cancels that extra step exactly when there is a remainder, and does nothing when there is none.
+
+A "what if" variation: what if the compiler biased by 2 to the k instead of 2 to the k minus 1? Then exact multiples would be pushed over a boundary: minus 16 plus 16 is 0, shifted right by 4 is 0, but minus 16 divided by 16 is minus 1. The bias must be strictly less than the divisor.
+
+Four point nineteen. Division in real compiler output.
+
+The deck compiles three functions: div 8, signed int divided by 8; u div 8, unsigned divided by 8; and div 7, signed int divided by 7.
+
+div 8 becomes five instructions. Test the argument against itself, which sets the sign flag. Load-effective-address computes the argument plus 7 into e a x. A conditional move "if not sign" copies the original argument into e a x when it was non-negative, overwriting the biased value. An arithmetic right shift by 3. Return. This is Theorem 11 with a conditional move: the bias 7 is applied only to negative arguments.
+
+u div 8 becomes a move and a logical right shift by 3: Theorem 10 for unsigned, no bias needed.
+
+div 7 is not a power of two, so gcc multiplies by a "magic" constant. The order of operations: sign-extend the argument to 64 bits; multiply it by the constant minus 1840700269; shift the 64-bit product right by 32, keeping the high half; add the original argument; compute the argument's sign, all ones or all zeros, with an arithmetic shift by 31; shift the sum right arithmetically by 2; and subtract the sign, which adds 1 for negative arguments, rounding toward zero. The deck notes that minus 1840700269, read as unsigned, is hex nine two four nine two four nine three, which is the ceiling of 2 to the 34 over 7. That is Hacker's Delight territory, not CS APP.
+
+The script checked the constant: hex nine two four nine two four nine three is 2454267027; 2 to the 34 over 7 is 2454267026.29 and a bit, whose ceiling is 2454267027; and 2454267027 minus 2 to the 32 is minus 1840700269. The script also simulated the seven instructions and compared them with C's division for several inputs, including INT MAX and INT MIN: div 7 of 100 is 14, and div 7 of minus 100 is minus 14, as C requires. The idea, in one sentence: multiplying by roughly 2 to the 34 over 7 and then dividing by 2 to the 34, using shifts, divides by 7, and the constant is rounded up just enough that the error never reaches the next integer for any 32-bit input.
+
+Four point twenty. The C abstract machine: wrap versus undefined behaviour.
+
+The slide's three statements. Unsigned arithmetic is defined to be modulo 2 to the w, Theorems 5 and 9. Signed arithmetic in C is integer arithmetic; if the result is not representable, the behaviour is undefined, even though the hardware would compute Theorem 6. So the compiler may assume signed overflow never happens.
+
+The deck compiles g t, which returns whether x plus 1 is greater than x for an int x, and u g t, the same for an unsigned x. At optimisation level two, g t becomes "move 1 into e a x, return": always true. u g t becomes: clear e a x with an exclusive-or of the register with itself; compare the argument with minus 1, which as a 32-bit pattern is all ones, U max; set the low byte to 1 if they are not equal; return. So u g t must handle the wrap-around: it is true unless x is hex f f f f f f f f. Class 01 showed that g t folds even at optimisation level zero. Two options change the rules: the wrapping option makes signed overflow wrap, so it is defined; the trapping option makes it abort.
+
+Why may g t fold? In the abstract machine, x plus 1 is the mathematical x plus 1 whenever the program is defined, and the mathematical x plus 1 is always greater than x. The only input where the hardware disagrees is INT MAX, and there the program has undefined behaviour, so the compiler owes nothing. For unsigned, the wrap at U max is defined, so the compiler must produce the comparison.
+
+Four point twenty-one. Shifts: the undefined cases.
+
+The deck's program defines a function shl, marked as never inlined, that shifts an unsigned x left by an unsigned k. Main reads k from the command line and prints 1 u shifted left by k. The real runs: with k equal to 32, the default, it printed 1; with k equal to 33, it printed 2.
+
+The deck's explanation. C 17 section 6.5.7: a count greater than or equal to the width, or negative, is undefined behaviour. The x86 shift instruction masks the count to 5 bits for 32-bit operands, or 6 bits for 64-bit ones: 32 becomes 0 and 33 becomes 1. That is what we saw, this time. With a constant count, the optimiser may produce anything. And left-shifting a negative value, or shifting a 1 into or past the sign bit, as in 1 shifted left by 31 for a 32-bit int, is undefined in C 17: write 1 u shifted left by 31.
+
+The arithmetic of the masking, from the script: 32 and-ed with 31 is 0, so 1 shifted by 0 is 1; 33 and-ed with 31 is 1, so 1 shifted by 1 is 2. A program that "works" because the hardware masks the count will break on a processor that does not mask, or when the compiler evaluates the shift at compile time with different rules.
+
+Four point twenty-two. Checking for overflow correctly.
+
+The deck shows four functions. add ok bad returns whether a plus b minus b equals a: undefined behaviour has already happened if a plus b overflowed. add ok tests before adding: if b is positive, it returns whether a is at most INT MAX minus b; otherwise, whether a is at least INT MIN minus b. add c 23 uses C 23's checked add, from the header std c k d int dot h, and returns true when there is no overflow. add g n u uses gcc's builtin add-overflow, likewise negated.
+
+The slide's points. A test that performs the overflowing operation is itself undefined and may be optimised away. The builtin add-overflow compiles to an add followed by "set if no overflow", worked example 2: the hardware's overflow flag is exactly Theorem 7. And for sizes, a malloc of n times the size of T can wrap, which was the XDR bug; use calloc with n and the size separately, or a checked multiply.
+
+An illustration, not from the book, with numbers from the script. Take a equal to 2000000000 and b equal to 200000000. b is positive, so add ok compares a with INT MAX minus b, which is 2147483647 minus 200000000, 1947483647. That subtraction cannot overflow, because subtracting a positive number from INT MAX stays in range. a is greater than 1947483647, so add ok returns false. Correctly: the true sum, 2200000000, is greater than INT MAX.
+
+Why does the test never overflow? For b positive, INT MAX minus b lies between 0 and INT MAX minus 1. For b zero or negative, INT MIN minus b lies between INT MIN and 0, because subtracting a non-positive number from INT MIN moves it up, and by at most INT MIN's distance from zero, so it never passes 0; the extreme case, b equal to INT MIN, gives exactly 0. Every intermediate value is representable, so the test is defined for every input.
+
+Four point twenty-three. Discussion and five foundations for the arithmetic half.
+
+The formal setup: the operations plus-u, plus-t, minus-t, times-u, times-t and the shifts, each defined as the exact integer operation followed by truncation to w bits and a reading. The conditions: the overflow conditions of Theorems 5 and 6, and their detection rules in the corollary and Theorem 7. The assumptions and what each buys: truncation to w bits buys closure, every result is a w-bit pattern; two's complement buys one adder and one multiplier for both encodings; the arithmetic right shift buys floor division by powers of two; and, in C, the undefinedness of signed overflow buys the optimiser the right to treat signed arithmetic as mathematical. The formal statements: Theorems 5 to 11 as written. The empirical tests: the exhaustive 8-bit tester and the full-width property tests of Part eight, and reading the compiler's output, as the deck does for every theorem that has a machine instruction.
+
+Where this half returns later. The carry and overflow flags return in class 05, x86-64 basics, as the condition codes behind every conditional jump. Multiplication by constants with load-effective-address returns in class 05, where load-effective-address is introduced as an instruction. The undefinedness of signed overflow returns in class 03, as one entry in the taxonomy of undefined behaviour, and in class 16, where it lets the compiler prove that a loop counter does not wrap and vectorise the loop.
+
+Four point twenty-four. Think-aloud checks for the second half of Part four.
+
+First check. In 8-bit two's complement, compute minus 90 plus minus 60 and say which case of Theorem 6 applies. Pause here and answer before you go on.
+
+Answer. The true sum is minus 150, which is below minus 128, so it is negative overflow, case one. The result is minus 150 plus 256, which is 106. Theorem 7 confirms it: both operands negative, result non-negative.
+
+Second check. Without dividing, compute C's minus 50 divided by 8 the way gcc's div 8 does. Pause here and answer before you go on.
+
+Answer. The argument is negative, so the conditional move keeps the biased value: minus 50 plus 7 is minus 43. Shift right arithmetically by 3: the floor of minus 43 over 8, which is minus 5.375, is minus 6. Check: C's minus 50 divided by 8 truncates minus 6.25 to minus 6. Without the bias, the shift would have given the floor of minus 6.25, minus 7.
+
+Third check. Why can the compiler fold x plus 1 greater than x to true for int, and why is the same code with the wrapping option not folded? Pause here and answer before you go on.
+
+Answer. Without the option, signed overflow is undefined, so the only input that could make the test false, INT MAX, is outside the defined behaviour, and the compiler may assume it never occurs. With the wrapping option, overflow is defined as two's-complement wrap, INT MAX plus 1 is INT MIN, the test is false for INT MAX, and the compiler must emit a comparison, just as it does for unsigned.
+
+You should be able to: state and prove Theorems 5 to 11; detect unsigned overflow with "s less than x" and signed overflow with the sign rule of Theorem 7; negate by complement-and-add-one and by the rightmost-one shortcut; explain why the low w bits of a product do not depend on the encoding; recognise multiplication by a constant as shifts and load-effective-address; explain the bias in signed division by a power of two and the magic constant in division by 7; and write an overflow check that never performs the overflowing operation.

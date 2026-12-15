@@ -1,0 +1,177 @@
+Class 10. Exceptions, the Kernel and Virtual Memory. File 5 of 6: Part seven, measuring; Part eight, pitfalls; Part nine, the in-class exercises; and Part ten, the wrap-up.
+
+Math is spoken, code and assembly are described as the order of operations and never read, and hexadecimal values are spelled in words after the word hex. Observed numbers come from this course's Windows x86-64 machine with MSYS2 GCC 15.2 at optimisation level two; Linux-only programs are described, not run here.
+
+Part seven. Measuring virtual memory.
+
+This part covers four frames: counting page faults, a harness for TLB effects, measuring system-call cost, and the threats to virtual memory measurements.
+
+Counting page faults. First, two kinds. A minor, or soft, fault needs no input or output: a demand-zero page, a page already in the page cache, a copy-on-write copy. A major, or hard, fault needs the page to be read from disk. Their costs differ by orders of magnitude, so count them separately.
+
+On Windows, observed: GetProcessMemoryInfo reports a page-fault count, which you read before and after the region of interest. In faults dot c that gave about 1 fault per first-touched page, and 0 on the second pass. The counter includes soft faults.
+
+On Linux, described and not run here, four tools. Getrusage for the calling process, which gives minor and major fault counts in code, around a region. The time utility in verbose mode, which gives whole-run major and minor fault counts. Perf stat with the page-fault, minor-fault and major-fault events. And the proc maps and smaps files for a process, which list the areas and how much of each is resident.
+
+The key idea: a fault count is a hypothesis test. Predict it from the access pattern, meaning the pages touched and the copy-on-write writes, and compare. A mismatch means your model of the program is wrong.
+
+Measuring TLB effects: a harness, tlb dot c. It runs here; the deck quotes no numbers from it.
+
+The order of operations. An outer loop takes a page count n from 16 up to 2 to the 16, multiplying by 4 each time: from 64 kibibytes to 256 mebibytes of buffer. For each n: allocate n pages and a permutation array of n entries. Fill the permutation with 0 to n minus 1, then shuffle it with the Fisher-Yates algorithm. Build a cycle: in the page numbered by each permutation entry, store a pointer to the page numbered by the next entry, wrapping at the end. Start a pointer at the first page of the cycle. Take a monotonic clock reading. Then, 2 to the 24 times, replace the pointer with the pointer stored where it points: a chain of dependent loads. Take a second clock reading. Print the nanoseconds per load, and print the final pointer too so the compiler cannot remove the loop; free the buffers.
+
+What it measures. One load per page, in a random cycle, each load depending on the last: the time per load is the latency of a TLB lookup or a page walk, plus a cache or DRAM access. Building the cycle touches every page first, so faults stay out of the timed loop.
+
+What to expect: steps where the page count passes the L1 and the L2 TLB entry counts. On Linux, add perf stat with the data TLB load and load-miss events; event names vary by CPU, so check perf list. Measure it yourself; this deck quotes no times.
+
+Measuring system-call cost. Five rules. Time a loop of 10 to the 6 trivial calls and divide. On Linux, use the raw system call for getpid, not a library call that might be answered in user space. Compare with a loop of empty function calls.
+
+Run it several times; report the median and the spread; pin the thread to one core.
+
+Strace in counting mode counts calls and errors per system call. It slows every call a lot, because it stops the process at each one, so use it to count, not to time.
+
+Perf trace, and ltrace for library calls, are the other standard tools on Linux.
+
+Expect the cost to depend on the CPU, the kernel version and its security mitigations, for example extra page-table switching on kernel entry on some systems. Measure on the machine you care about.
+
+Threats to virtual memory measurements. Eight of them.
+
+One, first-touch faults inside the timed region. The first pass over a fresh buffer measures page faults, not your loop. Touch it, or memset it, first, then time.
+
+Two, silent page-size changes. Linux transparent huge pages can back a buffer with 2 mebibyte pages and erase a TLB effect. Check the anonymous huge pages line in smaps, or control it with madvise.
+
+Three, cache-set conflicts. One load at the same offset in every page maps every load to the same few L1 sets; you then measure conflict misses, not TLB misses. Vary the offset per page.
+
+Four, prefetchers. Sequential page order lets the hardware prefetch; randomise the order.
+
+Five, layout randomness. ASLR moves the heap and stack per run, as observed in vminfo; repeat runs.
+
+Six, frequency scaling, other processes, and timer resolution. Repeat, report the spread, and use a monotonic clock.
+
+Seven, virtual machines, such as WSL2 and the cloud. Nested paging makes each TLB miss a two-dimensional walk, so TLB effects look larger than on bare metal.
+
+Eight, counter semantics. The Windows page-fault count mixes soft and hard faults; perf multiplexes counters when you request more than the hardware has.
+
+You should be able to define minor and major faults and name the tool that counts each on Windows and on Linux; describe the TLB harness and why it uses a random dependent chain and touches every page first; state the rules for timing a system call; and list the eight threats with the fix for each.
+
+Part eight. Pitfalls.
+
+This part covers three frames: pitfalls in kernel code, pitfalls in user code, and one pitfall observed on this machine, followed by five misconceptions.
+
+Pitfalls in kernel code, WeensyOS and friends. Six of them.
+
+Mixing virtual and physical addresses. Page-table entries hold physical addresses; the kernel needs a virtual alias to read them. In WeensyOS that is the kernel's identity map; user mappings are not identity.
+
+Forgetting permission bits. A page mapped without PTE U faults in user mode, and that holds at any level of the walk. A page mapped with PTE W where it should not be, such as the console or kernel memory, breaks isolation silently.
+
+Level numbering. CS APP's L1 is the top; Intel's and WeensyOS's L4 is. Indices taken in the wrong direction map the wrong pages without crashing.
+
+Leaking on failure. A half-built child, when fork runs out of memory, must give back every page and every page-table page. The lab checks this: the free-page count must be equal before and after N fork and exit cycles, with N at least 100.
+
+Stale TLB entries. After changing or removing a PTE, invalidate it, with invalidate-page or a C R 3 reload, on every core that may cache it.
+
+Running WeensyOS natively on Windows. It needs the CS 61 Linux toolchain and QEMU: Docker on WSL2, or a Linux virtual machine.
+
+Pitfalls in user code. Six more.
+
+Assuming allocated memory is resident. Pages appear on first touch; timing the first pass of a loop measures page faults, as faults dot c showed.
+
+Testing mmap against null. Failure is MAP FAILED. An mmap of length zero fails, and touching a mapped page that lies wholly past the end of the file raises SIGBUS.
+
+MAP PRIVATE when you meant MAP SHARED. Writes go to a private copy and never reach the file; that is CS APP homework 9.14, list L10, question 9. And the file must be opened read-write for a writable shared mapping.
+
+Expecting mmap to read the file at call time. Page faults do the input and output, later, one page at a time.
+
+Ignoring errno conventions. The raw system call returns minus errno; the libc wrapper returns minus 1 and sets errno. Check the form you actually called.
+
+Huge forks are cheap, until they are not. Copy-on-write defers the copies; a child that writes everywhere pays them all, plus a fault per page.
+
+Pitfall, observed: a variable changed by a fault handler. Without volatile on the handled counter, restart dot c compiled at optimisation level two printed: after, B C, faults handled, 0. Yet the handler ran.
+
+The generated code, from GCC 15.2 at optimisation level two, asked for Intel-syntax assembly, with lines elided, shows the order of operations. Load the page pointer. Load the handled counter into a register: it is read here, before the store that faults. Load the address of the format string. Store the byte 66, the letter B, at offset 100 of the page: this is the store that faults. Load that byte back, sign-extended, for printing. Store the byte 67, the letter C, at offset 101. The print then uses the counter value read before the fault.
+
+Two readings. To the compiler, a store is just a store: it cannot call a function, so reading the counter early is legal. The fault handler runs inside the store anyway. And volatile forces the read to happen where the source puts it; the fixed program prints faults handled, 1. Class 11's signal handlers have the same problem, solved with a volatile sig atomic t variable.
+
+Five misconceptions, each with its correction. A page fault is an error: no, most are routine. Virtual memory means swap: no, it means translation; swap is optional. Fork copies the address space: no, it copies page tables. More RAM removes TLB misses: no, reach depends on entries times page size. The kernel is a process: no, it is code entered through exceptions.
+
+You should be able to name each kernel pitfall and its fix; name each user-code pitfall and its fix; explain why the handled counter printed 0 without volatile, from the order of the generated loads and stores; and correct the five misconceptions in one sentence each.
+
+Part nine. In-class exercises.
+
+Four exercises. Each question is read first, then a pause, then the answer from the deck.
+
+Exercise 1: classify the event. This is the rules file's self-check question 1. For each event, give the exception class, whether it is synchronous, and where control goes afterwards. Part a, an integer divide by zero. Part b, a timer interrupt. Part c, a read system call. Part d, a page fault on a valid, lazily mapped page. Part e, a machine check.
+
+Pause here and answer before you go on.
+
+The answers. Part a: a fault, exception 0, synchronous. Linux does not recover: the process gets SIGFPE, and the shell says Floating exception. Part b: an interrupt, asynchronous. It returns to the next instruction, possibly in another process, if the scheduler switches. Part c: a trap, synchronous and intentional. It returns to the instruction after syscall, with the result in R A X. Part d: a fault, exception 14, synchronous. The kernel maps the page and re-executes the same instruction; the program does not notice. Part e: an abort, exception 18. It never returns to the program.
+
+Exercise 2: split a stack address. Split the virtual address hex zero zero zero zero, seven f f d, zero zero zero zero, one zero zero eight into its four page-table indices and offset. This was a self-check question of the previous version of this deck.
+
+Pause here and answer before you go on.
+
+The answer, checked with calc dot py. Write the low 48 bits in groups of 9, 9, 9, 9 and 12. The first group is zero followed by eight ones, which is 255. The second is one one one one one zero one zero zero, which is 500. The third is nine zeros, which is 0. The fourth is eight zeros and a one, which is 1. The last twelve bits are zero zero zero zero, zero zero zero zero, one zero zero zero, which is hex zero zero eight.
+
+So L4 is 255, hex f f; L3 is 500, hex one f four; L2 is 0; L1 is 1; the offset is hex zero zero eight.
+
+L4 index 255 is the last slot of the user half: bit 47 is 0 and bits 46 to 39 are all 1. These are addresses just below 2 to the 47, where Linux puts the stack.
+
+Exercise 3: what do the page tables cost? On x86-64, with four levels and 4 kibibyte tables, how much page-table memory is needed to map: part a, a single 4 kibibyte page, in an otherwise empty address space; part b, a contiguous 1 gibibyte region aligned on a 1 gibibyte boundary, with 4 kibibyte pages; part c, the same 1 gibibyte with 2 mebibyte pages. And part d: what is the TLB reach of 1536 entries with 4 kibibyte pages, and with 2 mebibyte pages?
+
+Pause here and answer before you go on.
+
+The answers. Part a: one table per level, 4 times 4 kibibytes, which is 16 kibibytes, to map 4 kibibytes.
+
+Part b: the region is one L3 entry. That needs 1 L4, 1 L3 and 1 L2 table, plus 2 to the 30 over 2 to the 21, which is 512, L1 tables, because each L1 table maps 2 mebibytes. In all, 515 times 4 kibibytes is 2060 kibibytes, about 2.01 mebibytes: about 0.2 per cent of the region.
+
+Part c: the L2 entries map 2 mebibyte pages directly, with PS equal to 1. So 3 tables, 12 kibibytes.
+
+Part d: 1536 times 4 kibibytes is 6 mebibytes; 1536 times 2 mebibytes is 3 gibibytes.
+
+All the numbers come from calc dot py. Huge pages cut both costs: fewer table pages, a shorter walk, and 512 times the reach per TLB entry.
+
+Exercise 4: MAP PRIVATE instead of MAP SHARED. The setting is CS APP homework 9.14, list L10, question 9: given an input file hello dot txt containing the string Hello, world, followed by a newline, write a C program that uses mmap to change its contents to Jello, world. The list's solution maps the file with read and write protection and MAP SHARED, stores the letter J into the first byte, and calls msync.
+
+The question: suppose you write MAP PRIVATE instead. What does printing the file with cat show afterwards, and what happened at the store?
+
+Pause here and answer before you go on.
+
+The answer. It prints Hello, world: unchanged. The private area's PTE is read-only. The store takes a protection fault; the kernel sees a private copy-on-write area, copies the page into a fresh frame for this process, and restarts the store there. The page-cache page of the file is never modified, so neither msync nor munmap writes anything back.
+
+This is reasoned from CS APP section 9.8.1; the program needs Linux and was not run here, because MinGW has no memory-mapping header.
+
+You should be able to classify any event into the four classes with its return point; split any canonical address into 9, 9, 9, 9 and 12 by hand; compute page-table memory and TLB reach for 4 kibibyte and 2 mebibyte pages; and explain, fault by fault, why a private mapping never changes the file.
+
+Part ten. Wrap-up.
+
+This part covers the lab brief, the readings, the self-check questions, the summary, and the next class.
+
+The lab brief. Lab 10 lives in the Labs folder, under lab 10, kernel virtual memory. It is CS 61 Pset 3a, WeensyOS, with its four phases, kernel isolation, isolated address spaces, virtual page allocation and overlapping address spaces, and Pset 3b, Fork, covering fork and exit. The handout is on the CS 61 site, under WeensyOS. An alternative with a public schedule is Brown CSCI 0300, Lab 4 and Project 4, on the same WeensyOS codebase.
+
+It runs in QEMU inside the CS 61 Docker image, with the WSL2 backend, or in a Linux virtual machine; not natively on Windows. For every page-table change, state which PTE bits you set and why: P, W, U. Explain in your results file how copy-on-write would change your fork.
+
+The measurable output: each phase meets the handout's acceptance behaviour with no kernel panic, and 0 physical pages are leaked: the free-page count is identical before and after N fork and exit cycles, with N at least 100. Record N.
+
+The readings are listed in the reading route in the support parts below.
+
+The self-check questions. Eight of them; they are asked again, with pauses, in the self-test.
+
+One. Why does a page fault return to the same instruction while a syscall returns to the next one?
+
+Two. Which register carries the fourth system-call argument on x86-64 Linux, and why not R C X?
+
+Three. Split hex zero zero zero zero, seven f one two, three four five six, seven eight nine a into its four page-table indices and offset.
+
+Four. Why does every level of the walk need the U bit for a user access to succeed?
+
+Five. How many memory references does a TLB miss cost in the worst case, and what caches help?
+
+Six. Walk through copy-on-write after fork when the child writes to a global variable. Which PTEs change in the parent at fork, and why?
+
+Seven. Why does WeensyOS give each process its own page table, and what does switching C R 3 cost?
+
+Eight. What is the difference between MAP PRIVATE and MAP SHARED? And why can closing the file descriptor follow mmap?
+
+The summary, in six points. Exceptions, meaning interrupts, traps, faults and aborts, are the only doors into kernel mode; a fault re-executes, a trap and an interrupt continue. A system call is a trap: number and arguments in registers, minus errno back in R A X. The MMU translates every address through a per-process page table, and only the VPN is translated; multi-level tables make table memory scale with use; x86-64 uses four 9-bit levels and a 12-bit offset; and permissions are the AND along the walk. The TLB caches translations; its reach, not just cache size, bounds random-access performance, and huge pages multiply the reach. Linux describes legal memory with areas, and the fault handler reconciles areas and page tables: demand paging, demand-zero pages, copy-on-write fork, and mapped files. And measure it: fault counters and TLB-miss counters test your model of a program; time only with the first-touch, page-size and layout threats controlled.
+
+Next class: processes, signals and the shell. The process interface built on today's mechanisms: fork, with copy-on-write; execve, which deletes areas and maps new ones; waitpid; and zombies. File descriptors across fork; pipes, dup2 and redirection. Signals: how a fault the kernel cannot fix becomes SIGSEGV; handlers, async-signal safety, and races with the main flow. And the program that uses all of it: the shell, which is CS 61 Pset 4 and the CMU Shell Lab. To prepare, read CS APP third edition, sections 8.4 to 8.8, the rest of chapter 8.
+
+You should be able to state the lab's acceptance criteria, including the leak check; answer the eight self-check questions; and give the six-point summary from memory.

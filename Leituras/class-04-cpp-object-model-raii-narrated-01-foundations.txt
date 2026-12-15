@@ -1,0 +1,109 @@
+Class 04. C plus plus for C Programmers, part one: the Object Model, RAII and Move Semantics. File 1 of 6: Part one, orientation; Part two, motivation; and Part three, the seven definitions.
+
+Math is spoken, and code, assembly and compiler flags are described as the order of operations and never read; hexadecimal values are spelled in words. Every program output and assembly listing comes from this course's Windows x64 machine, g plus plus 15.2 from MSYS2 targeting MinGW-w64, in C plus plus 20, unless it is called typical Linux output, simplified, or quoted from a book. That toolchain has no sanitizer run-time, so address sanitizer reports are typical Linux output. No timings are quoted in this class.
+
+Part one. Orientation: where this class sits, the goals, and the toolchain.
+
+The agenda has eleven items. One, motivation: cleanup paths, an accidental copy, a missing noexcept. Two, definitions: object and lifetime, class, special members, resource and ownership, value categories, exception guarantees. Three, the object model in the machine: this, mangling, layout, empty bases, the vtable pointer and the vtable, virtual dispatch. Four, construction and destruction: order, new and delete, inserted calls. Five, copy, move and elision, the rule of zero, three and five, and copy-and-swap. Six, RAII: a File class, unique pointer, shared pointer and lock guard. Seven, exceptions: guarantees, stack unwinding, landing pads and noexcept. Eight, Vec of T, a growable array from the machine up. Nine, worked examples from list L04, from Sutter and original ones. Ten, the empirical side: counting types, static assertions, elision flags, sanitizers and benchmarks. Eleven, pitfalls, in-class exercises, the lab and the readings.
+
+Where this sits. The previous class, class 03, covered objects in memory, lifetimes, undefined behaviour and sanitizers, all in C. In this class, C plus plus makes lifetimes executable: the compiler inserts constructor and destructor calls. We look at what it inserts and what it costs. The next class, class 05, is x86-64 assembly, so we can read that inserted code in full.
+
+The model course is Columbia COMS W4995, C plus plus Deep Dive for C Programmers, Spring 2026, taught by Jae Woo Lee, lectures 01 to 07: C to C plus plus, the Basic-4, MyString, templates, a growable array, move semantics, and Vec of T. CS 61 is written in C plus plus but does not teach the object model; Columbia fills that gap. Inheritance layout in depth, meaning multiple and virtual bases, is class 06.
+
+A note on scope, said once. The unit rules file says this unit reads class layout for non-virtual members only and leaves vtables to unit 06. The final deck goes further: it covers the vtable pointer, the vtable and single-inheritance virtual dispatch here, and leaves multiple and virtual inheritance to class 06. This narration follows the deck.
+
+The learning goals are seven. First, explain member functions, this, class layout, empty bases and the vtable pointer in terms of C structs and functions, and read mangled names. Second, read a virtual call, a constructor and a landing pad in real x86-64 output. Third, predict every constructor, destructor, copy and move a snippet performs, and check the prediction with an instrumented type. Fourth, apply RAII and the rule of zero, three and five, and write a correct resource-owning class. Fifth, explain value categories, rvalue references, std move and copy elision. Sixth, state the basic, strong and no-throw guarantees, prove copy-and-swap strong, and explain why noexcept moves matter for the standard vector. Seventh, sketch Vec of T: three pointers, placement new, and explicit destruction.
+
+The toolchain behind every listing. The compiler is g plus plus 15.2 from MSYS2, targeting MinGW-w64, which is Windows x64, in C plus plus 20. Every program output and assembly listing was produced there unless it is labelled simplified, typical Linux output, or quoted from a book.
+
+The C plus plus ABI, the application binary interface, is the Itanium C plus plus ABI, the same one Linux uses: it fixes the name mangling, the vtable layout and the constructor variants. The data model is LLP64, in which a long is 4 bytes. So size t is an unsigned long long, and the global operator new is the symbol underscore Z, n, w, y. On Linux it is underscore Z, n, w, m. That single letter is the visible difference.
+
+The assembly was produced with g plus plus in C plus plus 20 at optimisation level two, asking for assembly output, with the System V calling convention forced on and AT and T syntax. So arguments arrive in the registers r d i, r s i and so on, exactly as in the CS:APP book. Comments in the listings were added by hand. Two traps of this toolchain were observed. First, turning off the asynchronous unwind tables switches g plus plus to set-jump, long-jump exceptions, with a registration call in every function that has cleanups; so the listings that involve exceptions keep the tables. Second, with the System V convention forced, headers that pull in the C standard library header, such as the memory header, fail to compile; so those listings use hand-written types.
+
+There is no address sanitizer or undefined behaviour sanitizer library on this machine; the linker reports that it cannot find the address sanitizer. So the demos use trap mode, the library's debug assertions and the static analyser, and the address sanitizer reports are typical Linux output. Programs and outputs are kept with the course build files, in the folder for class 04.
+
+You should be able to say where this class sits between class 03 and class 05, list the seven goals, and name the toolchain behind every number: g plus plus 15.2, MinGW-w64, the Itanium ABI, LLP64, and the System V convention forced for the listings.
+
+Part two. Motivation.
+
+Motivation one: cleanup in C versus C plus plus.
+
+The C version is a function called process that takes a path. It sets a return code to minus one. It opens the file for reading; if that fails, it jumps to the label out. It allocates a 4096-byte buffer with malloc; if that fails, it jumps to the label close f. It calls parse on the file and the buffer; if parse returns a negative value, it jumps to the label free buf. Otherwise it sets the return code to zero and falls through. The labels run in reverse order of acquisition: free buf frees the buffer, close f closes the file, and out returns the code. Every new resource adds a label, and every early exit must jump to the right one.
+
+The C plus plus version does the same work in four steps. It constructs a File object from the path, whose constructor throws on failure. It creates the buffer with make unique of a char array of 4096. If parse fails, it returns minus one; otherwise it returns zero. At the closing brace the unique pointer's destructor runs, then the File's destructor, on every exit path, exceptions included.
+
+The key idea. RAII ties each resource to an object whose destructor releases it. The compiler then emits the cleanup on every path, and you cannot forget one.
+
+Motivation two: a handle copied by accident.
+
+A struct called Buf owns a pointer p. Its constructor takes a C string, allocates an array of length plus one characters and copies the string in. Its destructor deletes the array. It declares no copy constructor. Main builds a Buf a from "hello". In an inner scope it builds a Buf b as a copy of a, and prints both pointers. When the inner scope ends, b dies. Then main prints the first five characters of a's buffer, and at the end of main, a's destructor deletes the array again.
+
+The real run, of the program shallow 2, at optimisation level two with unbuffered output, printed the same address for a's pointer and b's pointer, hexadecimal ending in six three two zero. After b died, a read garbage. And the process exit code was hexadecimal C, zero, zero, zero, zero, three, seven, four, which is Windows' status code for heap corruption.
+
+What happened. The implicit copy constructor copied the pointer: two owners, one buffer. The result is a use after free, then a double free: the C bugs of class 03, produced by code the compiler wrote for us. Today's question is which members the compiler writes, and when you must write them yourself.
+
+Motivation three: one keyword, seven extra deep copies.
+
+A class template S is parameterised by a boolean called noexcept move. It has two static counters, copies and moves. Its default constructor is defaulted. Its copy constructor increments copies. Its move constructor increments moves, and is marked noexcept exactly when the template parameter is true. A standard vector of S starts empty, and a loop pushes back five temporaries of S.
+
+The real run of list L04, question 7, printed: with the noexcept move, zero copies and twelve moves. With the throwing move, seven copies and five moves.
+
+Same class, same loop; the only difference is noexcept on the move constructor. Without it, every reallocation copies the old elements. For a standard string element that is one heap allocation per element. The reason is an exception-safety guarantee, not an optimiser whim. By the end of the class you can derive both lines by hand; that is worked example 2.
+
+You should be able to rewrite a goto-based C cleanup as RAII, explain why the implicit copy of an owning pointer produces a use after free and a double free, and state the two lines of the noexcept experiment: zero copies and twelve moves, against seven copies and five moves.
+
+Part three. The formal setup: seven definitions.
+
+Definition 1: object, storage, lifetime.
+
+An object is a region of storage with a type, a size, an alignment and a lifetime. Storage can exist without an object: raw memory from operator new, or a char buffer.
+
+For a class type with a non-trivial constructor, the lifetime begins when the constructor completes and ends when the destructor starts. This is Sutter, More Exceptional C plus plus, Item 17.
+
+A constructor that throws means the object never existed: its destructor is never called. Its finished bases and members are destroyed.
+
+The deck draws this as a time line. First, operator new allocates the storage. Then the constructor runs. When it completes, the lifetime begins, and the object is alive and its invariant holds. When the destructor starts, the lifetime ends. The destructor runs, and finally operator delete releases the storage. The storage interval encloses the lifetime interval on both sides.
+
+Definition 2: a class is a struct plus functions that take this.
+
+The example is a class Account. It has one data member, a long long count of cents; one static int counting open accounts, one per program; an explicit constructor from a long long; a member function deposit; a const member function balance; and a static function open with no this.
+
+Non-static data members are the only things stored in each object. A non-static member function is called on an object; inside it, this is a pointer to that object, a pointer to Account, or a pointer to const Account in a const member function. Static members belong to the class: one variable per program, and functions with no this. Public and private are checked by the compiler only; they cost nothing at run time. And the invariant is what the constructor establishes and every member function preserves; here, that the cents member is the true balance.
+
+Definition 3: the special member functions. There are six, and each has a default behaviour if the compiler writes it.
+
+The default constructor, taking nothing, default-initialises the members. The destructor destroys the members in reverse order. The copy constructor, taking a reference to const T, copies member by member. Copy assignment, taking a reference to const T and returning a reference to T, copy-assigns member by member. The move constructor, taking an rvalue reference to T, moves member by member. Move assignment, taking an rvalue reference to T, move-assigns member by member.
+
+They are special because the compiler may declare and define them for you, and calls them for you: at declarations, initialisations, assignments, returns and scope exits. Columbia calls the first four the Basic-4; C plus plus 11 added the two moves. Writing equals default asks for the compiler's version; writing equals delete forbids the operation, so every use is a compile error.
+
+Definition 4: resource, ownership, RAII.
+
+A resource is anything that must be released after use: heap memory, a file, a socket, a lock, a thread, a GPU buffer. An object owns a resource if its destructor is responsible for releasing it. Ownership can be unique, with exactly one owner; shared, released by the last owner; or absent, for an observer such as a raw pointer, a reference or a string view. RAII means: acquire in a constructor, release in the destructor.
+
+Stroustrup, A Tour of C plus plus, second edition, section 4.2.2, page 52: "The technique of acquiring resources in a constructor and releasing them in a destructor, known as Resource Acquisition Is Initialization or RAII, allows us to eliminate 'naked new operations,' that is, to avoid allocations in general code and keep them buried inside the implementation of well-behaved abstractions."
+
+Definition 5: value categories.
+
+Every expression has a type and a value category. The deck draws a tree. At the root is "expression". It splits into glvalue and rvalue. A glvalue has identity: it denotes an object you could take the address of. An rvalue may be moved from. The leaves are three. An lvalue has identity and is not movable implicitly; examples are a variable a, a dereferenced pointer, a vector element v of i. An xvalue has identity and is movable, an "expiring" value; the example is std move of a. An xvalue sits under both glvalue and rvalue. A prvalue is a pure value that initialises an object; examples are 42, a temporary T built with empty parentheses, and a call f that returns by value.
+
+The binding rules. An lvalue reference to T binds lvalues. An rvalue reference to T binds rvalues. A reference to const T binds both, which is why the copy constructor is the fallback for rvalues.
+
+Definition 6: exception-safety guarantees. An operation on objects gives, when it exits by an exception, one of three guarantees.
+
+The basic guarantee: no resource leaks, and every object is still valid, meaning destructible with its invariants holding, but its value may have changed. The strong guarantee: commit-or-rollback; the program state is as if the call had never happened. The no-throw guarantee: the operation never throws, it is noexcept; destructors, swap, deallocation and moves of handles should be here.
+
+The key idea: the strong and basic guarantees are built from no-throw operations. Do everything that can fail off to the side, then commit with operations that cannot fail. This is Sutter, More Exceptional C plus plus, Items 17 to 23, and list L04, question 9.
+
+Definition 7: trivial, standard-layout, aggregate.
+
+Trivially copyable: the copy and move constructors, the assignments and the destructor are all trivial, meaning compiler-written and doing nothing beyond copying bytes. Such objects may be copied with memcpy and are passed in registers.
+
+Standard-layout: no virtual functions or virtual bases, the same access control for all data members, and a few rules on bases. Its layout is the C struct layout, and offsetof is defined.
+
+Aggregate: no user-declared constructors, no private data, no virtuals. It is initialised member by member by braces, as in a Point p initialised with braces holding 3 and 4.
+
+A class like C's struct is all three. Adding a destructor, a virtual function or an owning pointer removes some of these properties, and each removal has a machine-level consequence we will see: no memcpy, a vtable pointer, passing in memory.
+
+The key idea: check these properties with the type traits header and static assert, not by eye, using is trivially copyable and is standard layout.
+
+You should be able to say when an object's lifetime begins and ends, and what a throwing constructor means; list the six special members with their default behaviour; define resource, ownership and RAII; place lvalue, xvalue and prvalue in the value-category tree and say which reference binds each; state the three exception guarantees; and say what trivially copyable, standard-layout and aggregate each buy.

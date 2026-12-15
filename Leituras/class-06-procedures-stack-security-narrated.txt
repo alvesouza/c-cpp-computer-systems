@@ -1,331 +1,1365 @@
-Class 06. Machine-level programming two: procedures, the stack, objects in assembly and security. A narrated listening version.
+Class 06. Machine-Level Programming two: Procedures, the Stack and Security. A narrated listening version.
+
+C and C plus plus through Computer Systems.
 
 How to listen.
 
-This is the listening version of class 06 of the course C and C++ through Computer Systems. It follows the class slides and the unit rules file, with the same examples and numbers, re-voiced for the ear.
+This is the listening version of class 06. It is built from the final class 06 slide deck and the unit rules file for procedures, the stack, objects in assembly and security. It carries every frame of the deck: the motivation, every definition and mechanism, every derivation step by step, every compiled listing described as the order of operations, every real program output and debugger session with its numbers, all eight worked examples and all five in-class exercises. Nothing is shown; everything is said.
 
-The body has ten parts: one, where this class sits, and one unchecked copy; two, the run-time stack, call and return; three, the System V calling convention and callee-saved registers in action; four, locals that must live in memory, and recursion; five, objects and virtual calls in assembly; six, the stack buffer overflow; seven, from overflow to control, code injection and return-oriented programming; eight, the defences: canaries, non-executable memory, address randomisation and more; nine, variable-size frames and the AArch64 contrast; ten, a worked exercise on where the input lands. Then pitfalls, a spoken fact sheet, the routines described, the reading route, a self-test, a glossary, and the whole topic in five lines.
+Math is spoken in words. Code and assembly are never read. Each listing is described as what the processor does, in order: push, call, set up the frame, load, store, compare, jump, return. An instruction is named as a word only when the instruction itself is the point, for example "a load effective address", "a leave", or "a conditional move". Register names are said as letters, for example "r d i" or "r s p", and only when the register is the point; otherwise they are named by role, such as "the stack pointer" or "the first argument register". Hexadecimal values are spelled in words, digit by digit, after the word "hex": hex one zero is the number 16.
 
-Assembly is never read aloud as text; each listing is described as what the processor does, step by step. Register names are spoken as words. Hex values are spoken digit by digit. When the stack is described, higher addresses are older data, and the stack grows toward lower addresses.
+Stack pictures are spoken from top to bottom. Top means higher addresses and older data; bottom means lower addresses, where the stack pointer is. The stack grows toward the bottom. An overrun of a buffer runs the other way, upward.
 
-Part one. Where this sits, and one unchecked copy.
+Three scope rules from the deck. First, every listing and every program output was produced on this course's machine, the Intel Core i7-9750H, with gcc and g plus plus 15.2 from MSYS2 targeting MinGW-w64 on Windows 11, unless the narration says it is quoted from CS APP, typical Linux output, or simplified. CS APP is Computer Systems: A Programmer's Perspective, third edition. Listings were compiled with a switch that selects the System V calling convention, so they match CS APP and Linux; programs that actually run call the Windows C runtime, so they use the Windows x64 convention. Second, on this machine the C type long is 4 bytes; the deck writes CS APP's 64-bit long as long long, called i64 on the slides. Third, a measurement is a comparison between variants in the same run on that named machine, here without frequency pinning; the numbers will differ on yours. And for the attack material: only attack the targets you are given.
 
-The previous class covered registers, operands, arithmetic, branches, loops and switches. This class covers how functions call each other, meaning the run-time stack, the System V calling convention, and objects and virtual calls in assembly, and then how attackers abuse the stack, and the defences. The next class, 07, covers compilation, linking and loading.
+The body has nineteen parts, in the order of the deck. Part one, orientation. Part two, motivation. Part three, the formal setup: push and pop, the three mechanisms, the run-time stack, frame definitions and register classes. Part four, control transfer, with worked example 1. Part five, data transfer, with worked example 2. Part six, local storage on the stack. Part seven, local storage in registers, with worked example 3. Part eight, recursion, with worked example 4. Part nine, alignment and the red zone. Part ten, arrays, structs and floating point in procedures. Part eleven, C plus plus objects and virtual calls, with worked example 5, multiple inheritance and thunks. Part twelve, buffer overflow, with worked example 6, code injection and return-oriented programming. Part thirteen, the defences, with worked example 7. Part fourteen, variable-size frames, with worked example 8. Part fifteen, the AArch64 contrast. Part sixteen, the empirical side. Part seventeen, pitfalls. Part eighteen, the in-class exercises. Part nineteen, the lab, readings, self-check questions, summary and next class.
 
-The model course is Harvard CS 61, Unit 2, Assembly and machine programming, CS:APP third edition section 3.7, with CS:APP sections 3.8 to 3.11 for data, security and floating point. The class also mirrors CMU 15-213 Machine-Level Programming three to five and the Attack Lab, Columbia W4995 lecture 08 on vtables, and the Princeton COS 217 ARM lectures.
+Then come the support parts: pitfalls said as error and correction, a spoken fact sheet, the routines described as order of operations, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines, which is the last thing you hear.
 
-The goals. Draw a stack frame, and explain what call, return, push and pop do to the stack pointer and to memory. Apply the System V AMD64 convention: argument and return registers, caller-saved against callee-saved registers, stack alignment, and the red zone. Explain why a local lives on the stack, because its address is taken, it is too big, or it is an array, or only in a register. Trace a virtual call through the vptr and the vtable at the instruction level. Explain stack buffer overflows, code injection and return-oriented programming, and what canaries, NX and ASLR each stop. And contrast x86-64 procedure linkage with AArch64.
+Questions posed by the deck come with a pause cue. When you hear "Pause here and answer before you go on", stop the player, answer aloud or on paper, then continue.
 
-The motivation. A function echo declares a char buffer of 8 bytes, which is far too small, reads a line into it with gets, which has no length limit, and prints it with puts. gets writes until the newline, however long the line. It was removed from the language in C11; fgets and getline take a size.
+Part one. Orientation: the agenda, where this class sits, the learning goals and the toolchain.
 
-The buffer sits on the stack just below the saved registers and the return address of echo. A long enough line overwrites the return address, and the return instruction then jumps wherever the attacker's bytes say. The 1988 Internet worm spread partly through exactly this bug, in the fingerd daemon, CS:APP section 3.10.3. To understand the attack and the defences, we first need the stack discipline that every call follows.
+The agenda has twelve items. One, motivation: an unchecked copy, a value that must survive a call, and what a call costs. Two, the run-time stack and stack frames, CS APP section 3.7.1. Three, control transfer: call, return and the instruction pointer, section 3.7.2. Four, data transfer: the System V argument and return registers, with the Windows x64 contrast, section 3.7.3. Five, local storage on the stack and in registers, and caller-saved against callee-saved registers, sections 3.7.4 and 3.7.5. Six, recursion frame by frame, section 3.7.6, then the alignment of the stack pointer and the red zone.
 
-Checklist for part one. You should be able to explain why gets into an 8-byte stack buffer lets input reach the return address.
+Seven, aggregates and floating-point values in procedures, sections 3.8, 3.9 and 3.11.2. Eight, C plus plus: virtual calls, multiple inheritance, the adjustment of the this pointer, and thunks. Nine, buffer overflow, code injection and return-oriented programming, section 3.10.3. Ten, the defences: address space layout randomisation, non-executable memory, the stack protector and fortify source, section 3.10.4; then variable-size frames and the frame pointer, section 3.10.5. Eleven, the empirical side: gdb, trap runs, the address sanitizer, checksec-style inspection, fuzzing, and call overhead. Twelve, pitfalls, in-class exercises, the lab and the readings.
 
-Part two. The run-time stack.
+Where this sits. The previous class, class 05, covered registers, operands, data movement, arithmetic, condition codes, branches, loops and switches. Today assumes all of it; only push and pop are recapped.
 
-Picture the stack from the top of the page, at higher addresses, downward. First the earlier frames. Then, still in the caller's frame, the stack arguments: argument n, if there are more than six, down to argument 7. Then the return address. Below it begins the callee's frame: saved registers, then local variables, then the argument build area for calls it makes itself. The stack pointer, rsp, points at the bottom of that, the lowest address in use.
+This class is about how functions call each other: the run-time stack, the System V calling convention, objects and virtual calls in assembly; then how attackers abuse the stack, and the defences.
 
-Four facts. The stack grows toward lower addresses, and rsp points to the top element, which is the lowest address in use. Each active call owns a frame, and frames are created and destroyed in strict last-in first-out order, which is why recursion works. Many frames are only partial: a leaf function with all its variables in registers needs no frame at all besides the return address. And gcc normally addresses the frame relative to rsp; rbp becomes a frame pointer only when the frame size varies, as with a variable-length array or alloca, or with the option that keeps the frame pointer.
+Class 04 left a debt: the this adjustment and thunks under multiple inheritance. They are paid here. The next class, class 07, is compilation, linking and loading.
 
-Two point one. Call and return.
+The model course is Harvard CS 61, Unit 2, Assembly and machine programming, which follows CS APP section 3.7; CS APP sections 3.8 to 3.11 cover data, security and floating point. The class also mirrors CMU 15-213, Machine-Level Programming three to five, and its Attack Lab; Columbia W4995 lecture 08 on vtables; and the Princeton COS 217 lectures on ARM.
 
-The instructions, one by one. Call with a label pushes the address of the next instruction, then sets rip to the label. Call through an operand does the same, with the target taken from a register or memory. Return pops the top of the stack into rip. Push of a quad subtracts 8 from rsp, then stores the source at the new rsp. Pop of a quad loads from rsp into the destination, then adds 8 to rsp. Leave copies rbp into rsp, then pops rbp.
+The learning goals. Seven of them.
 
-Three points. The return address is ordinary data in ordinary memory; nothing in the classic instruction set checks that return pops the value that call pushed. A jump to another function instead of a call followed by a return is a tail call: the callee returns straight to our caller, as we saw in disp and callf. And processors predict returns with a small return-stack buffer, so mismatched call and return pairs cost mispredictions.
+One. Draw a stack frame, and say what call, return, push and pop do to the stack pointer, to the instruction pointer and to memory.
 
-The rules file adds the alignment rule: at the call instruction, rsp is a multiple of 16, so on entry to the callee, after the return address has been pushed, rsp plus 8 is aligned.
+Two. Apply the System V AMD64 convention: argument and return registers, caller-saved against callee-saved registers, 16-byte stack alignment, and the red zone; and name the Windows x64 differences.
 
-Checklist for part two. You should be able to draw a frame in order from the stack arguments down to the argument build area, and state exactly what call, return, push, pop and leave do.
+Three. Explain why a local lives on the stack, because its address is taken, because it is an aggregate, or because registers ran out, or why it lives only in a register.
 
-Part three. The System V AMD64 calling convention.
+Four. Trace a recursive function frame by frame, on paper and in gdb.
 
-The rules, item by item.
+Five. Trace a virtual call through the vptr and the vtable, including the this adjustment and thunks.
 
-Integer and pointer arguments go in rdi, rsi, rdx, rcx, r8 and r9; the rest go on the stack in 8-byte slots, with argument 7 at 8 bytes above rsp on entry, just above the return address.
+Six. Explain stack buffer overflows, code injection and return-oriented programming, and what address randomisation, non-executable memory, canaries and fortify source each stop, and what they miss.
 
-Floating-point arguments go in xmm0 to xmm7.
+Seven. Contrast x86-64 procedure linkage with AArch64.
 
-The return value goes in rax, and rdx for a second half; floating point returns in xmm0; large structs are returned through a hidden pointer passed in rdi.
+The toolchain behind every listing. The compiler is gcc and g plus plus 15.2 from MSYS2, targeting MinGW-w64, which is Windows x64, on an Intel Core i7-9750H. Every listing and program output was produced there unless it is labelled simplified, typical Linux output, or a CS APP figure.
 
-Callee-saved: rbx, rbp, r12 to r15, and rsp itself; the callee must restore them before returning.
+The data model is LLP64: the size of long is 4. So CS APP's 64-bit long is written long long, abbreviated i64, in the sources compiled here.
 
-Caller-saved: all other general registers and all xmm registers; a call may destroy them.
+Listings were produced at optimisation level two, as assembly, with the switch that selects the System V ABI, with unwind tables turned off and in AT and T syntax. The System V switch changes only the calling convention, to the one CS APP uses. Assembler directives were removed and comments were added by hand.
 
-Alignment: rsp is a multiple of 16 at every call instruction.
+Programs that run call the Windows C runtime, so they are built with the default Windows x64 ABI, or they mark one function as System V.
 
-Red zone: the 128 bytes below rsp may be used by leaf code without moving rsp.
+Security on Windows differs in detail. The canary is a global variable called the stack check guard, where Linux keeps it in thread-local storage at offset 40 of the f s segment. And images are in the PE COFF format, not ELF.
 
-Windows x64 differs: arguments in rcx, rdx, r8 and r9, a 32-byte shadow space, and a different callee-saved set; see Kusswurm, and Agner Fog's manual 5, Calling conventions.
+The programs, listings and runs live in the class 06 source folder of the course build files.
 
-The rules file gives an example: a callee with seven long parameters, a to g, returns a plus g. On entry, g, the seventh, is at 8 bytes above rsp, above the return address.
+You should be able to: name the twelve topics of the class in order; say which earlier class each one builds on; and state the three scope rules: which machine and compiler produced each listing, why long becomes long long, and why listings use the System V switch while running programs use the Windows convention.
 
-Three point one. Callee-saved registers in action.
+Part two. Motivation: three questions that need the stack.
 
-The C: a function f takes a long x and returns x plus g of x, where g is defined elsewhere.
+Motivation one: one unchecked copy. The deck starts from CS APP's echo function, section 3.10.3, the code before Figure 3.40. It declares an 8-byte character buffer, which the comment calls way too small, reads a line into it with gets, and writes it back with puts.
 
-gcc 15.2 at level two produces six instructions. Push rbx, saving the caller's rbx. Copy x from rdi into rbx, to keep it. Call g with x still in rdi. Add rbx to rax, which is g of x plus x. Pop rbx, restoring it. Return.
+The real runs on the course machine. Feed it a line of 15 letter A's, and the program echoes the 15 A's and prints "returned normally". Feed it 16 A's, and nothing is printed: the exit status is 139, a crash.
 
-The reasoning. x must survive the call, but rdi is caller-saved, so g may clobber it. There are two choices: spill x to the stack, or park it in a callee-saved register. gcc parks it in rbx, which f must itself preserve for its own caller; hence the push and the pop. A side effect: the push also moves rsp by 8, which re-establishes 16-byte alignment for the call, because on entry rsp is 8 modulo 16, owing to the return address.
+Four points. First, gets writes until the newline, however long the line is. It was removed from C 11; fgets and getline take a size.
 
-Checklist for part three. You should be able to recite the argument, return, callee-saved and caller-saved registers, the alignment rule and the red zone size, and explain every instruction of f.
+Second, one more character turns "works" into "crashes". Why exactly 16 on this compiler, and 24 in CS APP? Because of what sits next to the buffer: saved registers and the return address.
 
-Part four. Locals that must live in memory.
+Third, a chosen line does not crash; it redirects the return. The 1988 Internet worm used exactly this bug in the finger daemon, CS APP section 3.10.3.
 
-The C: a function h sets a long x to 1, calls inc with the address of x, and returns x.
+Fourth, to understand the attack and the defences, we need the stack discipline that every call follows.
 
-gcc 15.2 at level two: subtract 24 from rsp, allocating space. Store 1 at 8 bytes above rsp, which is x. Compute the address rsp plus 8 into rdi with a load effective address. Call inc. Load x back from rsp plus 8 into rax. Add 24 to rsp, freeing the space. Return.
+Motivation two: a value that must survive a call. Take a function f of a 64-bit x that returns x plus g of x, where g is defined elsewhere.
 
-Four points. A local goes to memory when its address is taken, when it is an array or a struct accessed by address, or when registers run out. x must be reloaded after the call, because inc may have changed it through the pointer. The frame is 24 bytes, not 8, because 8 for the return address plus 24 is 32, so rsp is 16-byte aligned at the call. And this listing was built without a stack protector; Ubuntu's gcc enables the strong stack protector by default, which also guards functions that take a local's address, so expect a canary there.
+x arrives in a register. g also gets its argument in that same register, and may overwrite any register it likes. Yet f needs x after g returns. Who saves x, f or g? Where? And how does g know where to return to?
 
-The rules file adds that the omit-frame-pointer option, the default at level two, frees rbp, while keeping the frame pointer helps profilers.
+Separate compilation is the reason this needs rules. f and g may be compiled years apart by different compilers. They can only cooperate through a contract fixed in advance: the calling convention of the ABI, the application binary interface.
 
-Four point one. Recursion is just calls.
+The contract answers four questions: where arguments go, where results come back, which registers survive a call, and how the stack is laid out and aligned.
 
-The C: fact of n returns 1 if n is at most 1, otherwise n times fact of n minus 1.
+Today's answer for f is five instructions with one push and pop pair; it appears in part seven, callee-saved registers in action.
 
-gcc 15.2 at level one: move 1 into eax. Compare n with 1. If n is greater than 1, jump to the recursive case; otherwise return, with 1 in eax: the base case. The recursive case: push rbx, saving the caller's rbx. Copy n into rbx, to keep it. Compute n minus 1 into rdi. Call fact. Multiply rax by rbx, which is n times fact of n minus 1. Pop rbx. Return.
+The key idea: a procedure call is a protocol between two pieces of code that never see each other's source.
 
-The picture, for fact of 3, from the top: the caller of fact of 3; the return address into that caller; the saved rbx, which is the caller's own; the return address into fact; the saved rbx, which holds 3; another return address into fact; and that is where rsp points on entry to fact of 1.
+Motivation three: what does a call cost? The deck measured nanoseconds per iteration of x becomes add1 of x, the median of 11 trials, on the Core i7-9750H under Windows 11, in three separate runs, for three variants.
 
-Each activation keeps its own n in rbx and saves the previous rbx on the stack, so each call has private state. At level two, gcc turns this recursion into a loop, with no frames at all.
+Run one: inline 0.609, direct call 1.573, indirect call 2.015 nanoseconds.
 
-Checklist for part four. You should be able to list the three reasons a local lives in memory, explain why h allocates 24 bytes and reloads x, and draw the stack for fact of 3.
+Run two: inline 0.435, direct call 1.877, indirect call 2.503.
 
-Part five. Objects and virtual calls in assembly.
+Run three: inline 0.493, direct call 1.922, indirect call 2.312.
 
-The C plus plus: a struct Shape with a pure virtual const function area returning double, and a virtual destructor. A function call takes a const reference to Shape and returns s dot area.
+The callee does one add. Calling it instead of inlining it cost roughly 3 to 4 times as much in these runs; calling through a pointer cost more again. The method and its threats come in part sixteen.
 
-g plus plus 15.2 at level two: load the vptr from the address in rdi into rax, then jump indirectly through the pointer at rax plus 0, slot 0, which is area. For comparison, the class 04 example callf loaded the vptr the same way and jumped through rax plus 16, slot 2, which was f.
+Where does the time go? The call pushes, the return pops and predicts, arguments move into fixed registers, and the caller keeps live values in callee-saved registers.
 
-Five points. A reference is a pointer at this level: the address of s arrives in rdi and becomes this for the callee, unchanged. The slot index follows the declaration order of the virtual functions, and a virtual destructor takes two slots, the complete-object destructor and the deleting destructor, in the Itanium C plus plus ABI. The result comes back in xmm0, because area returns a double, and the tail call leaves it there. A non-virtual or final call is a direct call, and it can be inlined. And with multiple inheritance, the compiler may adjust this by an offset, or go through a thunk; see More Effective C plus plus, item 24.
+This is why compilers inline small functions, why virtual calls that cannot be devirtualised cost more, and why optimisation level two turns some recursion into loops.
 
-The rules file summarises the cost: one extra indirection, no inlining unless devirtualised through final or link-time optimisation, and an indirect-branch prediction. It also notes that structs in assembly are base plus constant offset, and that small structs are returned in registers while large ones go through a hidden pointer in rdi.
+You should be able to: say why 16 characters crash this echo and why the answer depends on the compiler; explain why f and g need a contract fixed in advance, and list the four things it fixes; and quote the three measured runs and the rough ratio between a direct call and an inlined add.
 
-Checklist for part five. You should be able to write, in words, the instruction sequence of a virtual call, and say how the slot index is determined.
+Part three. The formal setup: push and pop, the three mechanisms, the run-time stack, frame definitions and register classes.
 
-Part six. Stack buffer overflow.
+Recap from class 05: push, pop and the stack pointer. Four instructions. A push of a source subtracts 8 from the stack pointer and then stores the 8-byte source at the address in the stack pointer. A pop of a destination loads the 8 bytes at the stack pointer into the destination and then adds 8 to the stack pointer. Subtracting n from the stack pointer allocates n bytes. Adding n to it frees n bytes.
 
-The slide draws the frame of echo as laid out in CS:APP section 3.10.3, compiled without a protector; your compiler's layout may differ. From rsp upward: the buffer, bytes 0 to 7, at offset 0; then 8 unused bytes; then another 8 unused bytes; then the 8-byte return address at offset 24; then the caller's frame. gets writes upward from the buffer.
+The stack grows toward lower addresses, and the stack pointer holds the address of the top element. Popping does not erase: the old bytes stay in memory until something overwrites them.
 
-What happens for each length of input typed. From 0 to 7 characters: it fits. From 8 to 23: it overwrites unused space, with no visible damage. From 24 to 31: it corrupts the return address, giving a crash or a hijack. 32 or more: it also corrupts the caller's frame.
+The picture, after CS APP Figure 3.9 in section 3.4.4, shows the stack after pushing r a x, top to bottom: older data; then a slot holding hex one two three; then the newly pushed slot holding hex four five six, where the stack pointer now points; and below it, free space. An arrow on the side reminds you that down is toward lower addresses.
 
-Three points. The terminating null counts: 24 characters already put a zero into the low byte of the return address. Buffers grow up, toward the return address, while frames grow down, so the overflow always reaches the older data. And the unsafe functions are gets, strcpy, strcat, sprintf, and scanf with an unbounded string conversion.
+Procedures need three mechanisms, CS APP section 3.7. When P calls Q:
 
-Checklist for part six. You should be able to give the four input-length ranges for echo and explain why 24 characters already corrupt the return address.
+One, passing control. The instruction pointer must be set to Q's first instruction on entry, and to the instruction after the call in P on return.
 
-Part seven. From overflow to control: code injection and ROP.
+Two, passing data. P supplies arguments; Q returns a value.
 
-Code injection: put machine code in the buffer, and the address of the buffer in the return slot. This needs an executable stack and a known address.
+Three, allocating and deallocating memory. Q may need space for locals on entry, released before it returns.
 
-Return-oriented programming: chain gadgets, which are short instruction sequences already present in the program that end in a return, the byte hex C three. Picture the overwritten stack: padding where the buffer was, more padding, then, where the old return address was, the address of gadget 1, then the address of gadget 2, then the address of gadget 3. Gadget 1 might pop rdi and return; gadget 2 might copy rax into rdi and return; and so on. Each return pops the address of the next gadget.
+The design principle, from CS APP: implement only the mechanisms a given procedure needs. Many leaf functions use no stack at all beyond the return address.
 
-Gadgets may start in the middle of a longer instruction; variable-length encoding gives the attacker many of them. In the Attack Lab, phases 1 to 3 inject code, and phases 4 and 5 use ROP.
+The ABI. The System V AMD64 processor-specific ABI, used by Linux, macOS and BSD, fixes registers, alignment and layout. Windows x64 is a different ABI on the same instruction set.
 
-The rules file shows the vulnerable shape of the Attack Lab: a getbuf function with a 32-byte char buffer filled by gets, built at level one with the stack protector off and an executable stack. And the gadget search: disassemble the target with objdump and look for the byte C three, with the line before it.
+The key idea: the hardware gives only call, return and a stack pointer. Everything else in this class is convention.
 
-Checklist for part seven. You should be able to describe code injection and ROP, say what each needs, and explain where gadgets come from.
+The run-time stack, CS APP section 3.7.1, Figure 3.25. Top to bottom. First, earlier frames. Then argument n, down through the dots, to argument 7. Then the return address. These belong to the frame of the caller, P. Below that, the frame of the callee, Q: saved registers, then local variables, then the argument build area, where the stack pointer points.
 
-Part eight. Defence one: stack canaries.
+Four points. Each active call owns a frame, and frames are created and destroyed in strict last-in, first-out order, matching call and return. The return address is pushed by P's call; CS APP counts it in P's frame. Arguments 7, 8 and up sit just above the return address, in P's argument build area. And every part is optional: a frame has only what the function needs.
 
-The slide shows echo with a canary, simplified after CS:APP section 3.10.4. In order: subtract 24 from rsp. Load the secret canary from thread-local storage, at offset 40 from the fs segment, into rax. Store it at rsp plus 8, above the buffer. Clear eax, wiping the register. Pass rsp, the buffer, in rdi and call gets. Pass the buffer again and call puts. Load the stored canary back into rax. Exclusive-or it with the secret at fs offset 40, to see whether it is unchanged. If not equal, jump to a call to stack chk fail, which aborts. Otherwise add 24 to rsp and return.
+Precise definitions. Six of them.
 
-Four points. A random value chosen at program start, stored in thread-local storage at fs offset 40 on Linux x86-64, is placed between the buffers and the return address. A linear overflow must overwrite the canary before it reaches the return address, and the check before return detects it. The plain stack-protector option guards functions with char arrays of 8 or more bytes; the strong variant adds any local array or address-taken local; the all variant guards everything. It does not stop non-linear writes, such as an attacker-chosen index, nor leaks of the canary value. The rules file adds: nor overwriting a function pointer or data that sits before the canary.
+The frame of a call: the stack bytes from the return address of that call down to the stack pointer, while the call is active. CS APP puts the return address in the caller's frame; the boundary is a convention, and the bytes are the same.
 
-Eight point one. Defences two to four: NX, ASLR, and more.
+A leaf procedure calls nothing. If all its locals fit in registers it needs no frame at all; its "frame" is the return address.
 
-Non-executable memory, called NX or W xor X: a page-table bit marks the stack and heap as non-executable, so injected code faults. ROP defeats it, because ROP only reuses existing code.
+A fixed-size frame has a size known at compile time. Locals are addressed as a constant displacement from the stack pointer. This is gcc's default at optimisation level one and above. The rules file says it slightly differently: it says omitting the frame pointer is the default at optimisation level two, and that keeping the frame pointer helps profilers. The deck's statement is the one followed here.
 
-Address space layout randomisation: the stack, the heap, shared libraries and, for PIE executables, the program itself load at random addresses each run, so gadget and buffer addresses are unknown. It is defeated by information leaks, or by brute force on low-entropy systems.
+A variable-size frame has a size known only at run time, because of a variable-length array or alloca. It needs a frame pointer, r b p, as a fixed anchor; section 3.10.5.
 
-Hardware control-flow integrity: Intel CET shadow stacks keep a protected copy of the return addresses and fault on a mismatch, enabled with the cf-protection option; it needs CPU, kernel and library support. The rules file adds indirect branch tracking and CFI, which restrict indirect calls too.
+Stack alignment, System V: the stack pointer is a multiple of 16 at every call. So on entry to a function, the stack pointer is congruent to 8 modulo 16, because the call has just pushed 8 bytes.
 
-Source-level defences: bounded APIs such as fgets and snprintf, the fortify-source level 2 macro, ASan in testing, and std string and std span in C plus plus. The rules file gives a hardened Linux build: level two, the strong stack protector, fortify source level 2, and a position-independent executable.
+The red zone, System V: the 128 bytes below the stack pointer, which signal handlers and the kernel will not clobber. Leaf code may use them without moving the stack pointer.
+
+Register classes in the System V ABI. Six classes.
+
+Arguments one to six: r d i, r s i, r d x, r c x, r 8, r 9.
+
+The return value: r a x, with a second word in r d x.
+
+Callee-saved: r b x, r b p, and r 12 through r 15; and the stack pointer itself.
+
+Caller-saved: r a x, r c x, r d x, r s i, r d i, and r 8 through r 11.
+
+Floating-point arguments: x m m zero through x m m seven; the floating-point return value: x m m zero.
+
+Floating-point saved: none. All x m m registers are caller-saved.
+
+What the names mean. Callee-saved: the callee must return with the value it found. If it wants to use the register, it saves and restores it. Caller-saved: the callee may destroy it. If the caller needs the value after the call, the caller must keep it elsewhere. The names describe who does the saving, not who owns the value.
+
+The pitfall on this slide: "callee-saved" does not mean "the caller saves it". It means the caller may rely on it surviving.
+
+You should be able to: say exactly what push and pop do to the stack pointer and memory; name the three mechanisms of a procedure call; recite the run-time stack from earlier frames down to the argument build area; define frame, leaf, fixed-size and variable-size frame, alignment and red zone; and list the six argument registers, the return registers, and the callee-saved set.
+
+Part four. Control transfer: call and return, CS APP section 3.7.2.
+
+Five instructions. A call to a label pushes the address of the next instruction and sets the instruction pointer to the label. An indirect call does the same, with the target taken from a register or from memory. A return pops into the instruction pointer. A leave copies the frame pointer into the stack pointer and then pops the frame pointer. And a jump to a label, used as a tail call, pushes nothing.
+
+The definition: the return address of a call is the address of the instruction immediately following the call in the caller.
+
+Four points. First, the return address is ordinary data in ordinary writable memory. Nothing in the classic instruction set checks that the return pops the value the call pushed. Second, a jump instead of a call followed by a return is a tail call: the callee returns straight to our caller; we saw it in class 05. Third, processors predict returns with a small return-stack buffer, so unmatched call and return pairs mispredict. Fourth, objdump writes the mnemonics with a q suffix, call q and ret q; the q is optional.
+
+Call and return step by step, after CS APP Figure 3.26. Three snapshots.
+
+Snapshot a, before the call of Q. The stack holds P's data, and the stack pointer points at P's last data word; call that stack pointer value S. The instruction pointer is at the call instruction in P.
+
+Snapshot b, after the call. Below P's data there is a new slot holding the return address A, and the stack pointer points at it; the stack pointer is now S minus 8. The instruction pointer is Q's entry.
+
+Snapshot c, after the return. The slot with A is still there in memory, but stale; the stack pointer is back at S, pointing at P's data, and the instruction pointer is A.
+
+A is the address of the instruction after the call. Between snapshots b and c, Q may push and pop freely, but it must leave the stack pointer at S minus 8 just before its return.
+
+A real return address, seen in gdb. The deck disassembled the recursive factorial function, rfact, built at optimisation level one with debug information, in a gdb 16.3 batch session. The function starts at address hex seven f f six five a six eight one four five zero. Its instructions, by offset: at offset 0, set the result to 1; at 5, compare n with 1; at 9, if greater, jump to offset 12; at 11, return. At offset 12, push r b x; at 13, copy n into r b x; at 16, compute n minus 1 into the first argument register; at 20, call rfact; at 25, multiply the result by r b x; at 29, pop r b x; at 30, return.
+
+Then, at entry of the innermost call, the deck examined one 8-byte word at the stack pointer. The stack pointer was hex five f f d eight eight, and the word there was hex seven f f six five a six eight one four six nine.
+
+Why that value. The call at offset 20 is 5 bytes long: the opcode byte e eight followed by a 32-bit displacement. So the next instruction is at offset 25, and the start address plus 25 ends in four six nine. At entry of the inner call, the word at the stack pointer is exactly that address: the call pushed it.
+
+The call target is encoded relative to the instruction pointer, as in class 05, so the code works wherever address randomisation loads it. The full gdb session comes in part eight, recursion.
+
+Worked example 1: trace a call and two returns. This is CS APP Practice Problem 3.32, pages 280 to 281, and list L06, question 1.
+
+The listing, described. Function last, of long u and long v, at address hex four zero zero five four zero: copy u into the return register, labelled L1; multiply it by v, L2; return, L3. Function first, of long x, at hex four zero zero five four eight: compute x plus 1 into the second argument register, F1, at hex four zero zero five four eight; subtract 1 from x in the first argument register, F2, at hex four zero zero five four c; call last, F3, at hex four zero zero five five zero, a 5-byte instruction; and return, F4, at hex four zero zero five five five, written as a rep-prefixed return. In main, the call of first of 10 is M1, at hex four zero zero five six zero, and the instruction that resumes main, a move of the result, is M2, at hex four zero zero five six five.
+
+A note on the book: its listing's second heading misprints first as last; the deck corrects it, as the list does.
+
+The question. Starting with the call of first of 10 by main, fill in, for each of M1, F1, F2, F3, L1, L2, L3, F4 and M2, the program counter and the values at the beginning of the instruction of r d i, r s i, r a x, the stack pointer, and the word at the top of the stack. Given: M1 is at hex four zero zero five six zero, r d i is 10, and the stack pointer is hex seven f f f f f f f e eight two zero.
+
+The method: a call pushes the next program counter and lowers the stack pointer by 8; a return pops and raises it by 8; everything else behaves as in class 05.
+
+Pause here and answer before you go on.
+
+The answer, row by row. For the stack pointer, the leading digits are always hex seven f f f f f f f, so only the last three digits are said.
+
+M1, at hex four zero zero five six zero, the call. r d i is 10; r s i and r a x are unknown; the stack pointer ends in e eight two zero; the top of the stack is not given. Main calls first of 10.
+
+F1, at hex four zero zero five four eight, the load effective address. r d i is 10; r s i and r a x are still unknown; the stack pointer ends in e eight one eight, 8 lower; the top of the stack holds hex four zero zero five six five, the return address into main. This is the entry of first.
+
+F2, at hex four zero zero five four c, the subtract. r d i is 10, r s i is now 11, r a x unknown; the stack pointer still ends in e eight one eight, with hex four zero zero five six five on top.
+
+F3, at hex four zero zero five five zero, the call. r d i is 9, r s i is 11; same stack pointer and top. First calls last of 9 and 11.
+
+L1, at hex four zero zero five four zero, the move. r d i 9, r s i 11, r a x unknown; the stack pointer ends in e eight one zero, 8 lower again; the top holds hex four zero zero five five five, the return address into first. This is the entry of last.
+
+L2, at hex four zero zero five four three, the multiply. r d i 9, r s i 11, r a x 9; same stack pointer and top.
+
+L3, at hex four zero zero five four seven, the return. r d i 9, r s i 11, r a x 99; same stack pointer and top. Last returns 99.
+
+F4, at hex four zero zero five five five, the rep-prefixed return. r d i 9, r s i 11, r a x 99; the stack pointer is back to e eight one eight, with hex four zero zero five six five on top. First returns 99.
+
+M2, at hex four zero zero five six five, the move. r d i 9, r s i 11, r a x 99; the stack pointer is back to e eight two zero. Main resumes.
+
+Interpretation. Each call lowers the stack pointer by 8 and leaves the next program counter on top; each return undoes exactly that. The stack pointer after M2 equals the stack pointer before M1. r d i and r s i keep last's arguments after the returns: nobody restores caller-saved registers. This agrees with the book's answer on page 375, whose F4 row misprints the mnemonic as "repz repq".
+
+You should be able to: state what call, indirect call, return, leave and a tail-call jump each do; draw the three snapshots of a call and its return with the stack pointer values S and S minus 8; explain why the word at the stack pointer on entry ends in four six nine for rfact; and fill in the nine rows of worked example 1 from memory.
+
+Part five. Data transfer: argument registers, return values, the Windows contrast, and worked example 2. CS APP section 3.7.3.
+
+The argument registers, CS APP Figure 3.28. The six integer and pointer argument registers, in order, are r d i, r s i, r d x, r c x, r 8 and r 9. Each has views of smaller sizes, and an argument uses the view that matches its size. At 32 bits: e d i, e s i, e d x, e c x, r 8 d, r 9 d. At 16 bits: d i, s i, d x, c x, r 8 w, r 9 w. At 8 bits: d i l, s i l, d l, c l, r 8 b, r 9 b.
+
+A mnemonic for the order: "Diane's Silk Dress Costs 89 dollars": D for d i, S for s i, D for d x, C for c x, then 8 and 9.
+
+Four rules. Integer and pointer arguments one to six go in these registers, in the sub-register that matches the argument's size. Arguments seven and up go on the stack, in 8-byte slots, argument seven lowest: on entry it sits 8 bytes above the stack pointer, just above the return address. The return value goes in r a x; 128-bit or two-word results use the pair r d x and r a x. Floating-point arguments use x m m zero to x m m seven, counted separately; that comes later today, with section 3.11.2.
+
+Eight arguments: proc, CS APP Figure 3.29. proc takes a 64-bit a1 and a pointer to it, an int a2 and a pointer to it, a short a3 and a pointer to it, and a char a4 and a pointer to it. Its body adds each value into the object its pointer points at.
+
+The compiled code, at optimisation level two with the System V switch, does this in order. Load argument eight, the char pointer, from 16 bytes above the stack pointer into r a x. Add the 64-bit a1 into the memory that the second argument points at. Add the 32-bit a2 into the memory the fourth argument points at. Load argument seven, the char a4, from 8 bytes above the stack pointer. Add the 16-bit a3 into the memory r 9 points at. Add the byte a4 into the memory that argument eight points at. Return.
+
+The frame on entry, after CS APP Figure 3.30, top to bottom: earlier data; then a4p at offset 16; then a4 at offset 8, with 7 unused bytes in its slot; then the return address at offset 0, where the stack pointer points.
+
+Three observations. These are the same instructions as the book's, reordered by the scheduler. The operand sizes reveal the C types: the add comes in quad, long, word and byte forms, for 8, 4, 2 and 1 bytes. And a char on the stack still takes a full 8-byte slot.
+
+Return values: one register, two registers, or memory. The deck defines struct pair, two 64-bit fields, 16 bytes; and struct big, three 64-bit fields, 24 bytes. mkpair of x returns the pair x and x plus 1. mkbig of x returns x, x plus 1 and x plus 2. And mul128 multiplies two unsigned 64-bit values into an unsigned 128-bit result.
+
+The compiled code. mkpair: compute x plus 1 into r a x, copy it into r d x as field b, copy x into r a x as field a, return. mul128: copy the first argument into r a x, do an unsigned multiply by the second argument, which leaves the 128-bit product in the pair r d x and r a x, return.
+
+mkbig is different: r d i holds a hidden pointer. Compute x plus 1, where x now arrives in r s i; store x at the hidden pointer, offset 0; add 2 to x; copy the hidden pointer into r a x; store x plus 1 at offset 8; store x plus 2 at offset 16; return.
+
+The rules. A scalar comes back in r a x. A two-word result, a 128-bit integer or a 16-byte struct of integers, comes back with the low word in r a x and the high word in r d x. Larger aggregates: the caller allocates space and passes its address as a hidden first argument in r d i, so the visible x shifts to r s i; the callee returns that address in r a x.
+
+C plus plus classes with a non-trivial copy constructor or destructor are always returned through the hidden pointer, under the Itanium C plus plus ABI. This is where copy elision happens.
+
+Contrast: the same code under the Windows x64 ABI. Two functions, compiled at optimisation level two both with and without the System V switch.
+
+The first is f of x, returning x plus g of x. Under System V: push r b x, copy x from r d i into r b x, call g, add r b x into the result, pop r b x, return. Under Windows: push r b x, copy x from r c x into r b x, subtract 32 from the stack pointer to reserve shadow space, call g, add 32 back, add r b x into the result, pop r b x, return.
+
+The second is add7, which takes seven 64-bit arguments and returns the first plus the seventh. Under System V: load argument seven from 8 bytes above the stack pointer, add the first argument from r d i, return. Under Windows: load argument seven from 56 bytes above the stack pointer, add the first argument from r c x, return.
+
+Four differences. Windows passes only 4 register arguments: r c x, r d x, r 8, r 9; and the position decides between an integer and an x m m register. The caller always reserves 32 bytes of shadow space above the return address, so argument seven is at 8 plus 32 plus 2 times 8, which is 56, on entry. r s i, r d i and x m m six to x m m fifteen are callee-saved on Windows, and there is no red zone. This course uses the System V switch so listings match CS APP and Linux.
+
+Worked example 2: recover argument order and types. CS APP Practice Problem 3.33, pages 282 to 284, list L06, question 2.
+
+The problem, as stated. A C function procprob has four arguments u, a, v and b. Each is either a signed number or a pointer to a signed number, where the numbers have different sizes. The function has the following body: add a into the object u points at; add b into the object v points at; return the size of a plus the size of b.
+
+It compiles to the following x86-64 code, described. Line 2: sign-extend the 32-bit view of the first argument register to 64 bits. Line 3: add that 64-bit value into the memory the third argument points at. Line 4: add the low byte of the second argument register into the memory the fourth argument points at. Line 5: set the return register to 6. Line 6: return.
+
+Determine a valid ordering and types of the four parameters. There are two correct answers. The method: map registers to argument positions with Figure 3.28, read each operand's size from the instruction suffix, and use the constant 6.
+
+Pause here and answer before you go on.
+
+The steps. One: arguments one to four are in r d i, r s i, r d x and r c x. Three and four are dereferenced, so they are the pointers; one and two are numbers.
+
+Two: line 2 sign-extends the 4-byte argument one to 8 bytes, and line 3 adds it to an 8-byte target. So argument one is an int, and argument three is a pointer to long.
+
+Three: line 4 adds a byte, so argument four is a pointer to char; argument two could be any size from this line alone.
+
+Four: 6 equals the size of a plus the size of b, which is 4 plus 2, so argument two is a short.
+
+Five: lines 3 and 4 may implement the two statements in either order.
+
+The answer. Either procprob takes int a, short b, pointer to long u, pointer to char v; or it takes int b, short a, pointer to long v, pointer to char u.
+
+The check on the course compiler, for the first prototype, at optimisation level two: sign-extend argument one, set the return register to 6, add into the target of argument three, add the byte into the target of argument four, return. The same operations, with the constant moved earlier. At optimisation level one, the list reports exactly the book's order.
+
+The interpretation: the ABI turns assembly back into a prototype. The register name gives the position; the register width and the extension give the size and the signedness.
+
+You should be able to: list the six argument registers and their 32-, 16- and 8-bit views; say where arguments seven and eight are on entry; explain how a 16-byte struct, a 128-bit integer and a 24-byte struct are returned; list the four Windows differences and derive the 56; and recover procprob's two valid prototypes from its five instructions.
+
+Part six. Local storage on the stack, CS APP section 3.7.4.
+
+The example h. h declares a 64-bit x equal to 1, passes the address of x to inc, which is defined elsewhere, and returns x. The address escapes.
+
+The compiled code: subtract 24 from the stack pointer to allocate; store 1 at 8 bytes above the stack pointer, which is x; compute the address of that slot into the first argument register; call inc; reload x from the slot into the return register; add 24 to free the space; return.
+
+A local must live in memory, CS APP section 3.7.4, in three cases: when there are not enough registers to hold all the locals; when the address-of operator is applied to it, so it needs an address; and when it is an array or structure accessed by reference.
+
+Reading h. x is reloaded after the call, because inc may have changed it through the pointer. The frame is 24 bytes, not 8: on entry the stack pointer is congruent to 8, and 8 plus 24 is 32, which keeps the call 16-byte aligned. And there is no stack protector here; Ubuntu's gcc enables the strong protector by default, so expect a canary there.
+
+The caller builds the frame: call proc, CS APP Figure 3.32. call proc declares x1, a 64-bit 1; x2, an int 2; x3, a short 3; and x4, a char 4. It calls proc with x1 and its address, x2 and its address, x3 and its address, x4 and its address, and returns x1 plus x2, times x3 minus x4.
+
+proc is only declared here, in a separate file, as a real caller would see it. The offsets of the locals and the arguments are exactly those of CS APP Figure 3.32, but the frame is 40 bytes, not 32.
+
+The compiled code, at the optimisation level for debugging, with the System V switch, in order. Allocate 40 bytes. Store 1 at offset 24, x1; store 2 at offset 20, x2; store 3 at offset 18, x3; store 4 at offset 17, x4. Compute the address of x2 into the fourth argument register. Compute the address of x1 into the second argument register. Compute the address of x4 and store it at offset 8: argument eight. Store 4 at offset 0: argument seven, x4. Compute the address of x3 into r 9: argument six. Set argument five to 3, argument three to 2, argument one to 1. Call proc.
+
+After the call: reload x2 with sign extension, add x1 from memory, load x3 with sign extension, load x4 with sign extension, subtract x4 from x3, sign-extend the difference to 64 bits, multiply, free the 40 bytes, return.
+
+The frame of call proc at the call, after CS APP Figure 3.33, top to bottom, offsets from the stack pointer after the allocation. At 40, the return address to call proc's caller. At 32, 8 unused bytes, for alignment. At 24, x1, 8 bytes. In the 8 bytes from 16 to 23: x2 at 20, x3 at 18, x4 at 17, and one unused byte. At 8, argument eight, the address of x4. At 0, where the stack pointer points, argument seven, x4, the value 4. And below that, after the call, the return address to call proc.
+
+Four points. The locals that need addresses sit at the top of the frame; the argument build area sits at the bottom, where proc expects arguments seven and eight above its return address.
+
+After the call, proc reads argument seven at 8 above its stack pointer and argument eight at 16: the proc picture from part five, one level down.
+
+Alignment: on entry the stack pointer is congruent to 8 modulo 16; 8 minus 40 is congruent to 0, so the call of proc is aligned. Hence the 8 unused bytes at offset 32.
+
+With proc's body in the same file, gcc 15.2 at the debugging optimisation level allocates only 32 bytes, as CS APP Figure 3.32 does: it can see that proc needs no 16-byte alignment. That is real output, in the course build files.
+
+You should be able to: state the three reasons a local must live in memory; explain why h reloads x after the call and why it allocates 24 bytes; and recite call proc's frame from the return address down to argument seven, with every offset, and say why it is 40 bytes here and 32 in the book.
+
+Part seven. Local storage in registers: callee-saved registers in action, and worked example 3. CS APP section 3.7.5.
+
+Back to f of x equals x plus g of x. The compiled code: push r b x, to save the caller's r b x; copy x into r b x, to keep it; call g of x; add r b x into the result, giving g of x plus x; pop r b x, to restore it; return.
+
+Four points. x must survive the call, but r d i is caller-saved: g may clobber it.
+
+There are two choices: spill x to the stack, or park it in a callee-saved register. gcc parks it in r b x, which f must itself preserve for its own caller; hence the push and the pop.
+
+The push also moves the stack pointer by 8: on entry the stack pointer is congruent to 8 modulo 16; after the push, to 0; so the call of g is aligned for free.
+
+Cost: one push and one pop per call of f, however many calls f makes. A spill would cost a store and a load per call made.
+
+Who saves what: the register-saving protocol. Picture a timeline: P computes a value v; P calls Q; Q runs; Q returns; P uses v.
+
+For the caller-saved registers, such as r d i and r a x: P must copy v elsewhere, to the stack or to a callee-saved register, if it needs v after the call. For the callee-saved registers, such as r b x and r 12: Q must push the register before using it and pop it before its return, if Q uses that register.
+
+Four points. Both rules are conditional: nothing is saved that is not needed. A non-leaf function with values live across calls typically pushes a few callee-saved registers in its prologue and keeps the values there, as f and rfact do. Pushes and pops come in reverse order, because the stack is last-in, first-out. And leaf functions prefer caller-saved registers, because using them costs nothing.
+
+Worked example 3: callee-saved registers run out. CS APP Practice Problem 3.34, pages 288 to 289, list L06, question 3.
+
+The problem, as stated. Consider a function P, which generates local values, named a0 to a8. It then calls function Q using these generated values as arguments. Gcc produces the following code for the first part of P.
+
+The code, described. Lines 2 to 7: push r 15, r 14, r 13, r 12, r b p and r b x, in that order. Line 8: subtract 24 from the stack pointer. Line 9: copy x into r b x. Lines 10 to 14: compute x plus 1 into r 15, x plus 2 into r 14, x plus 3 into r 13, x plus 4 into r 12, and x plus 5 into r b p. Line 15: compute x plus 6 into r a x; line 16: store it at the stack pointer. Line 17: compute x plus 7 into r d x; line 18: store it at 8 above the stack pointer. Line 19: set r a x to 0. Line 20: call Q. Then the listing continues.
+
+The questions. A: identify which local values get stored in callee-saved registers. B: identify which local values get stored on the stack. C: explain why the program could not store all of the local values in callee-saved registers.
+
+A note from the list: the listing computes eight values, a k equals x plus k, for k from 0 to 7. The name range a0 to a8 is a misprint; the book's own solution uses a0 to a7.
+
+Pause here and answer before you go on.
+
+The steps. One: lines 2 to 7 save all six callee-saved registers, so P will use all of them for values that must survive the call. Two: lines 9 to 14 put a0, which is x, in r b x, and a1 to a5 in r 15, r 14, r 13, r 12 and r b p. Three: lines 15 to 18 compute a6 and a7 in scratch registers and store them at offsets 0 and 8 from the stack pointer.
+
+The answer. A: a0 to a5. B: a6 at offset 0 and a7 at offset 8. C: values live across a call can only be in callee-saved registers or in memory; System V has only six callee-saved general registers, plus the stack pointer, and all six are taken.
+
+The frame, top to bottom: the return address; saved r 15; saved r 14; saved r 13; saved r 12; saved r b p; saved r b x; 8 unused bytes; a7; and a6, where the stack pointer points.
+
+a6 and a7 are also arguments seven and eight of Q: their stack slots are the argument build area. The size check: 8 for the return address, plus 6 times 8 for the pushes, plus 24, is 80, a multiple of 16; so the stack is aligned at the call.
+
+You should be able to: explain why f parks x in r b x and pushes r b x, and why the push also aligns the call; state the protocol for caller-saved and callee-saved registers, including that both rules are conditional; and answer all three parts of worked example 3, with the frame and the size check that gives 80.
+
+Part eight. Recursion, frame by frame, and worked example 4. CS APP section 3.7.6, Figure 3.35.
+
+The function rfact of a 64-bit n: if n is at most 1, the result is 1; otherwise the result is n times rfact of n minus 1; return the result.
+
+The compiled code at optimisation level one. Set the result register to 1. Compare n with 1. If n is greater, jump to the recursive path; otherwise return at once: the base case builds no frame. The recursive path: push r b x, saving the caller's r b x; copy n into r b x, to keep it; compute n minus 1 into the first argument register; call rfact; multiply the result by r b x, giving n times rfact of n minus 1; pop r b x; return.
+
+Four points. Nothing is special about recursion: each activation follows the same protocol as any call.
+
+Each activation keeps its own n in r b x, and saves the previous activation's r b x on the stack. That is private state per call.
+
+The base case returns before the push. This is shrink-wrapping: the frame is built only on the path that needs it. CS APP's listing, at the debugging optimisation level, pushes first.
+
+The register-saving rule is what makes recursion correct: rfact of n minus 1 promises to return r b x unchanged, so n is still there.
+
+rfact of 3: the stack at each depth, with real addresses read in gdb at entry of rfact of 1. Top to bottom.
+
+At hex five f f d b zero and above: main's frame.
+
+At hex five f f d a eight: the return address into main, ending in one four c d. Full value: hex seven f f six five a six eight one four c d.
+
+At hex five f f d a zero: the saved r b x, main's value, hex seven f f six five a six eight e zero four zero.
+
+Those two slots are rfact of 3's frame.
+
+At hex five f f d nine eight: a return address ending in one four six nine, offset 25 into rfact.
+
+At hex five f f d nine zero: the saved r b x, equal to 3.
+
+Those two slots are rfact of 2's frame.
+
+At hex five f f d eight eight, where the stack pointer points: a return address ending in one four six nine. That single slot is rfact of 1's frame. At that moment r b x itself holds 2.
+
+Five observations. Each non-base activation adds 16 bytes: a return address and one saved register. The two inner return addresses are equal, because both calls come from the same call instruction. rfact of 1 has only its return address, because the base case pushes nothing. main called with the stack pointer at hex five f f d b zero, a multiple of 16: the alignment rule, observed. And depth d uses about 16 times d bytes, so deep recursion overflows the stack: 2 mebibytes are reserved in these MinGW executables, typically 8 mebibytes on Linux.
+
+Watching it in gdb. The commands, as a sequence: turn pagination off; set a breakpoint on rfact that fires only when the first argument register equals 1; run; print the backtrace; print information about the current frame; examine 8 giant words, that is 8-byte words, in hex, starting at the stack pointer; and print r b x in hex.
+
+Three notes. The breakpoint condition is on the register, because n lives in r d i. The backtrace walks the frames using the unwind tables, not the frame pointer. And "8 giant words in hex" means eight 8-byte words.
+
+The real output, gdb 16.3, with rfact marked System V, at optimisation level one with debug information.
+
+The breakpoint hits in rfact with n equal to 1, at line 7 of the file gdbfact dot c.
+
+The backtrace has four frames. Frame 0: rfact with n equal to 1, at line 7. Frame 1: return address ending one four six nine, in rfact with n equal to 2, at line 8. Frame 2: the same return address, in rfact, where gdb prints n equal to 3 but n at entry equal to 1; that is gdb mis-reading an optimised argument, and n at entry was really 3. Frame 3: return address ending one four c d, in main, at line 11.
+
+The frame information: stack level 0, frame at hex five f f d nine zero; the instruction pointer at the start of rfact, ending one four five zero, at line 7; the saved instruction pointer ending one four six nine; called by the frame at hex five f f d a zero; and the saved instruction pointer is stored at hex five f f d eight eight.
+
+The eight words from the stack pointer, in pairs. At hex five f f d eight eight: the return address ending one four six nine, then 3. At hex five f f d nine eight: the return address ending one four six nine, then main's r b x ending e zero four zero. At hex five f f d a eight: the return address into main ending one four c d, then hex one zero zero. At hex five f f d b eight: hex five zero zero zero zero zero six one, then a value ending e zero four eight.
+
+And r b x prints as hex two.
+
+The deck cut the source echo, the source language line, the argument and local lists, and a spurious x m m fifteen entry from this output.
+
+At optimisation level two the recursion disappears. The compiled code: set the result to 1; compare n with 1; if n is at most 1, jump to a plain return. Otherwise a loop: multiply the result by n; subtract 1 from n; compare n with 1; if not equal, loop again; then return.
+
+Four points. gcc rewrote n times rfact of n minus 1 as an accumulator loop. That is legal because integer multiplication, which wraps in the assembly, is associative, and the order of the products does not change the result.
+
+No frames and no calls: constant stack depth, and no overflow for large n.
+
+This is not guaranteed by C or C plus plus: do not rely on it. An unoptimised build, or a recursion the compiler cannot transform, still uses stack proportional to the depth.
+
+True tail calls, a function that returns g of x directly, become a jump even at optimisation level one; call g appears later today.
+
+Worked example 4: a recursive function in assembly. CS APP Practice Problem 3.35, pages 290 to 291, list L06, question 4.
+
+The problem. For a C function having the general structure: rfun of an unsigned long x; if some condition, return some value; otherwise compute an unsigned long nx from x; compute a long rv as rfun of nx; and return some expression. Gcc generates the following assembly code.
+
+The code, described by line. Line 2: push r b x. Line 3: copy x into r b x. Line 4: set the result register to 0. Line 5: test x against itself. Line 6: if it is zero, jump to the label at line 10. Line 7: shift x right logically by 2. Line 8: call rfun. Line 9: add r b x into the result. Line 10 is the label. Line 11: pop r b x. Line 12: return.
+
+The questions. A: what value does rfun store in the callee-saved register r b x? B: fill in the missing expressions in the C code.
+
+Pause here and answer before you go on.
+
+The answer. A: line 3 copies the argument, so r b x holds x. It was saved on line 2 so that it survives the recursive call, and it is used on line 9.
+
+B: lines 4 to 6 say: if x equals 0, return 0. Line 7 says nx equals x shifted right by 2; it is a logical shift because x is unsigned. Line 9 says return x plus rv.
+
+So the C reads: if x equals 0, return 0; nx equals x shifted right by 2; rv equals rfun of nx; return x plus rv.
+
+The interpretation. rfun of x equals x, plus the floor of x over 4, plus the floor of x over 16, and so on. For example, rfun of 100 equals 100 plus 25 plus 6 plus 1, which is 132; this is the list's example.
+
+The check on the course compiler, optimisation level one, with unsigned long long. Push r b x; copy x into r b x; test x; if not zero, jump to the recursive part. The shared exit: move r b x into the result, which returns x, that is 0, on the zero path; pop r b x; return. The recursive part: shift x right by 2, call rfun, add the result into r b x, and jump back to the shared exit.
+
+A different layout, the same protocol: x lives in r b x across the call. The list checks the book's listing against this C on 100,000 random inputs.
+
+You should be able to: describe rfact at optimisation level one, including why the base case pushes nothing; recite the stack at entry of rfact of 1, slot by slot, with the 16 bytes per level; read the gdb backtrace and explain the mis-read argument in frame 2; explain why the level-two loop is legal and why you must not rely on it; and reconstruct rfun and compute rfun of 100.
+
+Part nine. Alignment and the red zone.
+
+Stack alignment: 16 bytes at every call. Two examples. two calls calls k twice. call8 calls k8 with the eight arguments 1 to 8.
+
+two calls, compiled: subtract 8 from the stack pointer, only to align; call k; add 8 back; then jump to k, a tail call.
+
+call8, compiled: subtract 24 from the stack pointer, 16 for the two stack arguments and 8 for alignment; set argument six to 6; set arguments five down to one to 5, 4, 3, 2 and 1, five instructions the deck elides; store 8 at 8 above the stack pointer, argument eight; store 7 at the stack pointer, argument seven; call k8; add 24 back; return.
+
+The rule, System V: at each call the stack pointer is congruent to 0 modulo 16; hence on entry it is congruent to 8.
+
+The derivation for a fixed frame. Suppose a function does p pushes and then subtracts s from the stack pointer. On entry the stack pointer is congruent to 8 modulo 16. Each push subtracts 8, and the allocation subtracts s. So at an inner call, the stack pointer is congruent to 8 minus 8 p minus s, modulo 16. For that to be 0 modulo 16, we need 8 p plus s congruent to 8 modulo 16.
+
+Check it on the examples. two calls: p is 0, so s must be 8: an otherwise useless subtract. f: p is 1 and s is 0; 8 is congruent to 8. h and call8: p is 0 and s is 24; 24 is congruent to 8. P from worked example 3: p is 6 and s is 24, so 48 plus 24 is 72, which is congruent to 8 modulo 16. It checks.
+
+Why the rule exists. SSE instructions such as the aligned packed move require 16-byte aligned memory operands and fault otherwise; callees may store x m m registers or 16-byte locals assuming the rule.
+
+The red zone: leaf functions skip the subtract. The example leaf2 takes a, b and an unsigned i, stores a and b in a two-element local array t, and returns the element of t selected by the low bit of i.
+
+The default build, with the red zone: push the frame pointer; keep only the low bit of i; copy the stack pointer into the frame pointer; round the stack pointer down to a multiple of 16; store a at 16 bytes below the stack pointer and b at 8 bytes below it; load the selected element, indexed by i times 8 from 16 below the stack pointer; leave; return.
+
+The build with the red zone disabled: the same, except that after rounding down it subtracts 16 from the stack pointer, and then stores a at offset 0 and b at offset 8, and loads from offset 0 plus i times 8.
+
+Five points. In the default build the array lives at negative offsets from the stack pointer, inside the 128-byte red zone; no subtract and add are needed. That is allowed only because leaf2 calls nothing: a call would push its return address right on top of t. Kernels compile with the red zone disabled, because interrupts there arrive on the same stack and would overwrite it. This MinGW build also realigns the stack pointer for the 16-byte array, with the push, the round-down and the leave; ignore those lines here. And class 05's conditional-read example used 8 bytes below the stack pointer: the same red zone.
+
+You should be able to: state the alignment rule at a call and on entry; derive the condition that 8 p plus s is congruent to 8 modulo 16, and check it for two calls, f, h, call8 and P; say why SSE code needs it; and explain when a function may store below the stack pointer and why kernels forbid it.
+
+Part ten. Arrays, structs and floating point in procedures.
+
+Arrays and structs in a frame, only what procedures need. The example is intlen, after CS APP Practice Problem 3.48. intlen of a 64-bit x declares a 64-bit v and a 12-byte character buffer, sets v to x, calls iptoa with the buffer and the address of v, and returns len of the buffer.
+
+The compiled code, at optimisation level one with the stack protector off. Push r b x. Subtract 32 from the stack pointer. Store x at 24 above the stack pointer: that is v. Compute the address of v into the second argument register. Compute the buffer's address, 12 above the stack pointer, into r b x. Copy it into the first argument register. Call iptoa. Copy r b x into the first argument register again. Call len. Add 32 back. Pop r b x. Return.
+
+Four points. An array in a frame is a block at a constant offset: here the buffer is the stack pointer plus 12. Element i of an array of type T is at the array's address plus i times the size of T; sections 3.8.1 and 3.8.2.
+
+A struct field is at the base plus a constant offset fixed by the layout and alignment rules, sections 3.9.1 and 3.9.3. A quad-word load from 8 above the pointer in r d i reads the field at offset 8.
+
+Arrays and address-taken scalars must live in memory. Here v sits at 24, above the buffer: an overrun of the buffer reaches v first. The stack protector reorders this; that is worked example 7.
+
+And the buffer's address is kept in the callee-saved r b x across the first call.
+
+Floating-point code in procedures, CS APP section 3.11.2. The example declares g1 taking a double a, a 64-bit b, a float c and an int d. call g1 returns g1 of 1.0, 2, 3.0 and 4. And scale of a double x and a 64-bit n returns x times n.
+
+call g1, compiled: load the float 3.0 from the constant pool into x m m one, that is c; set the second integer register to 4, that is d, the second integer argument; set the first integer register to 2, that is b, the first integer argument; load the double 1.0 from the constant pool into x m m zero, that is a; and jump to g1, a tail call.
+
+scale, compiled: copy x into x m m one; zero x m m zero with a packed exclusive-or; convert n from a 64-bit integer to a double into x m m zero; multiply by x; the result is in x m m zero; return.
+
+Five points. Up to 8 floating-point arguments go in x m m zero to x m m seven, in order among the floating-point arguments; integer arguments are counted separately in r d i, r s i and so on. The floating-point result is in x m m zero. Floating-point constants cannot be immediates; they are loaded from memory, section 3.11.4. The exclusive-or before the conversion breaks a false dependency on the old x m m zero, because the conversion writes only the low 64 bits. And the exercise on this comes later: CS APP Practice Problem 3.52, list L06, question 6.
+
+No callee-saved x m m registers in System V, and the Windows difference. The example is fkeep of a double x, returning x plus dext of x: the same problem as f of x equals x plus g of x, now with a double.
+
+Under System V: subtract 24 from the stack pointer; spill x to 8 above the stack pointer; call dext; add the spilled x from memory into the result; add 24 back; return.
+
+Under Windows: subtract 56 from the stack pointer; save the caller's x m m six, 16 bytes, at 32 above the stack pointer; copy x into x m m six, to keep it; call dext; add x m m six into the result; restore x m m six from the stack; add 56 back; return.
+
+Three points. In System V every x m m register is caller-saved, so x is spilled to the stack and reloaded; here the reload is folded into the add. In Windows x64, x m m six to x m m fifteen are callee-saved, so the code parks x in x m m six, after saving the caller's x m m six, 16 bytes. Neither is free: it is the same trade-off as r b x against a spill, decided by the ABI.
+
+You should be able to: explain where intlen's buffer and v live, and why an overrun of the buffer reaches v first; compute an array element's address and a struct field's address; assign floating-point and integer argument registers independently; and contrast how System V and Windows keep a double alive across a call.
+
+Part eleven. Objects and virtual calls in assembly, worked example 5, multiple inheritance and thunks.
+
+Objects and virtual calls. The example: a struct Shape with a pure virtual area function, const, returning double, and a virtual destructor. A function call takes a const reference to a Shape and returns s dot area.
+
+The compiled code, g plus plus 15.2 at optimisation level two with the System V switch: load the vptr from the first 8 bytes of the object whose address is in r d i; then jump indirectly through slot 0 of the vtable, which is area. Two instructions.
+
+Five points. A reference is a pointer at this level: the address of s arrives in r d i and is passed on unchanged as the callee's this.
+
+The vptr is the object's first 8 bytes, under the Itanium C plus plus ABI used by g plus plus and clang, MinGW included; it points into the class's vtable.
+
+The slot index follows declaration order, and a virtual destructor takes two slots, the complete-object destructor and the deleting destructor.
+
+The double result comes back in x m m zero, and the tail call leaves it there.
+
+A non-virtual or devirtualised call is a direct call, and can be inlined.
+
+Worked example 5: a virtual call at the instruction level. This is an original exercise, list L06, question 10, built on the rule file's section on virtual dispatch and on Meyers, More Effective C plus plus, Item 24.
+
+The setup, compiled with g plus plus under the Itanium C plus plus ABI, the System V calling convention, at optimisation level two. A struct Base has a defaulted virtual destructor, a virtual f returning 1, a virtual g returning 2, and an int x initialised to 0. A struct Derived, marked final, derives from Base and overrides f to return 10 and g to return 20. A function call g takes a pointer to const Base and returns p arrow g.
+
+The questions. a: what is the size of Base on x86-64, and at which offsets are the vptr and x? b: in the Itanium ABI a virtual destructor occupies two vtable slots, complete object and deleting; which slot holds g, and at which byte offset in the vtable? c: describe the instruction sequence you expect for call g; why can it end in a jump instead of a call? d: if call g took a pointer to const Derived instead, what could the compiler do, and why?
+
+Pause here and answer before you go on.
+
+The answer. a: 16 bytes. The vptr is at 0, x at 8, and the object is padded to the pointer's 8-byte alignment.
+
+b: slots 0 and 1 are the destructors, slot 2 is f, slot 3 is g, so the byte offset is 3 times 8, which is 24. The vptr points past two header entries, the offset-to-top and the typeinfo, that is, 16 bytes into the vtable symbol.
+
+The vtable of Base, as emitted by g plus plus 15.2, top to bottom: offset-to-top, equal to 0; the address of the typeinfo; the complete-object destructor of Base, where the vptr points, offset 0; the deleting destructor; Base's f; and Base's g, at offset 24. The object b, top to bottom: the vptr, then x and its padding.
+
+c: load the vptr from the object, then jump indirectly through the vptr plus 24. this is already in r d i, and the result is returned unchanged, so a tail call, a jump, reuses call g's return address.
+
+d: Derived is final, so p arrow g can only be Derived's g. The compiler may devirtualise and inline it: return 20, no vtable.
+
+The check. The compiler's code for call g is exactly two instructions: load the vptr from the object, and jump indirectly through slot 3 at offset 24, a tail call. The prediction in c is exactly the compiler's output.
+
+A test program, from the list, run with the default ABI, printed four lines. The size of Base is 16, with x at offset 8. Base's vtable: slot 2 returns 1, slot 3 returns 2. Derived's vtable: slot 2 returns 10, slot 3 returns 20. call g of the address of b returns 2, and call g of the address of d returns 20.
+
+Calling slots 2 and 3 by hand gives f and g of the dynamic type, so the layout of a and b is real. Reading slots by hand relies on the ABI, not on the C plus plus standard.
+
+The cost of a virtual call: two dependent loads before the target is known, and no inlining, unless final, link-time optimisation or a visible dynamic type lets the compiler devirtualise.
+
+Multiple inheritance: the second base is not at offset 0. The example. Struct A has a virtual fa and a 64-bit a equal to 1. Struct B has a virtual fb and a 64-bit b equal to 2. Struct C derives from A and B, overrides fb, and adds a 64-bit c equal to 3. to b converts a pointer to C into a pointer to B; to b ref converts a reference to C into a reference to B.
+
+to b, compiled: zero a scratch register; compute p plus 16 into the result; test p; if p is zero, conditionally move the zero into the result, because null stays null; return. This is a conditional move, and that is the point.
+
+to b ref, compiled: compute r plus 16 into the result, because a reference is never null; return.
+
+The layout of C, top to bottom by offset: at 0, the vptr of the A-in-C table; then a; at 16, the vptr of the B-in-C table; then b; then c. A pointer to C and a pointer to A both point at offset 0; a pointer to B points at offset 16.
+
+Two points. C contains a whole A at 0 and a whole B at 16, each with its own vptr. Converting a pointer to C into a pointer to B changes the address by plus 16; a null pointer must stay null, hence the test. A reference cannot be null, so it is a plain add.
+
+Thunks: fixing this on the way into an override. The vtable group of C, as emitted by g plus plus 15.2 for the multiple-inheritance source file, has two parts. The A-in-C part: offset-to-top 0; the typeinfo of C; A's fa; C's fb. The B-in-C part: offset-to-top minus 16; the typeinfo of C; and a thunk to C's fb.
+
+Two versions of the thunk. With a larger fb, built for size: subtract 16 from this, in r d i, which turns the B-part address into the C address; then jump to the real C fb. At optimisation level two, where C's fb just returns c: the body is copied into the thunk, a load from 16 above this, because c is at 32 in C and the B-part is at 16, 32 minus 16; and a return.
+
+Five points. A call through a pointer to B passes this equal to the address of the B-part. But C's fb expects this equal to the start of the C object.
+
+So the B-in-C vtable does not point at C's fb but at a thunk: adjust this by minus 16, then jump. The mangled name begins "this, non-virtual, minus 16".
+
+With a tiny override, gcc copies the body into the thunk instead, with no jump at all.
+
+The offset-to-top of minus 16 lets a dynamic cast to a void pointer find the full object.
+
+The costs, from More Effective C plus plus, Item 24: one more vptr per base, larger objects, and an extra jump on some calls.
+
+You should be able to: describe a virtual call as two instructions and name what each loads; answer all four parts of worked example 5, including the 16-byte size, slot 3 at offset 24, and the devirtualisation under final; explain why converting to the second base adds 16 and tests for null while the reference version does not; and explain what a thunk does and why the B-in-C offset-to-top is minus 16.
+
+Part twelve. Buffer overflow, worked example 6, code injection and return-oriented programming. CS APP section 3.10.3.
+
+Out-of-bounds writes and buffer overflow. First, CS APP's own echo, quoted from pages 317 to 318, compiled by the book's gcc without the stack protector. In order: allocate 24 bytes on the stack; compute the buffer as the stack pointer; call gets; compute the buffer as the stack pointer again; call puts; deallocate the 24 bytes; return.
+
+The frame, after CS APP Figure 3.40, top to bottom: the caller's stack frame; the return address, at the stack pointer plus 24; 16 unused bytes; and the buffer, bytes 7 down to 0, at the stack pointer itself.
+
+The book's table on page 318, of characters typed against additional corrupted state. 0 to 7 characters: none. 9 to 23 characters: unused stack space. 24 to 31 characters: the return address. 32 and more: saved state in the caller. The deck notes that 8 characters write a ninth byte, the terminating null, into the unused space.
+
+Three points. C does no bounds checking; the buffer is just part of the saved state. Buffers fill upward, toward older data, while frames grow downward; so an overrun always reaches the caller's data and the return address. And the unsafe interfaces are gets, strcpy, strcat, sprintf, and scanf reading a string with no width: none of them takes a destination size.
+
+The same echo on this compiler, and what it does. At optimisation level one without the protector: push r b x; subtract 16 from the stack pointer; compute the buffer, 8 above the stack pointer, into r b x; copy it into the first argument register; call gets; copy it again; call puts; add 16 back; pop r b x; return.
+
+The layout, top to bottom: the return address, at some address R; the saved r b x; and the buffer, bytes 0 to 7, at R minus 16.
+
+The runs, on the Windows-ABI build, which has the same layout, the buffer 16 bytes below the return address, with lines of A's of lengths 7, 8, 15, 16 and 24. With 7 characters, the bytes reach only the buffer: it echoes and returns. With 8 to 15 characters, the bytes reach the saved r b x: it still echoes and returns. With 16 or 24 characters, the bytes reach the return address: crash, status 139.
+
+Two points. Here the buffer sits directly below the saved r b x, so 16 characters already write the null into the return address. And 8 to 15 characters corrupt main's r b x silently; main did not need it, so the run "works". Absence of a crash is not absence of the bug.
+
+Worked example 6: what a 25-character line does. CS APP Practice Problem 3.46, pages 318 to 320, list L06, question 7, with Figure 3.41.
+
+The C code, which the book's comment calls very low-quality code, intended to illustrate bad programming practices. get line declares a 4-byte character buffer and a result pointer; reads a line into the buffer with gets; sets result to malloc of the string length of the buffer; copies the buffer into result with strcpy; and returns result.
+
+The disassembly, described. At hex four zero zero seven two zero, push r b x. At hex four zero zero seven two one, subtract hex one zero, that is 16, from the stack pointer; the book says to diagram the stack at this point. Then copy the stack pointer into the first argument register, and call gets at hex four zero zero six a zero; the book says to modify the diagram to show the stack at this point.
+
+The setup, as stated. Procedure get line is called with the return address equal to hex four zero zero seven seven six and register r b x equal to hex zero one two three four five six seven eight nine A B C D E F. You type in the string of digits 0123456789012345678901234, which is 25 characters. The program terminates with a segmentation fault. You run gdb and determine that the error occurs during the execution of the return instruction of get line.
+
+The questions, in the book's words. A: fill in the diagram that follows, indicating as much as you can about the stack just after executing the instruction at line 3 in the disassembly. Label the quantities stored on the stack, for example "Return address", on the right, and their hexadecimal values, if known, within the box. Each box represents 8 bytes. Indicate the position of the stack pointer. Recall that the ASCII codes for characters 0 to 9 are hex three zero to hex three nine. B: modify your diagram to show the effect of the call to gets, line 5. C: to what address does the program attempt to return? D: what register or registers have corrupted values when get line returns? E: besides the potential for buffer overflow, what two other things are wrong with the code for get line?
+
+The book's blank diagram has four boxes, with the return address in the top one, printed as bytes zero zero, zero zero, zero zero, zero zero, zero zero, four zero, zero zero, seven six. The method: draw 8-byte boxes from the return address down; apply the push and the subtract; then lay the input bytes upward from the buffer, little-endian, ending with the null.
+
+Pause here and answer before you go on.
+
+Diagram A, after line 3, top to bottom, each box written most significant byte first, as in the book. The return address: zero zero, zero zero, zero zero, zero zero, zero zero, four zero, zero seven, seven six. The saved r b x: zero one, two three, four five, six seven, eight nine, A B, C D, E F. Then two unknown words; the lower one is the buffer, where the stack pointer points. The push put r b x at R minus 8; the subtract of 16 leaves 16 bytes; so the buffer is at R minus 24.
+
+Diagram B, after gets, top to bottom. The return address is now: zero zero, zero zero, zero zero, zero zero, zero zero, four zero, zero zero, three four. The saved r b x is now: three three, three two, three one, three zero, three nine, three eight, three seven, three six. The next word down: three five, three four, three three, three two, three one, three zero, three nine, three eight. The bottom word, at the buffer: three seven, three six, three five, three four, three three, three two, three one, three zero.
+
+Why. gets writes 26 bytes, the 25 characters plus the null, upward from the buffer. Bytes 0 to 15 fill the two local words. Bytes 16 to 23, the characters 6, 7, 8, 9, 0, 1, 2, 3, fill the saved r b x. Bytes 24 and 25, hex three four, the character 4, and the null, hex zero zero, overwrite the two low bytes of the return address. The boxes show the most significant byte on the left, while the first byte written into each word is its least significant: little-endian.
+
+A note on the book. Its diagram, on page 319 and in the list, prints the return address as ending four zero, zero zero, seven six; but hex four zero zero seven seven six is four zero, zero seven, seven six, as drawn here. Answer C is the same either way.
+
+The answers. C: the return address is now hex four zero zero zero three four. The Global Edition's text prints hex zero four zero zero three four, a misprint; its own diagram shows the bytes ending four zero, zero zero, three four.
+
+D: r b x. get line pops the corrupted saved value, so the caller's callee-saved register becomes hex three three three two three one three zero three nine three eight three seven three six.
+
+E: malloc of the string length is one byte short for the terminating null; it should be the string length plus 1, so strcpy overflows the heap block. And the result of malloc is not checked for null.
+
+Interpretation. The crash happens at the return, far from the bug in gets; by then the evidence is overwritten, and gdb's backtrace is useless once the return address is garbage. An overflow corrupts saved registers before the return address, so the caller can misbehave even if the return address survives, as in our 8 to 15 character runs. And if you choose the bytes instead of typing digits, the return goes where you want.
+
+From overflow to control: code injection. The picture, top to bottom: the caller's frame; the address of the buffer, written where the return address was; padding; exploit code; and at the buffer, more exploit code or a nop sled. The return jumps down into the buffer.
+
+Five points. The input string contains the byte encoding of exploit code, plus bytes that overwrite the return address with a pointer to that code; CS APP section 3.10.3. The return then jumps into the stack; the code may start a shell, or do its work, repair the stack and return normally.
+
+The attack has three requirements: one, the stack is executable; two, the attacker knows the address of the buffer; three, nothing notices the overwritten return address.
+
+Each classic defence removes one requirement: non-executable memory removes the first, address randomisation the second, the canary the third. Attack Lab phases 1 to 3 are exactly this, on a target built without those defences.
+
+Return-oriented programming, in brief. The picture, top to bottom: the address of gadget 2; a value for r d i; the address of gadget 1, in the slot of the old return address; padding; and padding over the buffer. Gadget 1 is a pop into r d i followed by a return; gadget 2 is some operation followed by a return.
+
+Four points. With non-executable memory the injected bytes cannot run. Return-oriented programming reuses code that is executable: gadgets, short sequences already in the program that end in a return, the byte c three.
+
+The overwritten stack is a list of gadget addresses and data. Each return pops the next gadget address, so the stack pointer acts as the program counter.
+
+A pop into r d i and a return, with a value after it, loads argument one; chaining enough gadgets can call any function with chosen arguments.
+
+It needs known code addresses, so address randomisation with position-independent executables is the main obstacle. Attack Lab phases 4 and 5 use a target with a randomised stack and non-executable memory, but fixed code addresses.
+
+Where gadgets come from: bytes inside other instructions. The deck wrote a tiny assembly function, setval, that stores the 32-bit immediate hex c three c seven eight nine four eight to the memory r d i points at, and returns.
+
+Assembled and disassembled with the real MSYS2 binutils, the store is six bytes: c seven, zero seven, four eight, eight nine, c seven, c three; and the return at offset 6 is the single byte c three.
+
+Then the four bytes starting at offset 2 were decoded alone, as a raw binary. The disassembler sees four eight, eight nine, c seven, which is a move of r a x into r d i, and then c three, a return.
+
+Four points. x86-64 instructions have variable length, 1 to 15 bytes, and no alignment, so decoding may start at any byte. The immediate is stored little-endian as four eight, eight nine, c seven, c three; starting at setval plus 2, the processor sees a move of r a x into r d i followed by a return: a gadget the programmer never wrote. Large binaries and libraries contain plenty of such sequences, and tools such as ROPgadget list them. Fixed-width instruction sets such as AArch64 leave fewer unintended gadgets, but intended ones remain. The idea follows the CS APP Attack Lab writeup.
+
+You should be able to: recite CS APP's echo frame and its table of corrupted state; give the course machine's thresholds, 8 and 16 characters, and say why they differ from the book's 24; draw both diagrams of worked example 6 and answer C, D and E; list the three requirements of code injection and the defence that removes each; and explain how a return-oriented chain uses the stack pointer as its program counter and where unintended gadgets come from.
+
+Part thirteen. The defences, CS APP section 3.10.4, with worked example 7.
+
+Defence 1: stack randomisation and address space layout randomisation.
+
+Injected code needs a pointer to itself, so the attacker must know where the stack is. Historically, the same program on the same operating system had the same stack addresses on every machine: a "security monoculture".
+
+Stack randomisation allocates a random amount of space, between 0 and n bytes, at program start, so all stack addresses vary from run to run.
+
+CS APP measured a local's address over 10,000 runs: a range of around 2 to the 23 on Linux in 32-bit mode, and nearly 2 to the 32 in 64-bit mode.
+
+Address space layout randomisation extends this to code, libraries, globals and the heap; program code moves only if it is built as a position-independent executable.
+
+The attack against it is the nop sled: put a long run of no-operation instructions before the exploit code, and any guess inside the sled works. With a 256-byte sled, 2 to the 23 positions need 2 to the 23 divided by 2 to the 8, which is 2 to the 15, or 32,768 guesses. In the 64-bit case it is 2 to the 24, or 16,777,216. These are CS APP's figures.
+
+The key idea: address randomisation raises the cost of an attack; it does not remove the bug. An information leak, one pointer printed, defeats it.
+
+Address randomisation observed on this machine. After CS APP section 3.10.4, the deck's program declares a global int, and in main a local long long and a 16-byte heap block, and prints the addresses of the local, the heap block, the global and main itself. Four consecutive runs of one optimisation-level-one build, Windows 11.
+
+Run one: stack hex nine eight one a three f f c four eight; heap hex two three zero three nine b b two four four zero.
+
+Run two: stack hex eight c six six three f f c zero eight; heap hex one b five f eight six one two four four zero.
+
+Run three: stack hex one three three six d f f d nine eight; heap hex one eight d five four three one two four four zero.
+
+Run four: stack hex f a one c d f f c a eight; heap hex two c eight e one nine three two four four zero.
+
+In all four runs, the global is at hex seven f f seven nine d a e e zero three zero and the code at hex seven f f seven nine d a e one four five zero.
+
+Four points. Stack and heap move on every run. Code and globals stay put across runs of the same executable: Windows picks an image base per image, and it changed when the program was relinked, not per run. On Linux, a position-independent executable moves on every run; run the program yourself and compare. And the linker marked the image as dynamic base and high-entropy virtual addresses, which the empirical part shows with objdump.
+
+Defence 2: limiting executable code regions, non-executable memory.
+
+Memory protection is per page: read, write, execute; CS APP section 3.10.4, with pages in chapter 9. Historically x86 merged read and execute into one bit, so a readable stack was an executable stack. AMD added an N X, no-execute, bit for 64-bit processors, and Intel followed: the stack can be readable and writable but not executable, checked in hardware with no performance penalty. The policy is called W xor X: a page is writable or executable, never both. The exception is just-in-time compilers, which must generate code at run time and remap it.
+
+What it stops: code injection; the jump into the buffer faults. What it does not stop: overwriting the return address; return-oriented programming and return-to-libc reuse code that is legitimately executable.
+
+How to check it. On Windows, the N X compatible flag in the PE header, shown by objdump, as in the empirical part. On Linux, the GNU stack program header reads R W, not R W E, in readelf's program headers; linking with the executable-stack option switches it off, as the Attack Lab's code-injection target needs.
+
+Defence 3: the stack protector, the canary.
+
+First, the book's echo with the protector, quoted from CS APP page 323, Linux, the book's gcc with the default protector. In order: allocate 24 bytes; retrieve the canary from thread-local storage, offset 40 of the f s segment; store it at 8 above the stack pointer; zero the register, leaving no copy; compute the buffer as the stack pointer; call gets; compute the buffer again; call puts; retrieve the stored canary; compare it to the original with an exclusive-or; if equal, go to the normal exit; otherwise call the stack check failure routine, because the stack is corrupted. The normal exit deallocates and returns.
+
+Then this compiler, at optimisation level one with the strong protector. Push r b x; subtract 16; load the address of the global stack check guard; load the canary through it; store the canary at 8 above the stack pointer, just above the buffer; zero the register, leaving no copy; set the first argument to the buffer, which is the stack pointer; call gets; call puts on the buffer; load the guard's address again; load the stored canary; subtract the guard's value, asking "unchanged?"; if not equal, jump to a call of the stack check failure routine; otherwise add 16, pop r b x and return.
+
+How the canary works, and what it misses. The picture, after CS APP Figure 3.42, top to bottom: the caller's frame; the return address; saved registers; the canary; the buffer; and scalar locals. An overrun arrow climbs from the buffer upward and must pass the canary before reaching the saved state.
+
+Four points. A random value, set at program start, is copied between the buffers and the saved state; a linear overrun must change it before reaching the return address. The check before the return calls the failure routine, which aborts.
+
+On Linux the canary lives in thread-local storage at offset 40 of the f s segment; on MinGW it is the global stack check guard.
+
+gcc's options: the plain stack protector covers functions with character arrays, by default of 8 or more bytes; the strong variant covers any local array or address-taken local; the all variant covers every function.
+
+What it misses: writes that skip the canary, through an attacker-chosen index or an overwritten pointer; locals overwritten without reaching the canary; function pointers used before the return; and leaked canaries.
+
+A canary trap, run here. The same echo program, built without and with the strong protector, fed lines of 7, 8, 15, 16 and 24 characters.
+
+7 characters: both builds echo and return.
+
+8 characters: without the protector, it echoes and returns; with it, the program prints "stack smashing detected" and terminates.
+
+15 characters: the same, echoes and returns without, stack smashing detected with.
+
+16 characters: without the protector, a crash with status 139; with it, stack smashing detected.
+
+24 characters: a crash with status 139 without; stack smashing detected with.
+
+The abort status is 127 as reported by the MSYS2 shell. The program, the run script and its output are in the course build files.
+
+Four points. With the protector, the canary sits right above the buffer, so already the 8-character line's null changes it, and the program stops cleanly instead of running on with a corrupted r b x. The protector turns a silent corruption or an exploitable crash into a controlled abort: a denial of service, not a takeover.
+
+A caveat: glibc's canary has a zero low byte, so that string functions stop at it. On Linux this exact 8-character case writes 0 over 0 and passes unnoticed; a ninth byte does not. And test both builds with the same inputs: the difference is the defence, measured.
+
+Worked example 7: where the protector puts things. CS APP Practice Problem 3.48, pages 324 to 325, list L06, question 8.
+
+The C code. len of a string returns its string length. iptoa of a string and a pointer to long reads the long and prints it into the string with sprintf in decimal. intlen of a long x declares a long v and a 12-byte buffer, sets v to x, calls iptoa with the buffer and the address of v, and returns len of the buffer.
+
+Version a, without the protector: subtract 40 from the stack pointer; store x at 24 above the stack pointer; compute that address, 24 above the stack pointer, into the second argument register; set the first argument register to the stack pointer; call iptoa.
+
+Version b, with the protector: subtract 56; load the canary from offset 40 of the f s segment; store it at 40 above the stack pointer; zero the register; store x at 8 above the stack pointer; compute the address 8 above the stack pointer into the second argument register; compute the address 16 above the stack pointer into the first argument register; call iptoa.
+
+The questions, as stated. A: for both versions, what are the positions in the stack frame for buf, v, and, when present, the canary value? B: how does the rearranged ordering of the local variables in the protected code provide greater security against a buffer overrun attack? The method: argument one of iptoa is buf, argument two is the address of v, and the value from the f s segment is the canary.
+
+Pause here and answer before you go on.
+
+The answer, for the book's listings. Version a: buf at 0, v at 24. Version b: the canary at 40, v at 8, buf at 16, occupying bytes 16 to 27.
+
+B: overruns write upward from buf. Unprotected, v lies above buf, so an overrun changes v before anything notices. Protected, v lies below buf, out of the overrun's path, and the canary sits between buf and the saved state.
+
+Interpretation: the protector does two things. It inserts a canary, and it sorts the locals: character buffers next to the canary, scalars below.
+
+The same rule on this compiler, optimisation level one with the strong protector. Push r b x; subtract 32; load the guard's address; load the canary; store it at 24, so the canary is at 24; zero the register; store x at the stack pointer, so v is at 0; copy the stack pointer, the address of v, into the second argument register; compute the buffer at 12 into r b x, so the buffer occupies 12 to 23; copy it to the first argument; call iptoa; then the check, as in echo.
+
+Unprotected here, v was at 24, above the buffer at 12, as in part ten. Protected, v moves to 0 and the canary to 24: the same rule, other offsets, as the list reports.
+
+Defence 4: fortify source, checks at the call. The example, copy, takes a string s, declares an 8-byte buffer, copies s into it with strcpy, where the size of the buffer is known, and prints "copied" followed by the buffer.
+
+Compiled at optimisation level two with fortify source at level 2: subtract 24; move s into the second argument register; set the third argument to 8, the object size of the buffer; compute the buffer's address, 8 above the stack pointer, into the first argument register; and call the checked string copy instead of strcpy. Without fortify, it would call strcpy.
+
+The real runs. With the argument 1234567, the program prints "copied: 1234567". With the argument 12345678, it prints "buffer overflow detected" and terminates, status 127.
+
+Four points. With optimisation on, the headers replace strcpy, memcpy, sprintf and others by checked variants that receive the destination's size, as computed by the compiler's built-in object size. The copy is checked before it writes: the 8-character argument, 9 bytes with the null, is refused, so no byte past the buffer changes. It needs optimisation level one or higher, and only works where the compiler knows the size, not through an arbitrary pointer; level 3, from gcc 12, also uses dynamic sizes. And if the size is known and the overflow is certain at compile time, gcc warns.
+
+The defences side by side. Six defences, each with what it stops, what it does not stop, and its cost.
+
+Address randomisation with position-independent executables. Stops: guessing the addresses of stack, heap and code. Does not stop: information leaks, and brute force when the entropy is low. Cost: position-independent code, small.
+
+Non-executable memory, W xor X. Stops: running injected code. Does not stop: return-oriented programming and return-to-libc. Cost: none in hardware.
+
+The stack canary. Stops: a linear overrun reaching the return address unnoticed. Does not stop: non-linear writes; locals hit before the canary; a leaked canary. Cost: a load and a compare per protected call.
+
+Fortify source. Stops: known-size overruns in C library calls. Does not stop: hand-written loops, and unknown sizes. Cost: a size argument.
+
+The C E T shadow stack. Stops: any mismatched return. Does not stop: attacks on data and on indirect calls. Cost: it needs support in the processor, the kernel and the libraries.
+
+Bounded interfaces, the standard string, the standard span. Stops: the bug itself. Cost: design.
+
+Intel's Control-flow Enforcement Technology, enabled with the control-flow protection option: the shadow stack keeps a protected copy of return addresses, and indirect-branch tracking restricts indirect jump targets.
 
 The key idea: each defence raises the cost of one step of the attack; none removes the bug. Fix the overflow.
 
-Checklist for part eight. You should be able to say what a canary detects and misses, which defence stops code injection but not ROP, and what ASLR adds against ROP.
+You should be able to: explain stack randomisation and compute the nop-sled guess counts, 32,768 and 16,777,216; describe the four observed runs and why code and globals did not move on Windows; say what non-executable memory stops and misses and how to check it; describe the canary's prologue and epilogue as operations and list what it misses; read the canary trap table; answer worked example 7 for the book's listings and this compiler; explain fortify source with its two runs; and recite the six defences with what each stops, misses and costs.
 
-Part nine. Variable-size frames and the frame pointer.
+Part fourteen. Variable-size frames and the frame pointer, CS APP section 3.10.5, with worked example 8.
 
-The slide shows the shape of gcc output for a function with a variable-length array. Push rbp. Copy rsp into rbp, a fixed anchor. Subtract 16 from rsp for the fixed part. Compute the array size. Subtract that size from rsp to allocate the array. Address locals at fixed negative offsets from rbp, such as 8 below it. At the end, leave, which sets rsp to rbp and pops rbp, then return. The exact sequence for a long array of n depends on the gcc version and flags.
+The example vframe, after CS APP Figure 3.43. It takes n, an index idx and a pointer q. It declares a 64-bit i and a variable-length array p of n pointers, whose size is known only at run time. It stores the address of i in p of 0; for i from 1 while i is less than n, stores q in p of i; and returns the value p of idx points at.
 
-Four points. When the frame size is only known at run time, offsets from rsp stop being constants, and rbp gives a fixed reference point. Leave undoes the whole frame at once, whatever was allocated. Keeping the frame pointer everywhere costs a register, but gives cheap, reliable stack walks for profilers and sanitizer reports. And large variable-length arrays or alloca can jump past the guard page, so prefer the heap for untrusted sizes.
+Two points. The stack pointer moves by a run-time amount, so offsets from the stack pointer stop being constants. The frame pointer r b p, set once, gives fixed offsets: i is at 8 below the frame pointer. And r b p is callee-saved: it is pushed first and restored by the leave instruction, which also frees the whole frame at once.
 
-Nine point one. Contrast: AArch64 procedure linkage.
+The compiled code, at the debugging optimisation level with the protector off. Push r b p. Copy the stack pointer into r b p: the frame pointer. Subtract 16 from the stack pointer, for i; call this stack pointer s1. Compute 8 n plus 15. Round it down to a multiple of 16 with an and of minus 16. Call the Windows stack-probe routine, which touches the pages. Subtract the rounded size from the stack pointer, for the array; call this s2. Compute s2 plus 7, copy it, and shift it right by 3, giving s2 plus 7 over 8 in index form. Round the copy down to a multiple of 8: that is p, s2 rounded up to 8. Compute the address of i, 8 below the frame pointer, and store it into p of 0, through the index form. Store 1 into i. Jump to the loop test. The loop body: store q into p of i, and add 1 to i in memory, because i lives in memory. The loop test: load i, compare it with n, and if less, loop. Then load p of idx, load the value it points at, leave, and return.
 
-The comparison, row by row, x86-64 System V first, then AArch64, whose convention is AAPCS64.
+The frame of vframe, after CS APP Figure 3.44, top to bottom, with offsets from the frame pointer. At plus 8, the return address. At 0, where the frame pointer points, the saved r b p. At minus 8, i. At minus 16, an unused slot; s1 is at its bottom. Then a gap e1. Then the array p, from p of 0 to p of n minus 1, 8 n bytes; p points at its bottom. Then a gap e2. And s2, the stack pointer, at the very bottom.
 
-Arguments: rdi, rsi, rdx, rcx, r8, r9; against x0 to x7.
+Four points. The fixed part, i, is addressed from the frame pointer; the array is addressed from r c x, which holds p.
 
-Return value: rax; against x0.
+On this compiler, s2 equals s1 minus 8 n rounded up to a multiple of 16; CS APP's gcc used 8 n plus 22 rounded down to a multiple of 16, as the next worked example shows.
 
-Return address: pushed on the stack by call; against kept in the link register x30, set by the branch-with-link instruction.
+p is s2 rounded up to a multiple of 8; e2, which is p minus s2, and e1 are unused gaps.
 
-Return: return pops; against return jumps to x30.
+The stack-probe call, on Windows, touches each 4 kibibyte page of the new space in order, so a large variable-length array cannot jump over the guard page. On Linux the equivalent is the stack clash protection option.
 
-Callee-saved: rbx, rbp, r12 to r15; against x19 to x28, x29, the frame pointer, and sp.
+The pitfall on this slide: large or attacker-controlled sizes for variable-length arrays or alloca can exhaust or jump the stack. Use the heap for untrusted sizes.
 
-Instruction size: 1 to 15 bytes; against a fixed 4 bytes.
+Worked example 8: allocating a variable-size array. CS APP Practice Problem 3.49, page 329, list L06, question 9. The book's code, Figure 3.43 b, described. Line 2: save the old frame pointer. Line 3: set the frame pointer. Line 4: allocate space for i, after which the stack pointer is s1. Line 5: compute 8 n plus 22 with a load effective address. Line 6: and it with minus 16. Line 7: subtract that from the stack pointer, allocating the array; the stack pointer is now s2. Line 8: compute s2 plus 7. Line 9: shift right by 3. Line 10: multiply back by 8 with a load effective address, into r 8, which is the address of p of 0. Line 11: copy r 8 into r c x, so r c x is p.
 
-Memory operands: allowed in most arithmetic instructions; against loads and stores only.
+The definitions: s1 is the stack pointer after line 4; s2 is the stack pointer after line 7; p is the value in r 8 and r c x. There may be e2 unused bytes between s2 and p, and e1 unused bytes between the end of the array p and s1.
 
-A typical non-leaf AArch64 function begins by storing the pair x29 and x30 at sp minus 16, with pre-decrement of sp, and ends by loading the pair back from sp, with post-increment by 16, then return. A leaf function never stores its return address, so a stack overflow there cannot overwrite it, but non-leaf frames are as exposed as on x86-64. And the fixed-width encoding leaves fewer unintended gadgets than x86's variable length.
+The questions, as stated. A: explain, in mathematical terms, the logic in the computation of s2 on lines 5 to 7. Hint: think about the bit-level representation of minus 16 and its effect in the and instruction of line 6. B: explain, in mathematical terms, the logic in the computation of p on lines 8 to 10. Hint: you may want to refer to the discussion on division by powers of 2 in Section 2.3.7. C: for the following values of n and s1, trace the execution of the code to determine what the resulting values would be for s2, p, e1 and e2: n equals 5 with s1 equal to 2,065; and n equals 6 with s1 equal to 2,064. D: what alignment properties does this code guarantee for the values of s2 and p?
 
-Checklist for part nine. You should be able to explain why a variable-size frame needs rbp, and give four differences between x86-64 and AArch64 linkage.
+Pause here and answer before you go on.
 
-Part ten. Worked exercise: where does the input land?
+The answer. A: minus 16 is hex f f and so on down to f f f zero: the and clears the low 4 bits, which rounds down to a multiple of 16. So s2 equals s1 minus the value 8 n plus 22 rounded down to a multiple of 16. That amount is 8 n plus 8 for odd n, and 8 n plus 16 for even n: always at least 8 n, and always a multiple of 16.
 
-A function getline bad begins with four instructions: push rbx; subtract 16 from rsp; copy rsp into rdi; call gets. On entry, rsp equals R. The user types 32 characters: the digits 0 to 9, then the letters A to V. Three questions; think before each answer.
+B: p equals 8 times the floor of s2 plus 7 over 8. Add the bias 2 to the 3 minus 1, which is 7; shift right by 3; shift back. The result is s2 rounded up to a multiple of 8.
 
-Question one: where are the buffer, the saved rbx and the return address?
+C, first case: n equals 5 and s1 equals 2,065. 8 n plus 22 is 62, which rounds down to 48. s2 is 2,065 minus 48, which is 2,017. p is 2,017 rounded up to a multiple of 8, which is 2,024. e2 is 2,024 minus 2,017, which is 7. The array takes 5 times 8, 40 bytes, so e1 is 2,065 minus the sum of 2,024 and 40, which is 1.
 
-Answer: the return address is at R. The push stores rbx at R minus 8. The buffer starts at R minus 24. Input bytes 0 to 15 fill the buffer, bytes 16 to 23 overwrite the saved rbx, bytes 24 to 31 overwrite the return address, and the terminating null lands at R plus 8, in the caller's frame.
+C, second case: n equals 6 and s1 equals 2,064. 8 n plus 22 is 70, which rounds down to 64. s2 is 2,064 minus 64, which is 2,000. p is 2,000, already a multiple of 8. e2 is 0. The array takes 48 bytes, so e1 is 2,064 minus the sum of 2,000 and 48, which is 16.
 
-Question two: what value does rbx have after the function restores it?
+In summary: for n equals 5, s1 2,065, s2 2,017, p 2,024, e1 1, e2 7. For n equals 6, s1 2,064, s2 2,000, p 2,000, e1 16, e2 0. This agrees with the book, and was recomputed by the list's check script, question 9.
 
-Answer: bytes 16 to 23 are the letters G H I J K L M N, which are hex four seven through hex four E. Read little-endian, rbx becomes hex four E, four D, four C, four B, four A, four nine, four eight, four seven.
+D: s2 keeps s1's alignment modulo 16, and p is a multiple of 8, as an array of 8-byte pointers needs.
 
-Question three: where will return try to jump?
+Interpretation. gcc 15.2 rounds 8 n up to a multiple of 16, with a load effective address of 8 n plus 15 and then an and with minus 16: never more than 15 spare bytes. The book's plus 22 always over-allocates by 8 to 16 bytes. Same guarantees, different constants: read the constants from your own binary.
 
-Answer: bytes 24 to 31 are the letters O P Q R S T U V, giving hex five six, five five, five four, five three, five two, five one, five zero, four F. That is not a canonical user address, so the return faults with a segmentation fault. An attacker would put a real address there.
+You should be able to: explain why a variable-length array needs a frame pointer and what the leave instruction does; recite vframe's frame from the return address down to s2; say what the stack probe is for; and answer all four parts of worked example 8, including both traces with every number.
 
-Checklist for part ten. You should be able to redo the three answers, including the little-endian reading of the bytes.
+Part fifteen. Contrast: AArch64 procedure linkage.
 
-Pitfalls.
+The deck compares x86-64 System V with AArch64 under its procedure call standard, AAPCS64, on seven points.
 
-The error is assuming a value in a caller-saved register survives a call. The correction is to park it in a callee-saved register or spill it.
+Arguments. x86-64: r d i, r s i, r d x, r c x, r 8, r 9. AArch64: x 0 to x 7.
 
-The error is assuming callee-saved means the caller saves it. The correction: callee-saved means the callee must preserve it.
+Return value. x86-64: r a x. AArch64: x 0.
 
-The error is forgetting the return address when computing offsets on entry. The correction: 8 above rsp is argument 7, not argument 1, and it sits above the return address.
+Return address. x86-64: pushed on the stack by the call. AArch64: placed in the link register, x 30, by the branch-with-link instruction, b l.
 
-The error is a misaligned rsp at a call. The correction: SSE code in the callee, for example printf with floats, can crash on the aligned move instruction movaps.
+Return. x86-64: the return pops. AArch64: the return jumps to the address in x 30.
 
-The error is treating canaries, NX or ASLR as a fix for an overflow, or believing a canary stops all overflows. The correction: they raise costs, but a canary does not stop overwriting a function pointer or data before the canary; fix the bug.
+Callee-saved. x86-64: r b x, r b p, r 12 to r 15. AArch64: x 19 to x 28, x 29 which is the frame pointer, and the stack pointer.
 
-The error is returning a pointer into the stack. The correction: the next call reuses the frame, as in class 03.
+Instruction size. x86-64: 1 to 15 bytes. AArch64: a fixed 4 bytes.
 
-The error is mixing Windows and System V conventions when reading Kusswurm next to CS:APP. The correction is to check which ABI each listing uses.
+Memory operands. x86-64: allowed in most arithmetic and logic instructions. AArch64: only in loads and stores.
 
-The error, in the Attack Lab, is writing injected addresses in big-endian order or in the wrong input format. The correction: addresses go in little-endian byte order, as hex pairs for the hex2raw tool.
+Three points. A typical non-leaf prologue stores the pair x 29 and x 30 onto the stack, moving the stack pointer down by 16 first; the epilogue loads the pair back and moves the stack pointer up by 16; then it returns. That is typical AArch64 code, not generated here.
 
-Spoken fact sheet. Pause after each prompt, answer, then listen.
+A leaf function never stores its return address, so a stack overflow there cannot overwrite it; but non-leaf frames save x 30 on the stack and are as exposed as on x86-64.
 
-Prompt: what call does. Answer: pushes the address of the next instruction and jumps.
+Recent cores add hardware help: pointer authentication instructions sign the saved return address in the prologue and authenticate it before the return.
 
-Prompt: what return does. Answer: pops into rip.
+You should be able to: compare the two architectures on the seven points; describe the AArch64 prologue and epilogue as operations; and explain why a leaf function on AArch64 is safer and a non-leaf one is not.
 
-Prompt: alignment at a call. Answer: rsp is a multiple of 16; on entry it is 8 modulo 16.
+Part sixteen. The empirical side: gdb, the address sanitizer, binary inspection, stack usage, fuzzing, and call overhead.
 
-Prompt: where argument 7 is on entry. Answer: 8 bytes above rsp.
+Empirical one: catch the overwrite with a gdb watchpoint. The gdb commands, as a sequence: turn pagination off; break at the very first instruction of echo, before its push; run with the input file of 16 A's; examine one 8-byte word at the stack pointer, the return address; set a hardware watchpoint on the location of that word; continue; print three frames of backtrace; continue again.
 
-Prompt: the red zone. Answer: 128 bytes below rsp for leaf code.
+Two points. Breaking at the address of echo stops at the first instruction, where the stack pointer points at the return address. And a hardware watchpoint on that slot stops at the very store that corrupts it.
 
-Prompt: why f pushes rbx. Answer: to keep x across the call in a callee-saved register, which f must preserve for its caller.
+The real output, gdb 16.3, optimisation level one with debug information and no protector. The breakpoint hits in echo, at line 5 of the file echo main dot c. The word at hex five f f e five eight is hex seven f f six zero three a four one four seven f. The hardware watchpoint is set on that location.
 
-Prompt: why h allocates 24 bytes. Answer: 8 plus 24 is 32, so rsp is aligned at the call.
+Then the watchpoint hits. The old value is 140694599767167, which is hex seven f f six zero three a four one four seven f. The new value is 140694599767040, which is hex seven f f six zero three a four one four zero zero. gdb reports the store inside the Microsoft C runtime, at a function it names fwrite. The three-frame backtrace: frame 0 in that runtime function; frame 1 at an address ending one four six two, in echo, line 5; frame 2 at hex seven f f six zero three a four one four zero zero, which gdb attributes to the Windows startup routine, at line 105 of its startup source file. Then the breakpoint on echo hits again.
 
-Prompt: a virtual call. Answer: load the vptr, then call or jump through the slot at a fixed offset.
+How to read it. The store is inside the runtime's gets; gdb names the nearest exported symbol. Only the low byte changed, to the null. Frame 2 already shows the corrupted return address. And the last line is the return landing in startup code that runs echo again.
 
-Prompt: the ret byte. Answer: hex C three.
+Empirical two: the address sanitizer finds it on the first run. This is typical Linux output, abbreviated, not generated here; addresses and offsets vary, and MinGW has no address-sanitizer library.
 
-Prompt: where Linux keeps the canary. Answer: thread-local storage at fs offset 40.
+The build: compile with debug information, optimisation level one, the address sanitizer, and the frame pointer kept. Then feed echo a line of 12 A's.
 
-Prompt: AArch64 return address. Answer: in x30, the link register.
+The report: an error, stack-buffer-overflow, on an address in the stack. A write of size 13, in thread T zero. The stack of the write: frame 0 in gets; frame 1 in echo, at line 5; frame 2 in main, at line 6. The address is located in the stack of thread T zero at offset 40 in the frame of echo, line 4. This frame has one object: buf, declared at line 4, which occupies offsets 32 up to but not including 40. The memory access at offset 40 overflows this variable.
 
-Implementation routines, described.
+Four points. The address sanitizer surrounds every stack array with poisoned redzones and checks each access, so the first byte past the buffer is reported, with the variable's name. No crash is needed: a 9-byte write that a canary might miss is caught. The cost is often around 2 times the time, and more memory: a testing tool, not a deployed defence. Its threat to validity: an access that jumps over the redzone into another object is missed. On this toolchain, use instead the strong stack protector, fortify source at level 2, and gcc's static analyzer.
 
-Routine one, drawing a frame from a listing. Start with rsp equal to R on entry, with the return address at R. Apply each push and subtract in order, labelling each slot. Mark where the buffer starts and how far it is from the return address. The trap: forgetting the return address itself, which shifts every offset by 8.
+Empirical three: checksec-style inspection of a binary. Real output on this machine. objdump's private headers for the address-randomisation test program show the DLL characteristics value hex one six zero, decoded as three flags: high-entropy virtual addresses, dynamic base, and N X compatible.
 
-Routine two, a code-injection payload, on the provided targets only. Find the buffer's distance to the return address, fill that many bytes with your code and padding, then place the buffer's address, little-endian. The trap: an executable stack and a fixed address are both required.
+The symbol table of the protected echo contains the stack check failure routine, a code symbol at hex one four zero zero zero two five c zero, and the stack check guard, an uninitialised data symbol at hex one four zero zero zero seven one seven zero. The symbol table of the fortify test program contains the check-failure routine at hex one four zero zero zero two six four zero, and the checked string copy at hex one four zero zero zero two five eight zero. And counting references to the stack check failure routine in the disassembly of the unprotected echo gives 0.
 
-Routine three, a ROP chain, on the provided targets only. Search the target's disassembly for sequences ending in C three, choose gadgets that set the needed registers, and lay their addresses on the stack in order after the padding. The trap: gadget addresses must be exact, and they may start mid-instruction.
+The Linux equivalents, typical and not run here. The checksec tool reports RELRO, canary, non-executable stack, position independence and fortify for a file. readelf's file header shows the type; D Y N means a position-independent executable. readelf's program headers show the GNU stack segment; R W means a non-executable stack. readelf's symbol table shows whether the stack check failure routine is referenced, and whether fortified check functions are imported.
 
-Routine four, a hardened build. Compile at level two with the strong stack protector, fortify source, and position-independent executable, and test with ASan. The trap: thinking the build fixes the bug.
+Two points. Ask the binary, not the build script: flags get lost in Makefiles, and distribution defaults differ; Ubuntu enables the protector, position independence and fortify by default. And the presence of the stack check failure routine says some function is protected, not that every one is.
 
-Reading route and lab.
+Empirical four: how big are the frames? gcc's stack-usage option. The deck compiled a security example file at optimisation level one, System V, no protector, with stack-usage output and a warning threshold of 64 bytes. gcc warned that at line 14 the stack usage might be unbounded.
 
-Main book: CS:APP third edition, chapter 3, section 3.7, Procedures, through section 3.11, Floating-Point Code; section 3.10, Combining Control and Data in Machine-Level Programs, covers buffer overflow and its countermeasures.
+The usage file reports four functions: echo, 32 bytes, static; get line, 48 bytes, static; intlen, 48 bytes, static; and vframe, 32 bytes, dynamic. A second file of procedures, compiled at optimisation level two, reports f at 16 bytes, static; h at 32 bytes, static; and rfact at 8 bytes, static. That is an excerpt; the full output is in the course build files.
 
-Agner Fog, manual 5, Calling conventions for different C plus plus compilers and operating systems; free, not on disk. The System V x86-64 psABI.
+Four points. The numbers are bytes per activation, including the return address: echo is 8 for the return address, plus 8 for r b x, plus 16, which is 32, matching the listing. Dynamic marks a variable-length array, vframe, and the warning says it is unbounded. rfact is 8 at optimisation level two because it is the loop version. The worst-case stack is the sum along the deepest call chain, which is a must in embedded systems. And red-zone bytes are not counted: the red-zone leaf example reports 16.
 
-Seacord, Secure Coding in C and C plus plus, second edition, chapter 2, Strings, and chapter 3, Pointer Subterfuge.
+Empirical five: fuzzing for overflows. A libFuzzer harness is a function that receives a data pointer and a size, calls the code under test, parse line, with them, and returns 0. It is built with clang, debug information, optimisation level one, the fuzzer and the address sanitizer, and run with a maximum input length of 4096 on a corpus directory. This is typical Linux usage, the shape only, not run here.
 
-Meyers, More Effective C plus plus, item 24, the costs of virtual functions, multiple inheritance, virtual base classes and RTTI.
+Five points. A fuzzer generates inputs, keeps those that reach new code, which is coverage feedback, and stops on the first sanitizer report or crash; the crashing input is saved. Pair it with the address sanitizer, because most overflows do not crash, they corrupt. The poor man's version was done here: the length sweep of 7, 8, 15, 16 and 24 characters in the canary trap found the 8-byte and 16-byte thresholds of echo. AFL plus plus fuzzes whole programs through standard input or files; both tools need Linux or WSL here. The threat to validity: a fuzzer finds what its harness reaches; a parser behind a checksum may never be reached.
 
-Columbia W4995, lecture 08, inheritance and vtables. Zhirkov, Low-Level Programming, chapter 14, Translation Details. Van Hoey, chapter 13, Stack Alignment and Stack Frame, and chapter 15, Calling Conventions, on disk but not in the syllabus. The Princeton COS 217 ARM slides.
+Empirical six: measuring call overhead, the method. add1, which returns x plus 1, lives in its own translation unit, so it cannot be inlined. A function pointer to add1 is stored in a volatile variable.
 
-Lab 06 is in the Labs folder under lab 06 procedures stack security. It uses the CMU Attack Lab self-study targets, run with the dash q option so that no grading server is contacted: code injection on ctarget and ROP on rtarget. The ARM variant is Princeton COS 217 Assignment 5, BigInt in AArch64, and Assignment 6, Buffer Overrun Attack. Cornell CS 3410 A7, Buffer Overflow, is the RISC-V counterpart. Only attack the provided targets. The lab readme gives the measurable target and deliverable.
+Three timed routines. The inline routine loops N times; each iteration adds 1 to x, and an empty assembly statement forces x to be kept in a register. The direct routine sets x to add1 of x each iteration. The indirect routine reads the volatile pointer once into a local, and then sets x to a call through it each iteration.
 
-Self-test. Pause after each question and answer it before moving on.
+The real loop bodies, gcc 15.2 at optimisation level two, Windows x64 ABI, because the program calls the C runtime. Inline: add 1 to the accumulator, subtract 1 from the counter, loop if not zero. Direct: call add1, move the result back, subtract 1 from the counter, loop if not zero. Indirect: call through a register, move the result back, subtract 1 from the counter, loop if not zero.
 
-Question one. What exactly does call push, and what does return pop? Pause.
+Four points. The dependency chain, x equals add1 of x, means each call needs the previous result, so the benchmark times the latency of the call plus the body plus the return. The empty assembly statement keeps the inline loop a loop; otherwise gcc folds it into x equals N. The volatile hides the pointer's target. N is 10 to the 8 iterations, timed with the Windows performance counter; 3 warm-up passes, 11 trials, and the median; each result is checked equal to N. And read the assembly: confirm one call per iteration and nothing hoisted.
 
-Question two. Why does f push rbx instead of saving x in rcx? Pause.
+Empirical seven: call overhead, the results and the threats. The same table as in the motivation, nanoseconds per iteration, the median of 11 trials, on the Core i7-9750H laptop, Windows 11, no frequency pinning. Run one: inline 0.609, direct 1.573, indirect 2.015. Run two: 0.435, 1.877, 2.503. Run three: 0.493, 1.922, 2.312.
 
-Question three. Why does h allocate 24 bytes for one 8-byte local? Pause.
+The reading. A direct call to a one-instruction function cost about 1.1 to 1.4 nanoseconds more per iteration than the inline add in these runs; an indirect call cost 0.4 to 0.6 nanoseconds more again.
 
-Question four. For a struct with three virtual functions declared after a virtual destructor, at what offset in the vtable is the third one called? Pause.
+Four threats to validity. Turbo and frequency scaling: up to 40 per cent spread between runs of one cell; report every run, and pin the frequency on Linux. The indirect target never changes, so it is perfectly predicted; a polymorphic call site with changing targets costs more, so measure your own pattern. The cost of a call is mostly what it prevents: inlining, constant folding, vectorisation across the call; a micro-benchmark cannot show that. And this is one CPU, one compiler and the Windows ABI: re-measure on your machine.
 
-Question five. Which defence stops classic code injection but not ROP? Which makes ROP hard without stopping it? Pause.
+You should be able to: describe the watchpoint session and explain why only the low byte changed; read an address-sanitizer report and name its cost and blind spot; check a binary for randomisation, non-executable memory, canaries and fortify on Windows and on Linux; interpret stack-usage output, including dynamic and the red-zone exception; describe a fuzzing harness and its threat; and state the call-overhead method, the three runs, and the four threats.
 
-Question six. Why is a stack overflow in an AArch64 leaf function less dangerous? Pause.
+Part seventeen. Pitfalls, in four groups, as the deck gives them.
 
-Question seven. Draw the frame of a function with 8 long arguments that calls another function; where is each argument? Pause.
+Pitfalls one: registers across calls.
 
-Question eight. Why must rsp be 16-byte aligned at a call? What breaks if it is not? Pause.
+The error is assuming a value in a caller-saved register, such as r d i, r a x or x m m zero, survives a call. The correction: it does not; in hand-written assembly this is the classic bug.
 
-Question nine. Which registers can a function clobber freely, and which must it restore? Pause.
+The error is reading "callee-saved" as "the caller saves it". The correction: it is the opposite.
 
-Question ten. How does a stack canary detect an overflow, and which overflow does it miss? Pause.
+The error is using a callee-saved register in a leaf function without saving it. The correction: save and restore it; otherwise the caller's value is silently destroyed, and the bug shows up far away, in the caller.
 
-Glossary.
+The error is expecting x m m registers to survive under System V. The correction: none do; on Windows, x m m six to x m m fifteen do.
 
-Stack frame: the region of stack owned by one active call.
+Pitfalls two: offsets and alignment.
 
-Return address: the address pushed by call and popped by return.
+The error is forgetting the return address when computing offsets on entry. The correction: 8 above the stack pointer is argument seven, not argument one; after a push, it is 16 above.
 
-Caller-saved register: one a call may destroy, so the caller saves it if needed.
+The error is treating the 8-byte stack slot of a char argument as 1 byte. The correction: every stack argument takes a full 8-byte slot.
 
-Callee-saved register: one the callee must restore before returning.
+The error is a misaligned stack pointer at a call from hand-written assembly. The correction: keep it a multiple of 16 at the call, or SSE code in the callee, for example printf with doubles, faults on the aligned packed move.
 
-Red zone: 128 bytes below rsp usable by leaf functions without adjusting rsp.
+The error is using the red zone in code that calls functions, or in kernel code. The correction: only leaf user code may use it.
 
-Shadow space: the 32 bytes a Windows x64 caller reserves for the callee.
+The error is copying offsets from CS APP into an exploit for a different compiler. The correction: read your own binary; our echo breaks at 16 characters, the book's at 24.
 
-Tail call: ending a function with a jump to another, which then returns to our caller.
+Pitfalls three: conventions and tools.
 
-Frame pointer: rbp used as a fixed anchor for a frame whose size varies.
+The error is mixing the Windows x64 and System V conventions when reading Kusswurm next to CS APP. The correction: remember 4 against 6 register arguments, the shadow space, and that r s i and r d i are callee-saved on Windows.
 
-Thunk: a small stub that adjusts this before jumping to the real function.
+The error is trusting a backtrace after the stack is smashed. The correction: gdb unwinds with the corrupted data; use a watchpoint instead.
 
-Buffer overflow: writing past the end of a buffer into adjacent memory.
+The error is assuming recursion becomes a loop at optimisation level two. The correction: neither C nor C plus plus guarantees it.
 
-Code injection: running attacker-supplied machine code placed in memory.
+The error is returning a pointer into the stack, as in class 03. The correction: the next call reuses the frame.
 
-Gadget: an existing instruction sequence ending in a return.
+The error, in C plus plus, is casting a pointer to B back to a pointer to C with a reinterpret cast under multiple inheritance. The correction: that applies no minus 16 adjustment and gives the wrong object; use a static cast.
 
-Return-oriented programming: chaining gadgets through a forged sequence of return addresses.
+Pitfalls four: security myths.
 
-Stack canary: a secret value checked before return to detect linear overflows.
+"The canary makes overflows safe." No: it detects linear overruns at return time only; an overwritten function pointer or local flag is used before that.
 
-NX, or W xor X: marking memory as writable or executable, never both.
+"Non-executable memory stops exploitation." No: it stops injected code; return-oriented programming and return-to-libc remain.
 
-ASLR: randomising the addresses of the stack, heap, libraries and PIE code.
+"Address randomisation makes addresses secret." No: one leaked pointer reveals a whole module's base.
 
-Shadow stack: a protected copy of return addresses checked by hardware.
+"No crash in testing means no overflow." No: our 8 to 15 character runs corrupted r b x and returned normally. Use the address sanitizer and fuzzing.
 
-Link register: x30 on AArch64, which holds the return address.
+"strncpy is the safe strcpy." No: it does not null-terminate when the source is too long; use snprintf or a length-checked copy.
 
-The whole topic in five lines.
+You should be able to: state each pitfall in the four groups and its correction, and give the course-machine evidence behind three of them: the 16 against 24 character thresholds, the silent corruption of r b x, and the mis-read backtrace.
 
-One: calls push a return address, and frames hold saved registers, locals and outgoing arguments, in last-in first-out order.
+Part eighteen. The in-class exercises. Five of them.
 
-Two: System V uses six integer argument registers, rax for the result, callee-saved rbx, rbp and r12 to r15, and 16-byte alignment at calls.
+In-class exercise 1: floating-point and integer argument registers. CS APP Practice Problem 3.52, pages 337 to 338, list L06, question 6.
 
-Three: locals live in registers unless their address escapes or they are aggregates, and a virtual call is two loads and an indirect jump through a vtable slot.
+For each of the following function declarations, determine the register assignments for the arguments. A: g1 returns a double and takes a double a, a long b, a float c, and an int d. B: g2 returns a double and takes an int a, a pointer to double b, a pointer to float c, and a long d. C: g3 returns a double and takes a pointer to double a, a double b, an int c, and a float d. D: g4 returns a double and takes a float a, a pointer to int b, a float c, and a double d.
 
-Four: unchecked copies into stack buffers let attackers rewrite return addresses, and canaries, NX, ASLR and CET each block one step, while only fixing the overflow removes the bug.
+Pause here and answer before you go on.
 
-Five: AArch64 keeps the return address in x30: the same ideas, different mechanics.
+The answer. Integer and pointer arguments, and floating-point arguments, are counted independently.
+
+A: a in x m m zero, b in r d i, c in x m m one, d in e s i. This is call g1's listing from part ten.
+
+B: a in e d i, b in r s i, c in r d x, d in r c x. Pointers are integers.
+
+C: a in r d i, b in x m m zero, c in e s i, d in x m m one.
+
+D: a in x m m zero, b in r d i, c in x m m one, d in x m m two.
+
+Windows x64 would assign by position: g1 would use x m m zero, r d x, x m m two and r 9; the list gives this.
+
+In-class exercise 2: pointer arithmetic on a short array. CS APP Practice Problem 3.37, page 294, list L06, question 5.
+
+The problem, as stated. Suppose x P, the address of short integer array P, and long integer index i are stored in registers r d x and r c x, respectively. For each of the following expressions, give its type, a formula for its value, and an assembly-code implementation. The result should be stored in register r a x if it is a pointer and register element a x if it has data type short. The five expressions: P of 1; P plus 3 plus i; P of i times 6 minus 5; P of 2; and the address of P of i plus 2.
+
+Pause here and answer before you go on.
+
+The answer, expression by expression.
+
+P of 1: type short. Value: the memory at x P plus 2. Implementation: a 16-bit load from 2 above r d x into a x.
+
+P plus 3 plus i: type pointer to short. Value: x P plus 6 plus 2 i. Implementation: a load effective address computing r d x plus r c x times 2 plus 6, into r a x.
+
+P of i times 6 minus 5: type short. Value: the memory at x P plus 12 i minus 10. Implementation: two instructions. First a load effective address computing r c x plus r c x times 2, that is 3 i, into r a x. Then a 16-bit load from r d x plus r a x times 4 minus 10 into a x.
+
+P of 2: type short. Value: the memory at x P plus 4. Implementation: a 16-bit load from 4 above r d x into a x.
+
+The address of P of i plus 2: type pointer to short. Value: x P plus 2 i plus 4. Implementation: a load effective address computing r d x plus r c x times 2 plus 4, into r a x.
+
+Two points. An erratum from the list: the book's answer for the third expression uses a scale factor of 12, and GNU as rejects it, because the scale must be 1, 2, 4 or 8. Compute 3 i with a load effective address, then scale by 4. And values use 16-bit loads, while addresses use a load effective address and no memory access.
+
+In-class exercise 3: how many guesses against a randomised stack? CS APP Practice Problem 3.47, page 322; the solution is in the book, page 383.
+
+The problem, as stated. Running our stack-checking code 10,000 times on a system running Linux version 2.6.16, we obtained addresses ranging from a minimum of hex f f f f b seven five four to a maximum of hex f f f f d seven five four. A: what is the approximate range of addresses? B: if we attempted a buffer overrun with a 128-byte nop sled, about how many attempts would it take to test all starting addresses?
+
+Pause here and answer before you go on.
+
+The answer. A: hex f f f f d seven five four minus hex f f f f b seven five four is hex two zero zero zero, which is 8,192, or 2 to the 13 bytes. B: each attempt covers 128, which is 2 to the 7, addresses; so 2 to the 13 divided by 2 to the 7 is 2 to the 6, which is 64 attempts.
+
+Interpretation: that old kernel randomised only 8 kibibytes of stack, trivially brute-forced. Entropy is the whole point of address randomisation.
+
+In-class exercise 4: where does the input land? An original exercise. A function getline bad starts by pushing r b x, subtracting 16 from the stack pointer, copying the stack pointer into the first argument register, and calling gets. On entry the stack pointer is R. The user types the 32 characters: the digits 0 to 9, then the capital letters A to V.
+
+Three questions. One: where are the buffer, the saved r b x and the return address? Two: what value does r b x have after the function restores it? Three: where will the return try to jump?
+
+Pause here and answer before you go on.
+
+The answers. One: the return address is at R; the push stores r b x at R minus 8; the buffer starts at R minus 24. Input bytes 0 to 15 fill the buffer, bytes 16 to 23 the saved r b x, bytes 24 to 31 the return address, and the null lands at R plus 8, in the caller's frame.
+
+Two: bytes 16 to 23 are the letters G H I J K L M N, which are hex four seven up to hex four e. Read little-endian, r b x becomes hex four e four d four c four b four a four nine four eight four seven.
+
+Three: the bytes O P Q R S T U V give hex five six five five five four five three five two five one five zero four f. That is not a canonical user address, so the return faults with a segmentation fault. An attacker would put a real address there.
+
+In-class exercise 5: the seventh argument on Windows. An original exercise, on the real listing. add7 takes seven 64-bit arguments and returns a plus the seventh. Compiled at optimisation level two with the default Windows ABI, it loads the seventh argument from 56 above the stack pointer, adds the first argument from r c x, and returns.
+
+Three questions. a: under System V, where is the seventh argument on entry? b: explain the 56 in the Windows listing. c: where are the fifth and sixth arguments on Windows?
+
+Pause here and answer before you go on.
+
+The answer. a: 8 above the stack pointer, just above the return address, as the System V listing shows. b: the return address takes 8 bytes, and the shadow space for 4 register arguments takes 32, giving 40; arguments five and six occupy 40 and 48; so argument seven is at 56. c: at 40 and 48 above the stack pointer, because only 4 arguments travel in registers, r c x, r d x, r 8 and r 9.
+
+You should be able to: assign registers for any mix of integer, pointer and floating-point arguments under System V and Windows; give type, value and implementation for each short-array expression and explain the scale-factor erratum; compute the range and the 64 attempts of exercise 3; place every byte of a 32-character input in exercise 4 and give both corrupted values; and derive the 56 of exercise 5.
+
+Part nineteen. The lab, the readings, the self-check questions, the summary and the next class.
+
+The lab brief. Lab 06 lives in the Labs folder, under lab-06-procedures-stack-security. Five items.
+
+One. The CMU Attack Lab, using the self-study targets from the CS APP labs page, run with the quiet option so no grading server is contacted, on Linux x86-64, in WSL2 or a virtual machine: code injection on the code-injection target, phases 1 to 3; and return-oriented programming on the return-oriented target, phases 4 and 5, which has stack randomisation and non-executable memory.
+
+Two. Draw getbuf's frame from the disassembly; for each phase, write which defence, canary, non-executable memory or address randomisation, would stop it, and why.
+
+Three. Compile a C plus plus hierarchy with two virtual functions at optimisation level two, and annotate the vptr load and the indirect call.
+
+Four. The ARM variant: Princeton COS 217 Assignments 5, BigInt in AArch64, and 6, Buffer Overrun Attack. The RISC-V variant: Cornell CS 3410, A7.
+
+Five. The target: all 5 phases pass. The deliverables: one text file per phase, phase 1 to phase 5, the frame drawing, and a results file. Only attack the provided targets.
+
+The rules file adds two Attack Lab pitfalls: the little-endian byte order of injected addresses, and the input format of the hex-to-raw conversion tool.
+
+The readings are given as addresses in the support part on the reading route.
+
+Self-check questions, part one. Six questions; each is followed by a pause and then the deck's answer.
+
+Question 1. What exactly does call push, and what does return pop? What does each do to the stack pointer?
+
+Pause here and answer before you go on.
+
+Answer. Call pushes the address of the next instruction, lowering the stack pointer by 8, and jumps. Return pops into the instruction pointer, raising the stack pointer by 8.
+
+Question 2. Draw the frame of a function with 8 long arguments that calls another function; where is each argument on entry?
+
+Pause here and answer before you go on.
+
+Answer. Arguments one to six are in r d i, r s i, r d x, r c x, r 8 and r 9. Argument seven is 8 above the stack pointer and argument eight 16 above it, above the return address at the stack pointer itself.
+
+Question 3. Why does f push r b x instead of saving x in r c x?
+
+Pause here and answer before you go on.
+
+Answer. r c x is caller-saved, so g may destroy it. r b x survives g; f only has to preserve it for its own caller.
+
+Question 4. Why does h allocate 24 bytes for one 8-byte local, and two calls 8 bytes for nothing?
+
+Pause here and answer before you go on.
+
+Answer. Alignment. On entry the stack pointer is congruent to 8, and at each call it must be congruent to 0 modulo 16. 8 plus 24 is 32, and 8 plus 8 is 16.
+
+Question 5. Which registers can a function clobber freely under System V, and which must it restore?
+
+Pause here and answer before you go on.
+
+Answer. Free: r a x, r c x, r d x, r s i, r d i, r 8 to r 11, and all x m m registers. Restore: r b x, r b p, r 12 to r 15, and the stack pointer.
+
+Question 6. Why may a leaf function store below the stack pointer, and a non-leaf not?
+
+Pause here and answer before you go on.
+
+Answer. The red zone, 128 bytes, is guaranteed not to be clobbered asynchronously; but a call pushes its return address right there.
+
+Self-check questions, part two. Six more.
+
+Question 7. Describe the instruction sequence for p arrow g, where g is the third virtual function declared after a virtual destructor.
+
+Pause here and answer before you go on.
+
+Answer. Slots 0 and 1 are the destructors, then the virtual functions, so the third is slot 4, at offset 32. Load the vptr from the object at r d i, then call indirectly through the vptr plus 32; or jump, as a tail call.
+
+Question 8. Why does converting a pointer to C into its second base, a pointer to B, need a null test, and what does a thunk do?
+
+Pause here and answer before you go on.
+
+Answer. The address changes by plus 16, and a null pointer must stay null. A thunk subtracts the offset from this and jumps to the real override.
+
+Question 9. How does a stack canary detect an overflow, and what overflow does it miss?
+
+Pause here and answer before you go on.
+
+Answer. A random value sits between the buffers and the saved state and is checked before the return. It misses non-linear writes, overwrites of data below the canary or of function pointers used before the return, and leaked canaries.
+
+Question 10. Why does return-oriented programming defeat non-executable memory, and what does address randomisation add against it?
+
+Pause here and answer before you go on.
+
+Answer. Return-oriented programming executes only existing, executable code. Address randomisation hides where that code is, so gadget addresses must first be leaked or guessed.
+
+Question 11. When does gcc need r b p as a frame pointer?
+
+Pause here and answer before you go on.
+
+Answer. When the frame size is known only at run time, because of a variable-length array or alloca; or when you ask it to keep the frame pointer.
+
+Question 12. How do AArch64 calls differ from x86-64 in where the return address lives?
+
+Pause here and answer before you go on.
+
+Answer. AArch64's branch with link puts it in x 30, the link register; a non-leaf function saves x 30 on the stack itself. x86-64's call always pushes it.
+
+The summary. Six lines.
+
+Call pushes a return address and jumps; return pops it. Frames hold saved registers, locals and outgoing arguments, in last-in, first-out order.
+
+System V: six integer argument registers and eight x m m registers; the result in r a x or x m m zero; callee-saved r b x, r b p, and r 12 to r 15; 16-byte alignment at calls; a 128-byte red zone. Windows x64 differs in all of these.
+
+Locals live in registers unless their address escapes, they are aggregates, or registers run out. Recursion needs nothing new.
+
+A virtual call is two loads and an indirect jump; multiple inheritance adds this adjustments and thunks.
+
+Unchecked copies into stack buffers let attackers rewrite return addresses; address randomisation, non-executable memory, canaries, fortify and C E T each block one step. Fix the bug.
+
+Measure: gdb watchpoints, the address sanitizer, fuzzing, stack-usage output, and benchmarks that read their own assembly.
+
+The next class, class 07: compilation, linking and loading. Four questions it answers. Today's call of g, an undefined g: who fills in the address? That is relocations and symbol resolution. Why does the unprotected echo executable contain gets and the stack check failure routine? That is static and dynamic libraries. Position-independent code and position-independent executables: what address randomisation needs from the linker, with the procedure linkage table and global offset table on Linux, and import tables on Windows. And loading: from a file on disk to the address space we printed today.
+
+Before next class: Attack Lab phases 1 and 2, and re-read CS APP section 3.10 with today's trap runs in mind.
+
+You should be able to: answer all twelve self-check questions without the pauses; state the six summary lines; and name the five lab items and the two Attack Lab pitfalls from the rules file.
+
+Support part one. Pitfalls, said as error and correction, for replay.
+
+The error is thinking callee-saved means the caller saves it. The correction is that the callee saves it, if it uses it, and the caller may rely on it surviving.
+
+The error is expecting a caller-saved register, or any x m m register under System V, to survive a call. The correction is to copy the value to a callee-saved register or to the stack before the call.
+
+The error is forgetting that the seventh integer argument sits above the return address. The correction is that it is 8 above the stack pointer on entry, 16 after one push, and 56 on Windows.
+
+The error is a misaligned stack pointer at a call. The correction is that 8 times the pushes plus the allocation must be congruent to 8 modulo 16, or the aligned packed move in the callee faults.
+
+The error is believing a canary stops all overflows. The correction is that it misses a function pointer or flag used before the return, non-linear writes and leaked canaries.
+
+The error is believing non-executable memory or address randomisation ends exploitation. The correction is that return-oriented programming defeats the first and one leaked pointer defeats the second.
+
+The error is taking "no crash" as "no overflow". The correction is the 8 to 15 character runs that silently corrupted r b x, and the address sanitizer and fuzzing that catch it.
+
+The error is copying the book's offsets to another compiler. The correction is to read your own binary: 16 characters here, 24 in the book, and gcc 15.2's rounding constants differ from the book's plus 22.
+
+The error, in the Attack Lab, is writing injected addresses most significant byte first. The correction is little-endian order, and the input format the hex-to-raw tool expects.
+
+The error is using reinterpret cast from a second base back to the derived class. The correction is static cast, which applies the minus 16.
+
+Support part two. The spoken fact sheet. For each item, pause after its name, say the fact, then hear it.
+
+Push: subtract 8 from the stack pointer, then store. Pop: load, then add 8.
+
+Call: push the address of the next instruction and jump. Return: pop into the instruction pointer. Leave: copy the frame pointer into the stack pointer, then pop the frame pointer.
+
+System V integer arguments: r d i, r s i, r d x, r c x, r 8, r 9; then the stack, argument seven at 8 above the stack pointer on entry.
+
+Floating-point arguments: x m m zero to x m m seven, counted separately; the result in x m m zero.
+
+Return values: r a x; a two-word result in r d x and r a x; a larger aggregate through a hidden pointer in r d i, returned in r a x.
+
+Callee-saved: r b x, r b p, r 12 to r 15, and the stack pointer. No x m m register under System V.
+
+Alignment: the stack pointer is a multiple of 16 at every call, congruent to 8 on entry; so 8 p plus s is congruent to 8 modulo 16, for p pushes and an allocation of s.
+
+Red zone: 128 bytes below the stack pointer, for leaf functions only.
+
+Windows x64: 4 register arguments, r c x, r d x, r 8, r 9; 32 bytes of shadow space; argument seven at 8 plus 32 plus 2 times 8, which is 56; r s i, r d i and x m m six to fifteen callee-saved; no red zone.
+
+rfact: 16 bytes per non-base level, a return address and a saved r b x.
+
+Virtual call: load the vptr from offset 0, then an indirect call or jump through vptr plus 8 times the slot. With a virtual destructor, the first declared virtual function after it is slot 2.
+
+Multiple inheritance in the example: the B part at offset 16; converting adds 16 with a null test; the thunk subtracts 16.
+
+CS APP echo: buffer 24 below the return address; the return address is hit by characters 24 to 31. Course machine echo: buffer 16 below; crash from 16 characters.
+
+Nop sled: 2 to the 23 over 2 to the 8 is 2 to the 15, 32,768 guesses; the 64-bit case, 2 to the 24, 16,777,216. The old kernel: hex two zero zero zero is 8,192 bytes, and with a 128-byte sled, 64 attempts.
+
+Variable-size frame, book: s2 equals s1 minus 8 n plus 22 rounded down to 16; p equals s2 rounded up to 8. For n 5 and s1 2,065: s2 2,017, p 2,024, e1 1, e2 7. For n 6 and s1 2,064: s2 2,000, p 2,000, e1 16, e2 0.
+
+Call overhead on the course machine, nanoseconds per iteration over three runs: inline from 0.435 to 0.609, direct from 1.573 to 1.922, indirect from 2.015 to 2.503; a direct call roughly 3 to 4 times the inline add.
+
+Support part three. Implementation: the routines described as order of operations.
+
+Routine one, a non-leaf function that keeps one value across a call. Push one callee-saved register. Copy the value into it. Set up the arguments and call. Combine the result with the kept value. Pop the register. Return. The trap: if you push an even number of registers and allocate nothing, the call is misaligned.
+
+Routine two, a function with an address-taken local. Allocate a frame whose size, plus the 8 of the return address, is a multiple of 16. Store the local in its slot. Pass the slot's address. Call. Reload the local from memory, because the callee may have changed it. Free the frame. Return.
+
+Routine three, a call with more than six integer arguments. Allocate the argument build area at the bottom of the frame, argument seven at the stack pointer, argument eight 8 above. Put arguments one to six in their registers. Check the alignment rule. Call. The trap: every stack argument takes a full 8-byte slot.
+
+Routine four, a virtual call. Load the vptr from the object's first 8 bytes. Load the slot at 8 times its index. Keep the object's address in the first argument register as this. Call or tail-jump indirectly. The trap: a virtual destructor takes two slots.
+
+Routine five, tracing an overflow on paper. Draw 8-byte boxes from the return address down. Apply the pushes and the allocation. Lay the input bytes upward from the buffer, least significant byte of each word first, ending with the null. Read off the corrupted saved registers and the corrupted return address.
+
+Routine six, a canary-protected function. Load the canary from its fixed home. Store it just above the buffers. Zero the register. Do the work. Reload the stored canary and compare it with the original. If they differ, call the failure routine; otherwise free the frame and return.
+
+Routine seven, a variable-size frame. Push the frame pointer and set it to the stack pointer. Allocate the fixed part. Round the array size to a multiple of 16 and subtract it; on Windows, probe the pages first. Round the new stack pointer up to the element alignment to get the array's address. Address fixed locals from the frame pointer. End with leave and return.
+
+Routine eight, measuring call overhead. Put the callee in its own translation unit. Build a dependency chain through the result. Keep the inline loop alive with an empty assembly statement. Warm up, run 11 trials, take the median, check the result. Read the assembly. Report every run with the machine and compiler.
+
+Support part four. The reading route and the exercises. Addresses only.
+
+The main book: CS APP third edition, chapter 3, from section 3.7, Procedures, to section 3.11, Floating-Point Code. The sections used today: 3.7.1 to 3.7.6, the stack, control, data, locals on the stack and in registers, and recursion; 3.8 and 3.9 only as needed; 3.10.3, buffer overflow; 3.10.4, thwarting attacks; 3.10.5, variable-size frames; and 3.11.2, floating-point code in procedures. The quoted echo listings are on pages 317 to 318 and, with the protector, page 323.
+
+Agner Fog, manual 5, Calling conventions for different C plus plus compilers and operating systems, free from his optimisation page. The deck lists it as not on disk; the rules file lists it as on disk, version 2023-02-01.
+
+The System V x86-64 psABI, hosted on GitLab.
+
+Seacord, Secure Coding in C and C plus plus, second edition: chapter 2, Strings, and chapter 3, Pointer Subterfuge.
+
+Meyers, More Effective C plus plus: Item 24, on the costs of virtual functions, multiple inheritance, virtual base classes and run-time type information.
+
+Zhirkov, Low-Level Programming: chapter 14, Translation Details.
+
+Van Hoey, optional and on disk: chapter 13, Stack Alignment and Stack Frame, and chapter 15, Calling Conventions.
+
+Columbia W4995, lecture 08, and the Princeton COS 217 slides on ARM.
+
+The exercises, list L06. Question 1: CS APP Practice Problem 3.32, pages 280 to 281, answer on page 375. Question 2: Practice Problem 3.33, pages 282 to 284. Question 3: Practice Problem 3.34, pages 288 to 289. Question 4: Practice Problem 3.35, pages 290 to 291. Question 5: Practice Problem 3.37, page 294. Question 6: Practice Problem 3.52, pages 337 to 338. Question 7: Practice Problem 3.46, pages 318 to 320. Question 8: Practice Problem 3.48, pages 324 to 325. Question 9: Practice Problem 3.49, page 329. Question 10: the original virtual-dispatch exercise. Also Practice Problem 3.47, page 322, with its solution on page 383.
+
+Support part five. Self-test. Ten questions, each with a pause.
+
+Question 1. At entry of rfact of 1, called from main as rfact of 3, how many bytes of stack do the three activations occupy, and why is the innermost one smallest?
+
+Pause here and answer before you go on.
+
+Answer. 16 for rfact of 3, 16 for rfact of 2, and 8 for rfact of 1: 40 bytes. The base case returns before its push, so its frame is only the return address.
+
+Question 2. A function pushes three callee-saved registers and then calls another function. How much must it allocate, at least, to keep the call aligned?
+
+Pause here and answer before you go on.
+
+Answer. 8 times 3 is 24, and 24 plus s must be congruent to 8 modulo 16, so s is 0. No allocation is needed.
+
+Question 3. Why does call proc allocate 40 bytes when proc is in another file, and 32 when it is in the same file?
+
+Pause here and answer before you go on.
+
+Answer. In another file, the compiler must assume proc needs the 16-byte alignment rule, so it adds 8 unused bytes; in the same file it can see that proc needs no alignment.
+
+Question 4. Under System V, how does fkeep keep x alive across the call of dext, and how does Windows do it?
+
+Pause here and answer before you go on.
+
+Answer. System V spills x to the stack and adds it back from memory, because no x m m register is callee-saved. Windows saves the caller's x m m six, parks x there, and restores x m m six afterwards.
+
+Question 5. In worked example 5, what does call g of the address of a Derived return, and through which vtable slot?
+
+Pause here and answer before you go on.
+
+Answer. 20, through slot 3, at byte offset 24 of Derived's vtable.
+
+Question 6. On the course machine, which line lengths for echo run normally without the protector but abort with it?
+
+Pause here and answer before you go on.
+
+Answer. 8 and 15 characters: without the protector they silently corrupt the saved r b x and return; with it, the canary just above the buffer is changed and the program aborts with "stack smashing detected".
+
+Question 7. In worked example 6, what are the two corrupted values, and which byte of the input reaches the return address?
+
+Pause here and answer before you go on.
+
+Answer. r b x becomes hex three three three two three one three zero three nine three eight three seven three six, and the return address becomes hex four zero zero zero three four. Byte 24, the character 4, and the null at byte 25 overwrite its two low bytes.
+
+Question 8. Why did the store immediate in setval contain a gadget?
+
+Pause here and answer before you go on.
+
+Answer. Its immediate was stored little-endian as four eight, eight nine, c seven, c three; decoded from offset 2, that is a move of r a x into r d i followed by a return. x86-64 decoding can start at any byte.
+
+Question 9. Fortify source refused the 8-character argument to copy. Why 8 and not 9?
+
+Pause here and answer before you go on.
+
+Answer. The buffer is 8 bytes and the 8-character string needs 9 with its null; the checked copy receives the object size 8 and refuses before writing.
+
+Question 10. What does the address sanitizer report for 12 A's into echo, and what would a canary have done?
+
+Pause here and answer before you go on.
+
+Answer. A stack-buffer-overflow: a write of size 13 at offset 40, just past buf, which occupies offsets 32 up to 40. The sanitizer reports the first byte past the buffer at once; a canary would only notice at the return, and only if the write reached it.
+
+Support part six. Glossary. One sentence per term.
+
+Stack frame: the stack bytes owned by one active call, from its return address down to the stack pointer.
+
+Return address: the address of the instruction after a call, pushed by the call and popped by the return.
+
+Leaf procedure: a function that calls nothing and may need no frame at all.
+
+Calling convention: the part of the ABI that fixes argument registers, return registers, saved registers, stack layout and alignment.
+
+System V AMD64 ABI: the convention of Linux, macOS and BSD on x86-64, used by CS APP.
+
+Windows x64 ABI: Microsoft's convention, with four register arguments, shadow space and no red zone.
+
+Caller-saved register: a register the callee may destroy, so the caller must keep its value elsewhere.
+
+Callee-saved register: a register the callee must return unchanged, saving and restoring it if it uses it.
+
+Argument build area: the bottom of the caller's frame, where arguments seven and up are stored for the callee.
+
+Shadow space: the 32 bytes the Windows caller reserves above the return address.
+
+Red zone: the 128 bytes below the stack pointer that System V leaf code may use without moving it.
+
+Frame pointer: r b p, a fixed anchor for a frame whose size is known only at run time.
+
+Shrink-wrapping: building the frame only on the path that needs it, as rfact's base case shows.
+
+Tail call: a jump to the callee in place of a call and return, so the callee returns to our caller.
+
+Hidden pointer: the address of caller-allocated space for a large return value, passed in r d i.
+
+vptr: the pointer in an object's first 8 bytes to its class's vtable.
+
+vtable: the table of virtual function addresses, preceded by the offset-to-top and the typeinfo.
+
+Devirtualisation: replacing a virtual call with a direct call when the dynamic type is known, for example because of final.
+
+Thunk: a small piece of code that adjusts this and then jumps to, or inlines, the real override.
+
+Offset-to-top: the vtable entry that tells how far a base subobject is from the start of the full object.
+
+Buffer overflow: a write past the end of a buffer, which on the stack reaches saved registers and the return address.
+
+Code injection: an attack that places machine code in the input and points the return address at it.
+
+Return-oriented programming: an attack that chains existing code fragments ending in a return.
+
+Gadget: a short executable sequence ending in a return, sometimes hidden inside other instructions.
+
+Nop sled: a run of no-operation instructions that lets any guessed address inside it reach the exploit code.
+
+Address space layout randomisation: placing stack, heap, libraries and position-independent code at random addresses on each run.
+
+Non-executable memory: the hardware page bit that forbids running code from writable pages, the W xor X policy.
+
+Stack canary: a random value between buffers and saved state, checked before the return.
+
+Fortify source: the compiler and library mode that replaces copy functions with checked versions that know the destination size.
+
+Shadow stack: Intel C E T's protected copy of return addresses, which catches mismatched returns.
+
+Address sanitizer: a testing tool that poisons redzones around objects and reports the first out-of-bounds access.
+
+Fuzzer: a tool that generates inputs guided by coverage and stops on the first crash or sanitizer report.
+
+Link register: AArch64's x 30, which receives the return address from a branch with link.
+
+Support part seven. The whole topic in five lines.
+
+One. The hardware gives only call, return and a stack pointer; a call pushes the address of the next instruction and the return pops it, and everything else is convention.
+
+Two. System V puts six integer arguments in r d i, r s i, r d x, r c x, r 8 and r 9 and eight floating-point ones in x m m registers, returns in r a x or x m m zero, keeps r b x, r b p and r 12 to r 15 callee-saved, and aligns the stack to 16 at every call.
+
+Three. Locals live in registers unless their address escapes, they are aggregates, or registers run out; recursion is just the same protocol per activation, and a virtual call is a vptr load and an indirect jump, with thunks under multiple inheritance.
+
+Four. A buffer fills upward toward the saved registers and the return address, so an unchecked copy hands the next return to the attacker, by injected code or by a chain of gadgets.
+
+Five. Address randomisation, non-executable memory, canaries, fortify source and shadow stacks each block one step and none removes the bug; fix the overflow, and check with watchpoints, the address sanitizer and fuzzing.

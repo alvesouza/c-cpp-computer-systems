@@ -90,12 +90,12 @@
 
 {\footnotesize\raggedright\noindent\textbf{Instructions.} Eleven exercises on Unit~14 (\texttt{rules/14\_concurrency.md},
 deck \texttt{Aula/class-14/class-14-concurrency.tex}): races and interleavings, thread lifetime, speedup,
-semaphores and the bounded buffer, deadlock and lock ordering, readers--writers, condition variables. Ten are book
+semaphores and the bounded buffer, deadlock and lock ordering, readers--writers, lock granularity. All eleven are book
 exercises reproduced verbatim (CS:APP ch.~12 Practice and Homework Problems, Tanenbaum and Bos ch.~2, Kerrisk
-ch.~29); whatever a statement refers to (a figure, a listing, a definition) follows it as \emph{Referenced
-material}. Williams' \textit{C++ Concurrency in Action} has no exercise sets, so the C++ side
-(\texttt{std::mutex}, \texttt{std::condition\_variable}, \texttt{std::jthread}) is exercised by one original
-question. Difficulty: Questions 1--4 basic; 5--9 medium; 10--11 hard. \texttt{python
+ch.~29, OSTEP ch.~29); whatever a statement refers to (a figure, a listing, a definition) follows it as \emph{Referenced
+material}. Question 11 comes from Arpaci-Dusseau, \textit{Operating Systems: Three Easy Pieces}, ch.~29. Williams'
+\textit{C++ Concurrency in Action} (2nd ed.) has no exercise sets; its C++ facilities are covered in the solutions
+and the rule file. Difficulty: Questions 1--4 basic; 5--9 medium; 10--11 hard. \texttt{python
 Listas/check/L14-check.py} reproduces every number and verdict: it simulates the interleavings, explores
 \emph{every} interleaving of the semaphore programs to find (or rule out) deadlocks, and builds and runs the
 programs in \texttt{Listas/check/L14/} (MSYS2 gcc/g++~15.2; the pthread programs build there against
@@ -729,87 +729,138 @@ wakes a writer only otherwise.
 \end{sol}
 
 % ---------------------------------------------------------------- Q11
-\questao{A byte-range lock table in C++ (the idea behind Pset~6).}
-\origem{original exercise on condition variables, lock granularity and deadlock with \texttt{std::mutex},
-\texttt{std::condition\_variable} and \texttt{std::jthread}, built on \texttt{rules/14\_concurrency.md}
-(\textit{Condition variables}, \textit{Byte-range locks}, \textit{Deadlock}) and the deck frames ``Condition variables:
-waiting for a predicate'' and ``Byte-range locks (the idea behind Pset 6)''. Williams' \textit{C++ Concurrency in
-Action} 1st ed.\ has no exercises.}
-
-A file is shared by many threads. A thread locks a byte range \texttt{[off, off+len)} for reading or for writing
-before touching it. Implement
-\begin{lstlisting}[language=C++]
-class RangeLock {
-public:
-    void lock(std::int64_t off, std::int64_t len, bool write);    // blocks until granted
-    void unlock(std::int64_t off, std::int64_t len, bool write);
-};
-\end{lstlisting}
-with one \texttt{std::mutex} and one \texttt{std::condition\_variable}.
-\begin{enumerate}[label=(\alph*)]
-\item Write the predicate ``request $(o,\ell,w)$ conflicts with held range $(o',\ell',w')$''.
-\item Implement \texttt{lock}/\texttt{unlock}. Why must the wait be a loop on the predicate? Why
-\texttt{notify\_all} and not \texttt{notify\_one}?
-\item Thread~A holds \texttt{[0,10)} and requests \texttt{[20,30)}; thread~B holds \texttt{[20,30)} and requests
-\texttt{[0,10)}, both for writing. What happens, and which rule prevents it?
-\item Test: 8 \texttt{std::jthread}s each take 20\,000 random ranges (offset in $[0,256)$, length 1--16, 75\,\%
-writes); a writer increments a plain \texttt{long} counter for every byte of its range. What must hold at the end,
-and why is it evidence that the table excludes conflicting ranges?
-\item Compare with one global \texttt{std::mutex} around every access: when is it better?
+\questao{A hand-over-hand linked list against a single lock.}
+\fonte{Arpaci-Dusseau and Arpaci-Dusseau, \textit{Operating Systems: Three Easy Pieces} (v1.10, 2023), Ch.~29
+\textit{Lock-based Concurrent Data Structures}, Homework (Code), Question 4, chapter page 16 (the PDF numbers pages per
+chapter) [PDF p.~382]; no answer given in the book.}
+\textit{Homework (Code).} In this homework, you'll gain some experience with writing concurrent code and measuring its
+performance. Learning to build code that performs well is a critical skill and thus gaining a little experience here
+with it is quite worthwhile.
+\begin{enumerate}[label=\arabic*.]
+\setcounter{enumi}{3}
+\item Build a version of a linked list that uses hand-over-hand locking [MS04], as cited in the chapter. You should
+read the paper first to understand how it works, and then implement it. Measure its performance. When does a
+hand-over-hand list work better than a standard list as shown in the chapter?
 \end{enumerate}
+\begin{refmaterial}\textit{The standard list ``as shown in the chapter'': OSTEP Fig.~29.7 (structures) and Fig.~29.8
+Concurrent Linked List: Rewritten, chapter pages 8--9 [PDF pp.~374--375]:}
+\begin{lstlisting}[language=C]
+// basic node structure
+typedef struct __node_t {
+    int              key;
+    struct __node_t *next;
+} node_t;
+
+// basic list structure (one used per list)
+typedef struct __list_t {
+    node_t          *head;
+    pthread_mutex_t  lock;
+} list_t;
+
+void List_Init(list_t *L) {
+    L->head = NULL;
+    pthread_mutex_init(&L->lock, NULL);
+}
+
+int List_Insert(list_t *L, int key) {
+    // synchronization not needed
+    node_t *new = malloc(sizeof(node_t));
+    if (new == NULL) {
+        perror("malloc");
+        return -1;
+    }
+    new->key = key;
+    // just lock critical section
+    pthread_mutex_lock(&L->lock);
+    new->next = L->head;
+    L->head = new;
+    pthread_mutex_unlock(&L->lock);
+    return 0; // success
+}
+
+int List_Lookup(list_t *L, int key) {
+    int rv = -1;
+    pthread_mutex_lock(&L->lock);
+    node_t *curr = L->head;
+    while (curr) {
+        if (curr->key == key) {
+            rv = 0;
+            break;
+        }
+        curr = curr->next;
+    }
+    pthread_mutex_unlock(&L->lock);
+    return rv; // now both success and failure
+}
+\end{lstlisting}
+\textit{Hand-over-hand locking, as the chapter describes it (\S29.2, ``Scaling Linked Lists''):} ``Instead of having a
+single lock for the entire list, you instead add a lock per node of the list. When traversing the list, the code
+first grabs the next node's lock and then releases the current node's lock (which inspires the name
+hand-over-hand).'' [MS04] ``Concurrent Data Structures'' by Mark Moir and Nir Shavit. In Handbook of Data Structures
+and Applications (Editors D. Metha and S.Sahni). Chapman and Hall/CRC Press, 2004.
+\end{refmaterial}
 \resolespaco
-
 \begin{sol}
-\passo{a}{Overlap of half-open intervals and at least one writer:
-$o < o'+\ell' \;\wedge\; o' < o+\ell \;\wedge\; (w \vee w')$. Two readers never conflict; adjacent ranges
-(\texttt{[0,10)} and \texttt{[10,20)}) do not overlap.}
-\passo{b}{(\texttt{q11\_range\_lock.cpp})}
-\begin{lstlisting}[language=C++]
-void lock(std::int64_t off, std::int64_t len, bool write) {
-    std::unique_lock lk(m_);
-    cv_.wait(lk, [&] { return !conflicts(off, len, write); });   // loops until the predicate holds
-    held_.push_back({off, len, write});
-}
-void unlock(std::int64_t off, std::int64_t len, bool write) {
-    { std::lock_guard lk(m_);
-      for (auto it = held_.begin(); it != held_.end(); ++it)
-          if (it->off == off && it->len == len && it->write == write) { held_.erase(it); break; } }
-    cv_.notify_all();
-}
-bool conflicts(std::int64_t off, std::int64_t len, bool write) const {
-    for (const R& r : held_)
-        if (off < r.off + r.len && r.off < off + len && (write || r.write)) return true;
-    return false;
-}
-\end{lstlisting}
-The predicate form of \texttt{wait} is \texttt{while (!pred()) wait(lk);}: a wake-up may be spurious, and even a real
-notification only says that \emph{some} range was released: by the time the waiter re-acquires \texttt{m\_} the range it
-needs may still be held or taken again. \texttt{notify\_all} because waiters wait for \emph{different} ranges: waking a
-single one could wake a thread whose range is still busy while the thread whose range just became free sleeps on (a
-lost wake-up).
-\passo{c}{Deadlock: each holds what the other wants and waits forever (mutual exclusion, hold-and-wait, no preemption,
-circular wait). Rule: a thread that needs several ranges acquires them in increasing order of \texttt{off} (a global
-total order, as in Question~8) or as a single covering range; then a cycle of waits is impossible.}
-\passo{d}{Each thread also counts, privately, how many times it incremented each byte; at the end every
-\texttt{counter[b]} must equal the sum of the private counts. A lost update needs two writers inside overlapping ranges
-at once (Question~1); if the table ever admitted that, some byte would come up short. Observed (g++ 15.2,
-\texttt{-O2}, Windows):}
-\begin{lstlisting}[style=out]
-byte increments = 1000634, every byte matches its expected count: yes
-\end{lstlisting}
-This is evidence, not proof: a run that happens not to interleave badly also passes. On Linux the same test under
-\texttt{-fsanitize=thread} would report the plain \texttt{long} accesses if the exclusion failed on the paths executed
-(not available with MinGW; not run here).
-\passo{e}{A global mutex is simpler and has no table scan, and it wins when critical sections are short or contention is
-low (the lock cost dominates). The range table wins when threads work on disjoint ranges for long enough that
-serialising them costs more than the table: writers on different ranges then proceed in parallel. Measure throughput
-at 1, 2, 4, 8 threads to decide.}
+\begin{notacao}
+\item $T$: threads; each does 20{,}000 lookups (keys drawn uniformly from $[0,2N)$, half present) and 100 head
+insertions on a list prefilled with $N=1000$ keys. Throughput $= T\cdot 20{,}000/\text{time}$.
+\end{notacao}
+\passo{1 (implementation)}{Each node gets its own mutex; the list keeps a lock for the head pointer. Lookup takes the
+list lock, locks the first node, releases the list lock, then repeatedly locks \texttt{next} before unlocking
+\texttt{curr}, so a thread always holds at least one lock on its position and no other thread can unlink or change
+the node it stands on. Head insertion changes only the head pointer, so it needs only the list lock. (With deletion,
+the deleter must hold the locks of both the predecessor and the victim; acquiring them in list order keeps the scheme
+deadlock-free, since every thread locks nodes front to back.)}
+\begin{lstlisting}[language=C]
+typedef struct hnode { int key; struct hnode *next; pthread_mutex_t lock; } hnode_t;
+typedef struct { hnode_t *head; pthread_mutex_t lock; } hlist_t;
 
-\textbf{Answer.} (a) Overlap and at least one writer. (b) The code above; loop for spurious and stale wake-ups;
-\texttt{notify\_all} because waiters have different predicates. (c) Deadlock; acquire ranges in increasing offset.
-(d) Every byte's count equals the sum of the increments made, which held. (e) Global lock for short or uncontended
-critical sections, ranges for long disjoint ones.
-\refbib{\texttt{rules/14\_concurrency.md}, \textit{Condition variables}, \textit{Granularity}, \textit{Byte-range locks}; deck, ``Condition variables: waiting for a predicate'', ``Lock granularity'', ``Byte-range locks''; Williams 1e ch.~4.}
+int HList_Lookup(hlist_t *L, int key) {
+    pthread_mutex_lock(&L->lock);
+    hnode_t *curr = L->head;
+    if (curr) pthread_mutex_lock(&curr->lock);
+    pthread_mutex_unlock(&L->lock);
+    while (curr) {
+        if (curr->key == key) { pthread_mutex_unlock(&curr->lock); return 0; }
+        hnode_t *next = curr->next;
+        if (next) pthread_mutex_lock(&next->lock);   /* grab the next lock ...       */
+        pthread_mutex_unlock(&curr->lock);           /* ... then release the current */
+        curr = next;
+    }
+    return -1;
+}
+\end{lstlisting}
+\passo{2 (measurement)}{\texttt{Listas/check/L14/q11\_hoh\_list.c} (gcc 15.2 \texttt{-O2}, winpthreads, Intel Core
+i7-9750H with 6 cores / 12 hardware threads; every lookup result checked: ``yes''). First run, in thousands of lookups
+per second (\texttt{RESULTS-q11.txt}; the second run was close to it, the third took 25--50\% less time, with the same ordering):
+\begin{center}\small
+\begin{tabular}{lcccc}\toprule
+ & $T=1$ & $T=2$ & $T=4$ & $T=8$\\\midrule
+single lock (Fig.~29.8) & 167 & 92 & 106 & 90\\
+hand-over-hand & 32 & 44 & 56 & 40\\\bottomrule
+\end{tabular}
+\end{center}}
+\passo{3 (reading the numbers)}{With one thread the hand-over-hand list is $5.2\times$ slower ($3.5$--$5.2\times$
+over the three runs): an average lookup
+visits about 750 nodes (500 for a hit, 1000 for a miss), and each visit now costs a lock and an unlock (two atomic
+read-modify-writes and their memory fences) instead of a load and a compare. It does gain from parallelism
+($32\to56$ thousand per second from 1 to 4 threads) while the single lock loses throughput as soon as two threads
+contend, but the constant factor is never recovered; at 8 threads the hand-over-hand list falls back again: every
+traversal starts at the head, so all threads queue on the first nodes' locks and pass the cache lines of those locks
+from core to core.}
+\passo{4 (when it wins)}{Hand-over-hand helps when the work done per node, while holding its lock, is large compared
+with a lock round trip (an expensive comparison, or real work on each element), when operations act at different
+points of a long list (insert/delete in the middle, so a single lock would hold everyone out for a whole traversal),
+when there are many cores, and when locks are cheap (spinlocks, or reader-writer locks for lookups). For short
+critical sections of a few instructions, as here and in the chapter, one lock wins; the chapter's own remark is that
+in practice it is hard to make such a list faster than the simple single-lock approach. Better scalable alternatives
+are a hash table with a lock per bucket (OSTEP Fig.~29.10) or optimistic and lock-free lists (Herlihy et al., Ch.~9).}
+\par\textbf{Answer.} The hand-over-hand list is correct but, on this machine, slower than the single-lock list at every
+thread count in all three runs (about $3.5$--$5\times$ at one thread, about $2\times$ at 2--8 threads), because it pays a lock round trip per
+node visited. It works better only when per-node work dominates locking cost and many threads operate on different
+parts of a long list.
+\refbib{\texttt{rules/14\_concurrency.md}, \textit{Granularity}; OSTEP Ch.~29 \S29.2; Herlihy et al.\ 2e Ch.~9
+(fine-grained synchronization); deck, ``Lock granularity''.}
 \end{sol}
 
 \end{document}

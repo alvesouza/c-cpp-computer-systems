@@ -1,0 +1,47 @@
+Class 09. Dynamic Memory Allocation: Writing a malloc. File 8 of 13: Part eight, The C plus plus view.
+
+Math is spoken, code and assembly are described as the order of operations and never read, and hexadecimal values are spelled in words. Observed numbers come from this course's Windows machine with the MSYS2 mingw64 toolchain and GCC 15.2.
+
+Part eight. The C plus plus view.
+
+Eight point one, new equals allocate plus construct, with real output from g plus plus 15.2. The deck shows three small C plus plus functions and the assembly g plus plus produced at optimisation level two in Intel syntax, with directives removed and prologue and epilogue lines elided.
+
+The source. A node structure holds an integer key and left and right pointers. The function make takes a key and returns a new node built with that key and two null pointers. The function kill takes a node pointer and deletes it. The function build in takes a raw buffer and a key and constructs a node in the buffer with placement new.
+
+The assembly for make, in order: load 24, the size of the node, into the first argument register; call operator new, whose mangled name ends in w y, meaning operator new taking an unsigned long long; zero a vector register with a p-xor; store the key into the first 4 bytes of the returned block; and store 16 zero bytes at offset 8 with one unaligned vector store, a mov-ups, which sets left and right to null. Allocation first, then construction.
+
+The assembly for kill: test the pointer against itself; if it is null, jump straight to the return. Otherwise load 24 into the size argument and jump, as a tail call, to the sized operator delete, which takes a pointer and a size.
+
+The assembly for build in: no call at all. It stores the key and the zeroes directly into the caller's buffer. Placement new is construction without allocation.
+
+Two notes. Size t is unsigned long long on 64-bit Windows, hence the y in the mangled name. And deleting a null pointer is a no-op, hence the test in kill.
+
+Eight point two, new of T with n elements: the array cookie, again real g plus plus 15.2 output. The source defines two structures. T holds an integer and declares a destructor, so its destructor is non-trivial. P holds just an integer. The function make t takes an unsigned count n and returns a new array of n T. The function make p does the same for P.
+
+The assembly for make t, in order: save a register; copy n into it; compute 4 times n plus 8 bytes with one address-arithmetic instruction, an l-e-a; reserve stack space; call operator new for arrays; store n, as an 8-byte value, into the first 8 bytes of the returned block; restore the stack; add 8 to the returned pointer, so the caller gets the address past the stored count; restore the register; return.
+
+The assembly for make p: zero-extend n, shift it left by 2 to get 4 times n bytes, and jump, as a tail call, to operator new for arrays. No cookie.
+
+Why. With a non-trivial destructor, delete for arrays must know how many destructors to run, so the count, the cookie, is stored just before the array. The trivially destructible P needs no cookie.
+
+The trap: plain delete on a pointer from array new passes the wrong address to the allocator, 8 bytes off. That is undefined behaviour. See Meyers, More Effective C plus plus, item 8, and the rules file's self-check question 7.
+
+Eight point three, a per-class pool, which is simple segregated storage for one size. The node structure gets its own class-specific operator new and operator delete.
+
+The routine operator new takes a requested size. If the size is not the size of a node, or the pool's free list is empty, it falls back to the global operator new. Otherwise it pops the first slot off the free list and returns it: constant time, and no header.
+
+The routine operator delete takes a pointer and a size. If the size is not the size of a node, it hands the pointer to the global operator delete. Otherwise it treats the memory as a slot, sets that slot's next to the current free list head, and makes it the new head.
+
+The slot type is private and holds just a next pointer. The free-list head is a static inline pointer that starts null. And the deck notes the trap in a comment: this is not thread-safe.
+
+Two points. The size test sends derived classes, which are bigger, to the global allocator; that is Meyers, Effective C plus plus, items 49 to 52. And this is the idea behind Modern C plus plus Design, chapter 4, Small-Object Allocation; list L09, question 10, builds a full pool for the standard containers. The pool here only recycles; a real one also refills from big chunks.
+
+Eight point four, standard arenas with std pmr, from C plus plus 17. The program declares a 4096-byte buffer of bytes on the stack, aligned to 16. It builds a monotonic buffer resource over that buffer, then a pmr vector of integers that uses the resource. It pushes the integers from zero to 99 into the vector. Then it prints whether the vector's data pointer lies inside the buffer, and the sum of the elements.
+
+Observed on this machine, with g plus plus 15.2, in C plus plus 20 mode, at optimisation level two: "in buffer: 1, sum 4950". So every growth of the vector was served from the stack buffer.
+
+The monotonic buffer resource only bumps a pointer. Its deallocate is a no-op, and everything is released at once when the resource dies. Old vector buffers are not reused.
+
+The unsynchronized pool resource and the synchronized pool resource are segregated pools; see Andrist and Sehr, C plus plus High Performance, chapter 7.
+
+Checklist for part eight. You should be able to describe what new of a node compiles to: a call to operator new with the size, then the stores of construction; and what delete compiles to: a null test and a sized operator delete. You should be able to say why placement new makes no call. You should be able to explain the array cookie, when it appears, why it is 8 bytes, and why delete versus delete for arrays matters. You should be able to walk a per-class pool's operator new and delete, including the size test. And you should be able to say what a monotonic buffer resource does and what it does not reuse.

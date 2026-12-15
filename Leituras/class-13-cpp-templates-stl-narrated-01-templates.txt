@@ -1,0 +1,237 @@
+Class 13. C plus plus for C Programmers, part two: Templates, the STL and the Cost Model. File 1 of 5: Part one, orientation and motivation; Part two, the formal setup; and Part three, what the compiler does with a template.
+
+Math is spoken, and code, assembly and compiler flags are described as the order of operations and never read. Every size, count and capacity was printed on this course's Windows x86-64 machine with MSYS2 MinGW 64, g plus plus 15.2 and lib std C plus plus, the GNU standard library; these are implementation choices, not guarantees of the standard. The deck quotes no times: timings belong to the lab, as medians of nine runs reported as a ratio to the standard vector in the same run.
+
+Part one. Orientation and motivation.
+
+This part covers the opening frames of the deck: the agenda, where the class sits, the learning goals, and then the three motivation frames.
+
+The agenda has eight items. One, motivation: generic code without void pointers, and containers as performance decisions. Two, the formal setup: templates, instantiation, deduction, concepts, iterators and containers. Three, the first mechanism: what the compiler does with a template, meaning instantiation, bloat, constraints, closures and forwarding. Four, the second mechanism: container layouts, meaning vector growth, invalidation, node containers and hash tables. Five, the third mechanism: smart pointers, and where the counts live. Six, worked examples from Stroustrup's The C plus plus Programming Language, third edition, from Sutter, and from the course's list L13. Seven, the lab: a small vector of T and N with a small-buffer optimisation. Eight, measuring: allocation counts, benchmarks, bloat, debug containers; then pitfalls and exercises.
+
+Where this sits. The previous classes this one leans on are class 04, the C plus plus object model, RAII and move semantics; class 08, caches; class 09, allocators; and class 12, system input and output. This class takes templates and the standard library and reads them through the machine: what each container costs in bytes, in allocations and in cache misses. The next class, class 14, is concurrency: threads, mutexes and condition variables, and the atomic counts of the shared pointer show up again there.
+
+The model course is Columbia COMS W4995, lectures 10 to 17. Those lectures cover the STL sequence containers, iterators, associative containers, template metaprogramming, which means tag dispatch, SFINAE, if constexpr and concepts, then functors, lambdas and ranges, value categories and perfect forwarding, and smart pointers.
+
+The learning goals are six. One, explain template instantiation, whether implicit, explicit, or suppressed with extern template, and its cost in compile time and code size. Two, constrain templates with the concepts of C plus plus 20, and be able to read SFINAE and if constexpr code written before concepts existed. Three, predict the memory layout and the access cost of vector, deque, list, map and unordered map, and pick one by access pattern. Four, explain the iterator categories and the invalidation rules of the main containers. Five, describe the unique pointer, the shared pointer with its control block, make shared and its atomic counts, and the weak pointer. Six, explain a lambda as a compiler-generated closure class, and use perfect forwarding and variadic templates.
+
+One point one. Generic code in C: a void pointer and a function pointer.
+
+The first motivation frame sets the C way beside the C plus plus way. In C, to sort an array of ints with the library's q sort, you write a comparison function. It takes two pointers to const void, casts each one to a pointer to const int, reads the two ints, and returns the difference of two comparisons: one if the first is greater, minus one if it is smaller, zero if equal. Then you call q sort with the array, the count, the size of one element, and the address of that comparison function. There is one compiled q sort for every type in the program.
+
+In C plus plus you call std sort on the vector's begin and end, and pass a lambda that takes two ints and returns whether the first is less than the second.
+
+The deck draws three consequences. First, q sort works on erased types. Nothing checks that the comparison function matches the element type, and every comparison is an indirect call through a function pointer, usually not inlined. Second, std sort gets a new copy of the algorithm generated for int and for this particular lambda; the comparison is visible to the compiler and can be inlined into the loop. Third, the price: more machine code and longer builds. The whole class is about that trade.
+
+One point two. Choosing a container is choosing a memory layout.
+
+The picture shows a vector of int as one block of eight cells side by side: one block, sequential, prefetchable. Below it, a list of int is five cells scattered across the page, joined by arrows: one heap node per element, and traversal is a pointer chase.
+
+Both have order n traversal. But the vector touches the ceiling of four n over sixty-four cache lines, in order: four bytes per int, sixty-four bytes per line. The list touches one line per node, in an order the prefetcher cannot guess.
+
+Measured on this machine, in list L13, question 9: one thousand ints cost 4,096 heap bytes in one block as a vector, and 24,000 bytes in one thousand blocks as a list.
+
+The key idea of the frame: the STL's complexity guarantees count operations. The machine charges for allocations and cache misses, which are the subjects of classes 08 and 09.
+
+One point three. Who owns this pointer?
+
+In C, a function declared as returning a pointer to a struct node, say a find function, leaves a question open: must the caller free the result? Only the documentation says.
+
+In C plus plus the type says it. A raw pointer to T, or a reference to T, is borrowed: someone else owns it. A std unique pointer of T says: I own it, alone, and it is freed when I am destroyed. A std shared pointer of T is shared ownership: the object is freed when the last owner goes. A std weak pointer of T is an observer that can check whether the object still exists.
+
+And these are templates too. A unique pointer of int is exactly one pointer, 8 bytes, observed; the default deleter costs nothing. A shared pointer of int is two pointers, plus a separately allocated control block with atomic counts.
+
+The key idea: ownership in the type system, at zero or known cost, if you know where the bytes live.
+
+Checklist for part one. You should be able to say why q sort cannot inline its comparison and std sort can, and what std sort pays for it. You should be able to say how many cache lines a vector of n ints touches on a traversal and why a list is worse, and quote the 4,096 bytes in one block against 24,000 bytes in one thousand blocks. You should be able to name the four ownership vocabularies, raw pointer or reference, unique pointer, shared pointer and weak pointer, and say what each one promises.
+
+Part two. The formal setup.
+
+This part gives the definitions the rest of the class uses: templates, instantiation, deduction, concepts, iterators and the container families.
+
+Two point one. Templates: definitions.
+
+The deck shows four kinds of template, each in one line. A function template: add, parametrised on a type T, takes two T values and returns their sum. A class template: a struct Array, parametrised on a type T and a size N, holding a C array of N elements of T. A variable template: pi of T, a constexpr constant equal to pi converted to T, so pi of float and pi of double are different variables. An alias template: Vec of T as another name for std vector of T.
+
+Template parameters come in three kinds: types, written as class T; values, such as a size N of type size t, called non-type parameters; and templates themselves.
+
+A specialization is the entity produced for concrete arguments: add of int, or Array of double and 4.
+
+An explicit specialization is a hand-written version for given arguments. The deck's example is writing your own std hash for a key type of yours, introduced with an empty template parameter list.
+
+Two point two. Instantiation: definitions.
+
+Implicit instantiation: using add with the arguments 1 and 2 makes the compiler generate add of int in this translation unit. A translation unit, TU for short, is one source file after preprocessing.
+
+An explicit instantiation definition is a declaration, starting with the keyword template, that names add of int with its parameter types and forces the code into this translation unit.
+
+An explicit instantiation declaration is the same line preceded by extern. It promises that the instantiation exists elsewhere: this translation unit does not instantiate it, although it may still inline it.
+
+Because instantiation needs the full definition, templates are defined in headers. Every translation unit that uses add of int compiles its own copy, and the linker keeps one. The mechanism is the COMDAT section from class 07.
+
+Two point three. Template argument deduction, Effective Modern C plus plus Item 1, in brief.
+
+Take a function template f, parametrised on T, whose parameter has some type built from T; call that the parameter type. You call f with an expression. The deck walks five cases, all with the same starting expression: c x, a const int lvalue reference.
+
+Case one: the parameter is T, by value. Passing c x deduces T as int, and the parameter x has type int. It is a copy, so the const and the reference are both dropped.
+
+Case two: the parameter is an lvalue reference to T. Passing c x deduces T as const int, and x has type reference to const int. The const is kept, because a reference must not let you modify a const object.
+
+Case three: the parameter is a reference to const T. Passing c x deduces T as plain int, and x has type reference to const int. The const is already in the parameter, so it does not need to go into T.
+
+Case four: the parameter is T followed by a double ampersand, a forwarding reference, and you pass the lvalue c x. T is deduced as reference to const int, and x has type reference to const int, after collapsing.
+
+Case five: the same forwarding reference, and you pass the rvalue 27. T is deduced as plain int, and x has type rvalue reference to int.
+
+Two rules come out of the table. First, a parameter written as T double ampersand, where T is being deduced, is a forwarding reference: it binds to everything, lvalues and rvalues, and records the value category in T. An lvalue makes T a reference type; an rvalue makes T a plain type.
+
+Second, reference collapsing. When references to references arise during deduction, the result is an lvalue reference if either one is an lvalue reference: lvalue and lvalue, lvalue and rvalue, rvalue and lvalue all collapse to an lvalue reference. Only rvalue reference to rvalue reference collapses to an rvalue reference.
+
+Two point four. Concepts: the definition, C plus plus 20.
+
+The deck defines a concept named Addable for a type T. It uses a requires-expression that takes two values a and b of type T and demands that the expression a plus b be valid and that its result be convertible to T.
+
+Then two ways to use a constraint. A constrained parameter: a function template sum whose type parameter is written as Addable T instead of class T, taking a const reference to a vector of T. And a requires-clause: a function template gcd on class T, followed by the words requires std integral of T, taking two T values.
+
+The definitions. A concept is a named compile-time predicate on template arguments. A requires-expression lists expressions that must be valid, and optionally their result types.
+
+The effect. A call whose arguments do not satisfy the constraints is not a candidate at all: the error appears at the call site, and it names the failed constraint.
+
+The standard concepts include std integral, std copy constructible, std movable and std random access iterator, among others, from the concepts header and the iterator header.
+
+Two point five. Iterators: the glue between containers and algorithms.
+
+The deck draws the iterator categories as a ladder of five boxes, each one adding operations to the one below. From the bottom up.
+
+Input iterators, such as the istream iterator: single pass, you can read each element once.
+
+Forward iterators, such as those of forward list and the unordered containers: you can increment, and you can make several passes.
+
+Bidirectional iterators, such as those of list, map and set: you can increment and decrement.
+
+Random access iterators, such as those of deque: it plus n, and indexing it at n, both in order one.
+
+Contiguous iterators, at the top, such as those of vector, array and string: on top of random access, the address of the element at it plus n equals the address of the element at it, plus n. The elements really are adjacent in memory.
+
+Algorithms state the weakest category they need. Std sort needs random access, so it cannot sort a list; for that, use the list's own sort member function.
+
+Two point six. The containers, by family.
+
+The deck lists six families, with what each one stores and how.
+
+Sequence containers, first group: array, vector and deque, stored contiguously or in blocks.
+
+Sequence containers, second group: list and forward list, one node per element.
+
+Ordered associative containers: set, map, multiset and multimap, stored as a balanced tree, a red-black tree in practice.
+
+Unordered associative containers: unordered set, unordered map and their multi versions, stored as a bucket array plus nodes.
+
+Adaptors: stack, queue and priority queue, which wrap a sequence container.
+
+Views, from C plus plus 17 and 20: string view, span and the ranges views, which are non-owning.
+
+One caution. The standard specifies interfaces, complexity and invalidation rules, not layouts. But the rules effectively force the layouts we draw. The deck's example, which comes from the rules file: references into an unordered map must survive a rehash, and that forces each element into its own node.
+
+Checklist for part two. You should be able to name the four kinds of template and the three kinds of template parameter. You should be able to distinguish implicit instantiation, an explicit instantiation definition and an extern template declaration, and say why templates live in headers. You should be able to run the five deduction cases for c x and 27 and state the reference-collapsing rule. You should be able to define a concept and a requires-expression, and say where the error appears when a constraint fails. You should be able to climb the iterator ladder from input to contiguous with one container for each rung, and list the six container families with their storage.
+
+Part three. What the compiler does with a template.
+
+This is the first mechanism. It covers instantiation and bloat, constraints and their error messages, the older tools of SFINAE and tag dispatch, lambdas as closure objects, the template parameter against std function, variadic templates with perfect forwarding, and policy-based design.
+
+Three point one. Templates are recipes, not code.
+
+The picture: on the left, a template sum of T taking a const reference to a vector of T. Two arrows leave it. Used with int, it becomes sum of int; used with double, sum of double. Sum of int then appears in both a dot o and b dot o, and an arrow labelled COMDAT, class 07, leads to a box saying the linker keeps one copy.
+
+Two statements. A template generates nothing until it is used with concrete arguments; then the compiler instantiates a full copy for those arguments. And each distinct argument set is separate machine code: fast, because the types are known and calls can be inlined, but it makes larger binaries and longer builds. That is code bloat.
+
+Three point two. Seeing the instantiations: real output from g plus plus 15.2 at optimisation level zero.
+
+The program defines the add template, then three ordinary functions. f takes two ints and returns add of them, deducing int. g takes two doubles and does the same, deducing double. h takes two longs and calls add with long written explicitly.
+
+The deck then lists the symbols of the object file, demangled, filtered on the word add. The excerpt shows six lines. Three are section names, each starting with dot text, a dollar sign, and then a mangled name: underscore Z, the digit 3, the word add, then capital I, a letter, capital E, and the parameter codes. The letter in the middle is d for double, i for int, l for long. The other three lines are the functions themselves, marked with a capital T as defined code: double add of double, int add of int, long add of long.
+
+The reading. Three uses, three functions. The mangled name encodes the template argument: I i E means of int, I d E means of double, I l E means of long.
+
+Each one lives in its own section named dot text, dollar, and the mangled name. That is a COMDAT section, so the linker of the PE format, the Windows executable format, keeps one copy across object files. On ELF, the Linux format, the same tool shows them as weak symbols, with a capital W.
+
+Three point three. Code bloat and extern template.
+
+Bloat. A large function template used with k argument sets produces k bodies. A class template produces one body per member function actually used, because members are instantiated lazily.
+
+The costs are four: compile time, because each translation unit re-instantiates; object size; link time; and instruction-cache pressure at run time.
+
+Two remedies. First, hoist type-independent code into a non-template base class or helper: for example a core that works on void pointers, as q sort does, with a thin typed wrapper on top. Second, in every user write an extern template declaration for small vector of int and 8, and in exactly one source file write the matching explicit instantiation definition. Then there is one instantiation for the whole program.
+
+How to measure it, which is lab 13, task 6: list the demangled symbols of the object file and count the lines that mention small vector, and print the section sizes of the object file, at optimisation level zero and at level two.
+
+Three point four. Concepts and compile-time branches.
+
+The deck gives two routines. The first is sum, constrained by Addable. It takes a const reference to a vector of T, starts an accumulator at a value-initialised T, which is zero for numbers, loops over every element adding it into the accumulator, and returns the accumulator.
+
+The second is put, which writes a value of any type T to an output stream. It uses if constexpr on the trait is trivially copyable of T. If the type is trivially copyable, it writes the raw bytes: the address of x reinterpreted as a pointer to char, and size of x bytes. Otherwise it calls x dot serialize on the stream, and that branch is instantiated only when it is taken.
+
+Two observations. Calling sum on an empty vector of std mutex fails at the call, with "constraints not satisfied", not deep inside the body: a mutex cannot be added. And if constexpr discards the branch not taken, so x dot serialize need not exist for a trivially copyable T.
+
+Three point five. What a constraint error looks like: real g plus plus 15.2 output.
+
+The program constrains gcd with std integral T. Gcd is constexpr; its body loops while b is non-zero, setting a to a modulo b and then swapping a and b, and returns a. A static assert checks that gcd of 12 and 18 equals 6. Then the program tries to initialise a double named bad with gcd of 1.5 and 2.5.
+
+The compiler printed six lines, all pointing at the call on line 6 or the template on line 4. In order: an error, no matching function for call to gcd of double and double. A note: there is one candidate. A note naming candidate 1: the template on class T, requires integral of T, constexpr T gcd of T and T. A note: template argument deduction or substitution failed. A note: constraints not satisfied. And a final note from the library's concepts header, line 109: the expression is integral v of T, with T equal to double, evaluated to false.
+
+The reading. Six lines, all about the call. Without the constraint, a modulo-assign b on double fails inside the body, and in deeper templates such a message can run for pages. The static assert line is checked at compile time, because gcd is constexpr; if gcd of 12 and 18 were not 6, the build would fail.
+
+Three point six. Before C plus plus 20: SFINAE and tag dispatch.
+
+SFINAE stands for "substitution failure is not an error". The deck's example, gcd old, has a second, unnamed template parameter whose type is enable if t of the condition is integral v of T, with int as the type and zero as the default. When T is integral, that type is int and the parameter exists. When T is not integral, the type does not exist, the declaration becomes ill-formed, and the overload is dropped silently instead of reported. The C plus plus 20 equivalent, which is rule-file self-check 7, is simply gcd new with std integral T as its parameter.
+
+Tag dispatch picks an overload by iterator category, at compile time. The deck writes three functions called adv. The first takes an iterator, a count n and a random access iterator tag, and advances with one plus-equals n. The second takes an input iterator tag and increments n times in a loop. The third, the public one, takes just the iterator and n, asks the iterator traits for the iterator's category, builds an empty object of that category type, and passes it to the other two; overload resolution picks the right one.
+
+That is how std advance is order one for vector and order n for list. Today the same choice is one if constexpr on the concept std random access iterator of It.
+
+Three point seven. Lambdas are closure objects.
+
+The deck's example: an int named base equal to 10, a vector v holding 1, 2 and 3, and a lambda f that captures base by value and v by reference. It takes an int x and returns x plus base plus the size of v, cast to int.
+
+Roughly what the compiler generates is an unnamed struct with two members. An int base: captured by value, so a copy, made now, when the lambda is created. A reference to the vector v: captured by reference, so stored as an address. And a call operator, marked const, that takes x and returns the same expression.
+
+Observed on this machine: size of f is 16 bytes, which is the int, 4 bytes of padding, and a pointer; and f of 1 equals 14, which is 1 plus 10 plus 3.
+
+Three more facts. Every lambda has its own unique type. Its call operator is const unless the lambda is declared mutable. And a captureless lambda converts to a plain function pointer, because it has no state.
+
+Three point eight. Template parameter against std function: real g plus plus 15.2 output at optimisation level two.
+
+The program has two ways to call a callable. Apply t is a template on F: it takes F by value and an int x and returns f of x. Apply f takes a const reference to a std function from int to int, and an int x, and returns f of x. Then via template takes n and x and calls apply t with a lambda that captures n and adds it to its argument.
+
+The assembly for apply f, with directives and local labels removed, does this in order. It reserves 56 bytes of stack. It stores the argument x into a stack slot. It compares a pointer stored at offset 16 inside the std function object against zero: that is the emptiness check. If it is zero it jumps to a call that throws bad function call. Otherwise it loads the address of the stored argument, makes an indirect call through a pointer stored at offset 24 inside the function object, releases the stack, and returns.
+
+The assembly for via template is two instructions: one l-e-a, a load-effective-address that adds the two argument registers, which is the whole lambda, and a return.
+
+So: through a template, the lambda is inlined into a single l-e-a. Through std function there is an emptiness check and an indirect call, and storing a large closure allocates, which is list L13, question 10.
+
+The rule: use std function when you must store callables of different types in one place. Otherwise take the callable as a template parameter F, or as an auto parameter.
+
+Three point nine. Variadic templates and perfect forwarding.
+
+Two routines. The first, construct at end, is a template on T and a pack of types Args. It takes a pointer end into raw storage and a pack of forwarding references args. It casts end to a void pointer, runs placement new there to construct a T from the forwarded arguments, and returns the pointer to the new object.
+
+The second, my make unique, is a template on T and Args. It takes the pack of forwarding references, allocates a T with ordinary new from the forwarded arguments, and wraps the result in a std unique pointer of T.
+
+Three facts. Args double-ampersand, dot dot dot, args is a pack of forwarding references, and args followed by dot dot dot expands it, one element per argument.
+
+Std forward of Args applied to an argument is a cast: it yields an rvalue if the argument was bound to an rvalue, and an lvalue otherwise. So emplace back of a temporary std string built from "x" moves, and emplace back of a named string s copies. That is Effective Modern C plus plus, Items 24 and 25.
+
+And emplace back builds the element in place from constructor arguments: placement new, from class 09, plus forwarding.
+
+Three point ten. Policy-based design, from Modern C plus plus Design chapter 1, compiled here.
+
+The deck defines two policy structs. No Check has a static check function taking an index and a size that does nothing. Bounds Check has a static check function that, if the index is greater than or equal to the size, prints "index out of range" and exits with status 1.
+
+Then a class template Array on T, a size N, and a Check Policy that defaults to No Check. It holds a C array of N elements of T, and its index operator first calls the policy's check with the index and N, then returns a reference to the element.
+
+Two objects: fast, an Array of int and 4 with no check, and safe, an Array of int and 4 with Bounds Check.
+
+Observed. The size of both is 16 bytes, because the policies are stateless. And assigning 3 to safe at index 4 printed "index out of range" and exited with status 1.
+
+The behaviour is chosen at compile time by a template argument: no virtual table, no per-call dispatch, and the check is inlined. The standard library uses the same idea for allocators, hashers and comparators.
+
+Checklist for part three. You should be able to explain why a template generates no code until it is used, and how three uses of add become three functions in one object file, with the mangled names marking int, double and long. You should be able to name the four costs of bloat and the two remedies, including the extern template pattern. You should be able to describe what a constraint error says and why it is shorter than an error from an unconstrained template. You should be able to explain SFINAE, tag dispatch and if constexpr, and how std advance picks order one or order n. You should be able to write the closure class for a lambda, give its size, and say when it converts to a function pointer. You should be able to contrast the one-instruction template call with the emptiness check and indirect call of std function. You should be able to explain std forward as a conditional cast, and policy-based design as behaviour chosen by a template argument.

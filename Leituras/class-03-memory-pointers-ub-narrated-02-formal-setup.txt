@@ -1,0 +1,145 @@
+Class 03. Objects in Memory, Pointers and Undefined Behaviour. File 2 of 7: Part three: the formal setup, bytes, objects, size and alignment, pointers, storage duration and valid pointer values.
+
+This is one file of the deep listening version of class 03, built from the final class 03 deck, the unit rules file and list L03. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Hexadecimal values are spelled digit by digit after the word hex, and memory layouts are spoken as byte offset, then what is there. Every program output and listing comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, in C 17 mode, where long is 4 bytes; AddressSanitizer, UBSan, MemorySanitizer and Valgrind reports are typical Linux output or quoted from a book. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part three. The formal setup.
+
+This part covers the deck's definitions, one to six, and the two frames on the address space. It is the vocabulary for everything after it, so it goes slowly, with an extra example for each definition.
+
+Three point one. Definition one: memory is an array of bytes.
+
+The deck gives four terms. A byte is the smallest addressable unit; the C constant char-bit is 8 here. An address is the index of a byte in the virtual address space; on x86-64 it is a 64-bit number. An object, in the words of the C 17 standard, section 3.15, is "a region of data storage whose contents can represent values". It has an address, which is the address of its first byte, a size, and a type. And the type says how many bytes to read and how to interpret them, as class 02 showed; the bytes alone mean nothing.
+
+The deck's picture shows three objects placed in 16 consecutive bytes, starting at address hex one zero zero zero. Said as an enumeration. Offsets 0 to 3: an int, 4 bytes. Offsets 4 to 6: an array of 3 chars. Offset 7: a byte that belongs to no object. Offsets 8 to 15: a double, 8 bytes. That byte at offset 7 is padding, and the program must not rely on its contents.
+
+Notice why the double starts at 8 rather than at 7. Its alignment is 8, so it must start at an address that is a multiple of 8. Hex one zero zero zero is 4096, a multiple of 8; plus 8 is still a multiple of 8; plus 7 is not. The padding byte is what alignment costs here. Definition three makes this precise.
+
+The key idea of the frame: the hardware sees a flat array of bytes, and C sees typed objects laid over it. Almost every rule in this class keeps the two views consistent.
+
+Three point two. Definition two: object representation and value.
+
+Four more terms. The object representation, defined in C 17 section 6.2.6.1, is the sequence of "size of T" bytes of an object of type T. It can always be copied, or inspected, as an array of unsigned char. That guarantee is what makes byte printers, memcpy and memcmp possible.
+
+The value is what the bytes mean under type T. Some bytes carry no value. Padding inside and after structures is one kind. And for some types there are byte patterns that are not values at all, which the standard used to call trap representations and now calls non-value representations.
+
+An indeterminate value is the content of an uninitialised automatic object, or of fresh memory from malloc. Using it is, in most cases, undefined.
+
+An lvalue is an expression that designates an object: a name x, a dereference star p, an element a of i, a member s dot f. Reading or writing through an lvalue is an access, and the lvalue's type is the type used to interpret the bytes. Remember that sentence; Part seven builds the aliasing rule on it.
+
+An illustration, not from the book, computed by the script. The int 258 is hex one zero two. Its object representation on this little-endian machine is four bytes, from the lowest address: hex zero two, hex zero one, zero, zero. Read the same four bytes as an array of unsigned char and you see 2, 1, 0, 0. Read them as an int and you see 258. Same bytes, two lvalue types, two meanings, both legal, because one of them is a character type.
+
+The deck's pitfall on this frame: two objects whose values are equal need not have equal bytes. Two reasons are given. First, padding: two structures with the same member values can differ in their padding bytes, whose contents are unspecified. Second, plus zero and minus zero: as doubles they compare equal, but their bit patterns differ in the sign bit, as class 02 showed. So comparing structures with memcmp, which compares bytes, is not a valid way to compare their values. The reverse also fails, and class 02 gave the example: a NaN has the same bytes as itself, yet compares unequal to itself.
+
+Where this is used later. Class 04 shows that C plus plus objects have the same object representations, plus hidden members such as a pointer to a virtual table. Class 12 shows why writing raw structures to a file is fragile, which the pitfalls part of this class also names.
+
+Three point three. Definition three: size and alignment on this compiler.
+
+The deck prints a real table from this machine, which is spoken here as an enumeration of type, size and alignment. char: size 1, alignment 1. short: 2 and 2. int: 4 and 4. long: 4 and 4. long long: 8 and 8. float: 4 and 4. double: 8 and 8. long double: 16 and 16. A pointer to void: 8 and 8. size t: 8 and 8. And max align t: size 32, alignment 16.
+
+The definitions. The size of T is the number of bytes an object of type T occupies, padding included. The alignment of T, given by the Alignof operator, written alignof in newer C and in C plus plus, is a power of two, and an object of type T must start at an address that is a multiple of it. The x86-64 rule, CS APP section 3.9.3: a primitive object of K bytes is aligned to K. That matches every line above, except that long double, which holds 10 useful bytes on x86, is padded to 16 and aligned to 16.
+
+L L P 64 again: long is 4 bytes here and 8 on Linux. Pointers are 8 bytes on both. And max align t is the type with the strictest fundamental alignment; malloc returns memory aligned for it, which here means a multiple of 16.
+
+An illustration, not from the book. Suppose an int were placed at address hex one zero zero two. 4098 divided by 4 leaves a remainder of 2, so the address is not a multiple of 4: the int is misaligned. On x86-64 a plain load still works, a little slower if it crosses a cache line. On other processors, and with some SIMD instructions on x86, it faults. In C it is undefined in any case, as Part eight's catalogue shows with a real program.
+
+Why does alignment exist at all? Because memory hardware moves aligned chunks. An 8-byte value at a multiple of 8 never straddles two cache lines or two pages, so one access fetches it. A misaligned one may need two. Class 08, on caches, gives the cache-line side of this, and class 10, on virtual memory, the page side.
+
+Three point four. Definition four: pointers.
+
+A pointer of type "T pointer" holds the address of an object of type T, or is null. Its own size is 8 bytes, whatever T is. The address-of operator yields a pointer to x; star p is an lvalue designating the object p points to.
+
+The pointed-to type decides two things: how many bytes star p accesses, and the scale of p plus i. Hold on to those two; Part four is built on the second.
+
+The null pointer, written NULL or 0 in C, and null-pointer in C plus plus, compares unequal to every pointer to an object, and must not be dereferenced. And a pointer to void is an address with no type: you must convert it to a real pointer type before dereferencing it or doing arithmetic on it.
+
+The deck's picture, with addresses it labels as illustrative. An int x holds 42, at address hex seven f f e one zero zero zero. An int pointer p holds that address, so star p is x. And a pointer to pointer pp holds hex seven f f e one zero one zero, the address of p itself, so star pp is p, and star star pp is x. Three objects, three addresses, each pointer one more level of indirection.
+
+An illustration, not from the book. A char pointer, a double pointer and a pointer to a structure are all 8 bytes on x86-64. List L03, question 1, makes this concrete with five arrays, three of them arrays of pointers: an array of 9 pointers to pointers to int is 72 bytes, 9 times 8, regardless of what the pointers point to. Part twelve narrates that exercise.
+
+A common confusion: "a pointer is just a number". At the hardware level it is. At the language level it is a typed address that also carries a provenance: it was derived from a particular object, and the rules about which arithmetic and which comparisons are defined depend on that object. Definition six makes this precise.
+
+Three point five. Definition five: storage duration and lifetime.
+
+The deck's code frame has four declarations. A global int called counter: static storage duration. A pointer to a string literal "hi": the literal itself has static duration. A function called bad, which declares a local int x equal to 42 and returns its address: x is automatic, and the returned pointer dangles. And a function called ok, which allocates one int with malloc, sizing it from the pointer, stores 42 into it if the allocation succeeded, and returns the pointer for the caller to free: allocated storage.
+
+The four storage durations. Static: the whole program run. Automatic: until the enclosing block exits. Allocated: from malloc to free. Thread: the lifetime of a thread, for objects declared thread-local.
+
+Lifetime, in C 17 section 6.2.4, is "the part of the execution during which storage is guaranteed to be reserved" for the object. Outside its lifetime, any access to the object is undefined, and every pointer to the object becomes indeterminate. Using an object after its lifetime is undefined even if its bytes are still there.
+
+And a distinction the deck insists on: scope is about names; lifetime is about objects. They are different properties. List L03, question 4, is a whole exercise on it, narrated in Part twelve.
+
+An illustration, not from the book: a static local variable. A function declares a static int calls, initialised to zero, adds 1 to it, and returns it. The name calls has block scope: no other function can mention it. But the object has static storage duration: it lives for the whole run, so the second call returns 2, the third returns 3. Scope narrow, lifetime long.
+
+A second illustration, not from the book: an escaping block variable. A function declares an int pointer q. Inside an inner block it declares an int y equal to 3 and sets q to the address of y. After the inner block closes, it reads star q. The name y is gone, which is scope; more importantly the object y is gone, which is lifetime. The read is undefined. It will often print 3, because nothing has reused the stack slot yet, and that is exactly what makes it dangerous.
+
+Where this is used later. Class 04 makes lifetimes automatic for C plus plus objects: a destructor runs at the end of an object's lifetime, which is the idea of resource acquisition is initialisation. Class 09 builds the allocated duration. Class 14 introduces threads and with them thread storage duration.
+
+Three point six. The address space of a Linux process.
+
+The deck draws the classic picture, simplified from CS APP figure 9.26. Spoken from the top address down. At the top, the kernel's region, inaccessible to the program. Below it, the user stack, with the stack pointer register r s p at its lowest used address; the stack grows down. Then a gap. Then the memory-mapped region, holding shared libraries. Another gap. Then the heap, which grows up, through a system call named break. Below the heap, three sections loaded from the executable: dot b s s, dot data, dot rodata. Below those, dot text, the code. And at the very bottom, around address 0, an unmapped region called the null page.
+
+Then a mapping from C entities to sections, which is a table on the slide, spoken here entity by entity. Functions live in dot text, which is readable and executable. String literals and const globals live in dot rodata, read only. Initialised globals and initialised static variables live in dot data. Globals and statics that are zero or uninitialised live in dot b s s, which takes no space in the file: the loader just provides zeroed pages. A small malloc comes from the heap. A large malloc, and an explicit memory map, come from the mmap region. And local variables live on the stack, or only in registers.
+
+Two notes. With address space layout randomisation, the start addresses of the stack, the heap, the mmap region and, for position-independent executables, the text are randomised on every run; class 06 explains why that matters for security. And on Linux you can inspect a live process's map by printing the file called maps in that process's directory under the proc file system.
+
+Three point seven. Where objects land on this machine.
+
+The deck then shows one real run of a program called mem-map on the Windows machine. It prints the address of one object of each kind. Here are the eight lines, with each address shortened to the digits that matter.
+
+The code of main: hex seven f f six four c five three eight seven e zero. The string literal: hex seven f f six four c five three a zero one six. The const global: hex seven f f six four c five three a zero seven eight. The initialised global: hex seven f f six four c five three nine zero zero zero. The zero global: hex seven f f six four c five three e zero three zero. A malloc of 16 bytes: hex two one nine one c four eight two four four zero. A malloc of 16 mebibytes: hex two one nine one c four nine c zero four zero. And a local variable: hex seven c eight seven five f f d zero c.
+
+The deck's reading. Code, literals and globals sit together in the executable image, all starting with hex seven f f six: the sections dot text, dot r data, which is the Windows executable format's name for read-only data, dot data and dot b s s. The heap is elsewhere, starting with hex two one nine. This run placed even the 16-mebibyte block just after the small one. The stack, starting with hex seven c, is below the heap here: the Linux picture is not universal, and only the kinds of sections carry over. And the C language promises none of these places; it promises only storage durations.
+
+Three small computations the narration's script did on those printed addresses, to show what can be read from them. First, the distance from the small heap block to the large one is hex one nine c zero zero bytes, which is 105472, about 103 kibibytes: "just after" in heap terms. Second, both heap addresses end in a hex zero, so both are multiples of 16, as max align t demands. Third, the local int's address ends in hex zero c, 12, so it is a multiple of 4, as an int's alignment demands. ASLR changes every one of these numbers on the next run; the alignments it cannot change.
+
+Three point eight. Definition six: which pointer values are valid?
+
+This is the frame that makes pointers more than numbers. Take an array int a of 5 elements. A pointer p computed from a is, in the deck's four categories:
+
+Dereferenceable, if it points to one of a of 0 through a of 4.
+
+Valid but not dereferenceable, if it is a plus 5, one past the end. You may compare it and subtract it; you may not read or write through it.
+
+Invalid otherwise. Merely computing a plus 6, or a minus 1, is undefined behaviour, C 17 section 6.5.6.
+
+And indeterminate, once a's lifetime ends.
+
+One more rule: a single object that is not an array counts as an array of one element, so the address of x plus 1 is a valid one-past pointer.
+
+The deck's picture places a at the first element, a plus 2 at the third, a plus 5 just after the last element and labelled "one past", and a minus 1 and a plus 6 outside, both marked undefined.
+
+An illustration, not from the book, computed by the script. Put int a of 5 at hex one zero zero zero. The one-past pointer a plus 5 is 20 bytes later, hex one zero one four. The forbidden a minus 1 would be hex f f c. The machine can compute that number without complaint; the language gives it no meaning.
+
+The key idea, in the deck's words: the rule is about objects, not addresses. The machine could compute a minus 1 happily, but the language gives no meaning to it, so the optimiser may assume it never happens.
+
+Discussion of definition six.
+
+Why does the one-past pointer exist? Because loops need it. The idiom "for p from a while p is not equal to a plus n" compares against one past the end on its final test. If one-past were invalid, the most common loop in C would be undefined.
+
+Why is a minus 1 invalid even though it is never dereferenced? Three reasons, in increasing order of importance today. Historically, on segmented machines, an object could start at offset 0 of a segment, and a minus 1 would wrap around or fault on computation. Next, an object can sit at the very top of the address space, where one more step wraps to 0. And above all, the optimiser uses the rule. An illustration, not from the book: a programmer tries to detect wrap-around with a test "if p plus length is less than p, report an error". For any defined p plus length, the sum points inside or one past the same object, so it cannot be less than p when length is non-negative. The compiler may therefore delete the test, exactly as it deleted the null check in motivation one. The correct test compares length against the remaining size, using integers, before forming the pointer.
+
+What if we change the object to a structure with several members? The rule then follows the member arrays and the whole structure: a pointer into a member array may go one past that member array, and the structure as a whole may be addressed one past its end. Stepping from one member into the next with pointer arithmetic on the first member's type is not defined, even though the bytes are adjacent.
+
+A common confusion: comparing two pointers into different objects with the less-than operator. The rules file says that is undefined; equality comparison is fine. To order unrelated addresses, convert them to the integer type u-int-ptr t and compare the integers.
+
+Where this is used later. Class 05 and class 06 show the machine side: addresses are plain 64-bit integers to the processor. Class 09's allocator uses pointer arithmetic on raw byte blocks, which is legal precisely because it works through character pointers inside one big block.
+
+Three point nine. The five foundations for the formal setup.
+
+The formal setup: memory as a sequence of addressed bytes; objects with address, size, alignment, type, storage duration and lifetime; pointers as typed addresses. The conditions: an access must be to a live object, through an lvalue of a permitted type, at an aligned address; a pointer value must be inside an array, one past it, or null. The assumptions and what each one buys: power-of-two alignment buys single-access loads and the reordering theorem; lifetime rules buy reuse of stack slots and heap blocks; the validity rule for pointers buys loop optimisations and deleted wrap checks. How the results are stated formally: as the standard's definitions, cited by section, C 17 sections 3.15, 6.2.4, 6.2.6.1 and 6.5.6. How they are measured: with size-of and Alignof, printed by a program, as in the deck's table; with printed addresses, as in the mem-map run; and, for validity, only by tools, because the hardware checks pages, not objects.
+
+Three point ten. Think-aloud checks for Part three.
+
+First check. Which section holds a static int n with no initialiser, a static int m equal to 3, and the literal "abc"? Pause here and answer before you go on.
+
+n goes to dot b s s, because it is zero-initialised and needs no file space. m goes to dot data, because it has a non-zero initial value that must be stored in the file. "abc" goes to dot rodata, or dot r data on Windows, because string literals are read only. This is self-check question 3 of the deck.
+
+Second check. A global int x lives at an address ending in hex four. Is the address of x plus 1 a valid pointer? Is it dereferenceable? Pause here and answer before you go on.
+
+It is valid, because a single object counts as an array of one element and x plus 1 is one past its end. It is not dereferenceable. Its address is 4 bytes later, ending in hex eight. Whatever lives there, another variable perhaps, reading it through this pointer is undefined.
+
+Third check. Two structures with equal member values compare unequal with memcmp. Is the program wrong, or the compiler? Pause here and answer before you go on.
+
+The program. memcmp compares object representations, which include padding bytes with unspecified contents. Equal values do not imply equal bytes. Compare member by member instead.
+
+You should be able to: define byte, address, object, object representation, value, indeterminate value and lvalue; recite size and alignment of the basic types on this machine and on Linux; explain what the pointed-to type decides; name the four storage durations and distinguish scope from lifetime; place each kind of C object in the Linux address space and say what differs on Windows; and classify a pointer value as dereferenceable, one past, invalid or indeterminate.

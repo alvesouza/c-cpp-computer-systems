@@ -224,42 +224,22 @@ assert isclose(naive, 1.0625, abs_tol=0.01), naive
 assert isclose(blocked, 0.125, abs_tol=0.01), blocked
 
 
-# ---------------- Q11: original, matmul loop orders with B = 64 ----------------
-def mm_misses(order, n=64, lines=4, B=64):
-    c = Cache(1, lines, B)     # fully associative, LRU, too small to hold a row (n*8 = 512 B > 4*64 = 256 B)
-    A, Bm, Cm = 0, 1 << 20, 2 << 20
-    at = lambda base, r, q: base + 8 * (r * n + q)
-    it = 0
-    if order == "ijk":
-        for i in range(n):
-            for j in range(n):
-                for k in range(n):
-                    c.access(at(A, i, k)); c.access(at(Bm, k, j)); it += 1
-                c.access(at(Cm, i, j)); c.access(at(Cm, i, j), True)
-    elif order == "jki":
-        for j in range(n):
-            for k in range(n):
-                c.access(at(Bm, k, j))
-                for i in range(n):
-                    c.access(at(Cm, i, j)); c.access(at(A, i, k)); c.access(at(Cm, i, j), True); it += 1
-    else:  # kij
-        for k in range(n):
-            for i in range(n):
-                c.access(at(A, i, k))
-                for j in range(n):
-                    c.access(at(Cm, i, j)); c.access(at(Bm, k, j)); c.access(at(Cm, i, j), True); it += 1
-    return c.misses / it
+# ---------------- Q11: Herlihy et al. 2e, Exercise B.4 (32x32 words, 16 lines x 32 words) ----------------
+def b4_misses(order, E=1):
+    """Word-addressed: B = 32 words per line, 16 lines total, a[r][c] at word 32*r + c."""
+    c = Cache(16 // E, E, 32)
+    for i in range(32):
+        for j in range(32):
+            c.access(32 * i + j if order == "ij" else 32 * j + i)
+    return c.misses
 
 
-mm = {o: mm_misses(o) for o in ("ijk", "jki", "kij")}
-# inner-loop model + one extra miss per middle-loop iteration (C in ijk, B in jki, A in kij): + 1/n
-n = 64
-assert isclose(mm["ijk"], 1.125 + 1 / n), mm
-assert isclose(mm["jki"], 2.0 + 1 / n), mm
-assert isclose(mm["kij"], 0.25 + 1 / n), mm
+b4 = {o: b4_misses(o) for o in ("ij", "ji")}
+assert b4 == {"ij": 32, "ji": 1024}, b4
+assert b4_misses("ji", E=2) == b4_misses("ji", E=16) == 1024   # capacity: 32 lines per column > 16
 
 print("Q5 dst/src (32 B):", d32, s32)
 print("Q7:", {k: f"{v:.0%}" for k, v in res637.items()})
 print("Q10 misses/elem naive, blocked:", round(naive, 4), round(blocked, 4))
-print("Q11 misses/iter:", {k: round(v, 4) for k, v in mm.items()})
+print("Q11 misses a[i,j], a[j,i]:", b4["ij"], b4["ji"])
 print("L08-check: all assertions passed")

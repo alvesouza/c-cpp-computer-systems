@@ -1,0 +1,191 @@
+Class 05. Machine-Level Programming one: x86-64 Basics. File 4 of 6: Parts nine to eleven: loops, the switch statement, and worked examples 2 to 7.
+
+Math is spoken; code and assembly are described as the order of operations and never read; register names are said as letters and hexadecimal values are spelled in words after the word hex. Every listing and program output comes from this course's machine, the Intel Core i7-9750H, with gcc 15.2 from MSYS2 targeting MinGW-w64, unless it is called typical Linux output, simplified, or quoted from CS APP, which is Computer Systems: A Programmer's Perspective, third edition. On this machine the C type long is 4 bytes, so CS APP's 64-bit long is written long long.
+
+Part nine. Loops. This covers do-while, while with its two translations, the two shapes as control-flow graphs, for loops, and array loops at level two. It follows CS APP section 3.6.7.
+
+Do-while loops. The function fact do computes a factorial. Result starts at 1. Do: multiply result by n, then decrease n by 1; while n is greater than 1. Return result. The goto form is: at the loop label, run the body; if the test holds, go to the loop label.
+
+At the debugging level: set result to 1 with a 32-bit move into e a x. At the loop label: multiply r a x by n, subtract 1 from n, compare n with 1, and jump-if-greater back to the loop label. Then return.
+
+Three remarks. The body comes first, then the test: one conditional backward jump per iteration. The 32-bit move of 1 into e a x sets all of r a x to 1, by the zero-extension rule. And the jump is jump-if-greater because n is signed.
+
+While loops: two translations of the same source. The function fact while: result starts at 1; while n is greater than 1, multiply result by n and decrease n by 1; return result.
+
+At the debugging level the shape is "jump to the middle". Set result to 1. Jump straight to the test. The body: multiply, subtract 1. The test: compare n with 1, and jump-if-greater back to the body. Return.
+
+At level one the shape is the "guarded do-while". First the guard: compare n with 1, and if n is less than or equal to 1, jump to an exit block that sets the result to 1 and returns. Otherwise set result to 1, then the body: multiply, subtract 1, compare n with 1, and jump-if-not-equal back to the body. Then return.
+
+At level one the bottom test became "not equal". Once inside with n greater than 1, and decreasing by 1 each time, "n greater than 1" and "n not equal to 1" are equivalent: the compiler used what the guard established.
+
+The two loop shapes as control-flow graphs. Jump to the middle: initialise, jump to the test; the test, if true, goes to the body, and the body falls into the test; if false, exit. Guarded do-while: the guard tests first; if false, exit; if true, enter the body; the body falls into a second copy of the test, which loops back to the body if true and exits if false.
+
+Two remarks. Both run the test k plus 1 times for k iterations. The guarded do-while duplicates the test, but it lets the compiler optimise the loop knowing that the condition held on entry. And in a disassembly, a backward conditional jump is a loop, and its target is the body.
+
+For loops. A for loop with an initialisation, a test, an update and a body is equivalent to the initialisation, then a while loop on the test whose body is the body followed by the update, except when the body contains continue.
+
+The function fact for: result starts at 1; for i from 2 while i is at most n, increasing i by 1, multiply result by i; return result.
+
+At level one, in order. The guard: compare n with 1, and if n is at most 1, jump to a block that sets the result to 1 and jumps to the common exit. Otherwise add 1 to n, making the limit n plus 1. Set result to 1 and i to 2. The body: multiply result by i, add 1 to i, compare i with the limit, and jump-if-not-equal back to the body. At the exit, copy result into r a x and return.
+
+Gcc rewrote "i at most n" as "i not equal to n plus 1". That is legal because i counts up by 1 from 2, and the guard ensured that n is at least 2.
+
+Loops over arrays at level two: the index disappears. The function sum arr takes a pointer a and a count n, and returns the sum of a of i for i from 0 up to n minus 1.
+
+At level two: test n; if n is at most zero, jump to a block that returns 0. Otherwise compute the end pointer, a plus 8 n, with one load effective address. Zero the sum. The body: add the value that the pointer points to into the sum; add 8 to the pointer; compare the pointer with the end; jump-if-not-equal back to the body. Return.
+
+Four remarks. It is a guarded do-while again. The induction variable has been rewritten: i is gone, and the loop walks a pointer up to a precomputed end, a plus 8 n. The add with a memory source loads and adds in one instruction. And at level two, fact while is also unrolled by 2, two multiplies per iteration plus a peeled odd step: expect bigger, less literal code.
+
+You should be able to: translate do-while, while and for loops into goto form; describe jump to the middle and the guarded do-while and say which optimisation level produced each here; explain why the bottom test can become "not equal"; explain why "i at most n" became "i not equal to n plus 1"; and describe the pointer-walking form of the array sum.
+
+Part ten. The switch statement: jump tables and compare trees. This follows CS APP section 3.6.8.
+
+Switch and jump tables, the picture. The deck's example is switch e g, CS APP Figure 3.22 part a. It takes x, n and a pointer dest. A value val starts as x. Case 100: multiply val by 13, break. Case 102: add 10 to val, and fall through. Case 103: add 11 to val, break. Cases 104 and 106: square val, break. Default: val becomes 0. Finally store val at dest.
+
+The machine first computes an index, n minus 100. Then it asks whether that index, read as unsigned, is greater than 6; if yes, it goes to the default. If no, it reads entry number index from a table in the read-only data section. The table has seven entries. Entry 0 goes to the block for case 100, which multiplies by 13. Entry 1 goes to the default block, which sets val to 0. Entry 2 goes to the block for case 102, which adds 10. Entry 3 goes to the block for case 103, which adds 11. Entry 4 goes to the squaring block. Entry 5 goes to the default. Entry 6 goes to the squaring block. And the block that adds 10 falls through into the block that adds 11.
+
+Two remarks. Dense case labels become an array of code addresses indexed by the shifted value: one bounds check and one indirect jump, independent of the number of cases. And the holes, 101 and 105, share the default's target, while labels 104 and 106 share one block.
+
+The real listing at level two, in order. Subtract 100 from n, giving the index. Copy the dest pointer out of r d x into r c x, to free r d x. Compare the index with 6, and jump-if-above, an unsigned test, to the default. That one test catches an index above 6 and also n below 100. Then compute the table's base address with a RIP-relative load effective address. Load the table entry number index, a 4-byte signed value, with a sign-extending move. Add the base to it, giving the absolute target. Jump indirectly through r a x.
+
+The table holds seven 4-byte entries, each the distance from the table to a block. The deck regroups them onto two lines; in the real file there is one per line.
+
+The blocks. The squaring block, for 104 and 106, multiplies x by itself, stores it at dest and returns. The block for 102 adds 10 and has no return, so it falls into the block for 103, which adds 11, stores and returns. The block for 100 computes 3 x with a load effective address, then x plus 4 times 3 x, which is 13 x, with a second one, stores and returns. The default block zeroes e d i, stores and returns.
+
+Reading a jump table: the checklist, seven items.
+
+One, the offset: the subtract of 100 means the smallest label is 100, at index 0.
+
+Two, the bound: compare with 6 and jump-if-above means the largest label is 100 plus 6, which is 106, and the jump-if-above goes to the default.
+
+Three, the unsigned trick: jump-if-above treats n minus 100 as unsigned, so n below 100 wraps to a huge index and also lands in the default. One test covers both ends.
+
+Four, the entries: entry k serves label 100 plus k; entries equal to the default's target are holes, here 101 and 105.
+
+Five, shared entries: several labels on one case, here 104 and 106 to the squaring block.
+
+Six, fall-through: a block with no return or jump at its end runs into the next one, here the add-10 block into the add-11 block.
+
+Seven, the form: here the entries are relative 32-bit values added to the base, which keeps the code position-independent. Non-position-independent Linux code may use absolute 8-byte entries and a single indirect jump through the table indexed by the index times 8, as printed in CS APP Figure 3.23. The unit rules file describes that absolute 8-byte form as the shape of a jump table; this narration follows the deck, which shows both and explains that the course machine emits the relative form.
+
+Sparse labels: a tree of compares instead. The function sparse returns 1 for case 10, 2 for case 1000, 3 for case 100,000, 4 for case 7, and 0 by default. A table spanning 7 to 100,000 would be mostly holes, so gcc emits a binary decision tree around 1000.
+
+The code, in order. Compare x with 1000. If equal, jump to a block that returns 2. If greater, jump to the upper branch. Otherwise, put 4 in the result, compare x with 7, and if equal, return 4. Otherwise zero the result, compare x with 10, set-if-equal into the low byte, and return: that gives 1 for 10, and 0 otherwise. In the upper branch: zero the result, compare x with 100,000, set-if-equal, and then multiply by 3 with a load effective address of the result plus twice itself, giving 3 or 0, and return.
+
+So two of the returns were turned into set-if-equal arithmetic: "x equals 100,000, times 3", computed with a load effective address.
+
+You should be able to: describe how switch e g becomes a bounds check and an indirect jump; apply the seven-item checklist to any jump table; explain why one unsigned jump-if-above rejects both ends of the range; distinguish relative 4-byte entries from absolute 8-byte entries; and explain when gcc uses a compare tree instead of a table.
+
+Part eleven. Worked examples 2 to 7, from list L05. Worked example 1, cread alt, was in part eight.
+
+Worked example 2: effects of arithmetic instructions. The source is CS APP third edition, chapter 3, section 3.5.2, Practice Problem 3.8, printed page 230. The answer is in the book, on printed page 364. It is list L05, question 3.
+
+The statement: "Assume the following values are stored at the indicated memory addresses and registers". Memory: at address hex one zero zero, the value hex f f; at hex one zero eight, hex a b; at hex one one zero, hex one three; at hex one one eight, hex one one. Registers: r a x holds hex one zero zero, r c x holds hex one, r d x holds hex three.
+
+"Fill in the following table showing the effects of the following instructions, in terms of both the register or memory location that will be updated and the resulting value". Six instructions. One, add r c x into the memory r a x points to. Two, subtract r d x from the memory at r a x plus 8. Three, multiply by the immediate 16 the memory at r a x plus r d x times 8. Four, increment the memory at r a x plus 16. Five, decrement r c x. Six, subtract r d x from r a x.
+
+The method: each row starts from the initial state. Compute the destination's address as displacement plus base plus scale times index, read the old value, and apply the operation; the second operand is the destination.
+
+Pause here and answer before you go on.
+
+The steps. One: the address is hex one zero zero; hex f f plus 1 is hex one zero zero. Two: the address is hex one zero eight; hex a b minus 3 is hex a eight. Three: the address is hex one zero zero plus 8 times 3, which is hex one one eight; hex one one times 16 is hex one one zero. Four: the address is hex one one zero; hex one three plus 1 is hex one four. Five: r c x becomes 0. Six: hex one zero zero minus 3 is hex f d, in r a x.
+
+So the answer, destination and value for each row: memory at hex one zero zero gets hex one zero zero; memory at hex one zero eight gets hex a eight; memory at hex one one eight gets hex one one zero; memory at hex one one zero gets hex one four; register r c x gets 0; register r a x gets hex f d. This agrees with the book, printed page 364, and with the list's check script.
+
+The interpretation. A memory destination is a read-modify-write: one instruction, two memory accesses. A three-operand form of the immediate multiply also exists, with a source and a separate destination; this two-operand form multiplies the memory operand in place.
+
+Worked example 3: decode a function with shifts and exclusive-or. The source is CS APP third edition, chapter 3, Homework Problem 3.58, printed page 347. The book gives no answer. It is list L05, question 7.
+
+The statement: "For a function with prototype long decode2 of long x, long y, long z, gcc generates the following assembly code". "Parameters x, y, and z are passed in registers r d i, r s i, and r d x. The code stores the return value in register r a x. Write C code for decode2 that will have an effect equivalent to the assembly code shown."
+
+The assembly, as operations, numbered by line as in the book. Line 2: subtract r d x from r s i. Line 3: multiply r d i by r s i. Line 4: copy r s i into r a x. Line 5: shift r a x left by 63. Line 6: shift r a x right arithmetically by 63. Line 7: exclusive-or r d i into r a x. Line 8: return.
+
+The method: name the registers after the parameters, then follow each register's value line by line, and recognise idioms, such as a left shift and an arithmetic right shift by the same count.
+
+Pause here and answer before you go on.
+
+The steps. Line 2: r s i becomes t, equal to y minus z. Line 3: r d i becomes x times t. Lines 4 to 6: copy t, shift it left by 63, so only bit 0 survives and it is now the sign bit; then shift arithmetically right by 63, which copies that bit into all 64 positions. The result is all ones if t is odd and 0 if t is even. That is minus the quantity t and 1. Line 7: the result is x times t, exclusive-or that mask.
+
+The C answer: compute t as y minus z, and return x times t, exclusive-or minus the quantity t and 1.
+
+The interpretation. If y minus z is odd, the result is the bitwise complement of x times the quantity y minus z; otherwise it is x times y minus z. Writing the shift pair literally in C, t shifted left by 63 then right by 63, would be undefined behaviour for odd t, because it shifts a bit into the sign position of a signed value. The C must express the effect, not copy the instructions. And the check from list L05: the book's listing, assembled, agrees with this C on 100,000 random triples, as the empirical part shows.
+
+Worked example 4: reverse-engineer a for loop. The source is CS APP third edition, chapter 3, Homework Problem 3.60, printed pages 348 to 349. The book gives no answer. It is list L05, question 8.
+
+The assembly is for a function loop, taking a long x in r d i and an int n in e s i. As operations, numbered by line as in the book. Line 2: copy n into e c x. Line 3: set e d x to 1. Line 4: set e a x to 0. Line 5: jump to the label at line 11. Line 6 is a label. Line 7: copy x into r 8. Line 8: and r d x into r 8. Line 9: or r 8 into r a x. Line 10: shift r d x left by c l. Line 11 is the second label. Line 12: test r d x against itself. Line 13: jump-if-not-equal back to the label at line 6. Line 14: a return written with a repeat prefix.
+
+The statement: "The preceding code was generated by compiling C code that had the following overall form". The skeleton: a function loop of long x and long n. A long result is initialised to a blank. A long mask. A for loop: mask is initialised to a blank; the test on mask is a blank; mask is updated to a blank. The loop body: result or-equals a blank. Then return result.
+
+"Your task is to fill in the missing parts of the C code to get a program equivalent to the generated assembly code. Recall that the result of the function is returned in register r a x. You will find it helpful to examine the assembly code before, during, and after the loop to form a consistent mapping between the registers and the program variables. A. Which registers hold program values x, n, result, and mask? B. What are the initial values of result and mask? C. What is the test condition for mask? D. How does mask get updated? E. How does result get updated? F. Fill in all the missing parts of the C code."
+
+Pause here and answer before you go on.
+
+The steps. A: x is in r d i. n is in e s i, copied to e c x so that its low byte c l can be the shift count. result is in r a x, because it is returned. mask is in r d x. B: lines 3 and 4 set mask to 1 and result to 0. C: lines 12 and 13 loop while mask is not zero. D: line 10 shifts mask left by n; the hardware uses n modulo 64. E: lines 7 to 9 set result to result or the quantity x and mask.
+
+Three remarks on shape. The jump on line 5 goes to the test at the bottom: this is jump to the middle, the debugging-level translation of a while or for loop. The backward jump-if-not-equal shows that the loop body is lines 7 to 10. And the repeat-prefixed return is an old workaround for an AMD branch predictor; read it as a plain return.
+
+F, the answer. Result starts at 0. For mask starting at 1, while mask is not zero, with mask updated to mask shifted left by n: result or-equals x and mask. Return result.
+
+The interpretation. The function keeps the bits of x at positions 0, n, 2 n and so on, below 64. A run of the book's listing gives: loop of minus 1 and 4 is hex one one one one one one one one one one one one one one one one, sixteen hex ones; and loop of hex five five five five and 2 is hex five five five five. Edge cases the C hides: when n modulo 64 is 0, the assembly never terminates, because mask stays 1; and in C a shift by n of 64 or more, or a shift of a bit into the sign position, is undefined behaviour. The check from list L05: the assembly and the C agree on 100,000 random pairs of x and n, with n from 1 to 63.
+
+Worked example 5: case labels from a jump table. The source is CS APP third edition, chapter 3, section 3.6.8, Practice Problem 3.30, printed pages 272 to 273. The answer is in the book, on printed page 374. It is list L05, question 6.
+
+The statement: "In the C function that follows, we have omitted the body of the switch statement. In the C code, the case labels did not span a contiguous range, and some cases had multiple labels." The function, switch2, takes a short x and a pointer to short, dest. A short val starts at 0, a switch on x has its body omitted, and then val is stored at dest.
+
+"In compiling the function, gcc generates the assembly code that follows for the initial part of the procedure, with variable x in r d i". As operations: add 2 to r d i; compare it with 8; jump-if-above to label L 2; otherwise jump indirectly through the table at label L 4, indexed by r d i times 8.
+
+"It generates the following code for the jump table". Nine 8-byte entries, in order: L 9, L 5, L 6, L 7, L 2, L 7, L 8, L 2, L 5.
+
+"A. What were the values of the case labels in the switch statement? B. What cases had multiple labels in the C code?"
+
+The method: apply the checklist: offset, bound, holes, shared entries.
+
+Pause here and answer before you go on.
+
+The steps. Offset: adding 2 maps the smallest label to index 0, so the smallest label is minus 2, and index k serves label x equal to k minus 2. Bound: compare with 8 and jump-if-above to L 2, so the largest label is 8 minus 2, which is 6, and L 2 is the default. Holes: the entries equal to L 2 are at k equal to 4 and 7, that is x equal to 2 and 5, which have no label. Shared: L 5 appears at k equal to 1 and 8, that is x equal to minus 1 and 6; and L 7 appears at k equal to 3 and 5, that is x equal to 1 and 3.
+
+The full table, index by index. k 0, x minus 2, target L 9, a label. k 1, x minus 1, L 5, a label. k 2, x 0, L 6, a label. k 3, x 1, L 7, a label. k 4, x 2, L 2, a hole. k 5, x 3, L 7, a label. k 6, x 4, L 8, a label. k 7, x 5, L 2, a hole. k 8, x 6, L 5, a label.
+
+The answer. A: the labels are minus 2, minus 1, 0, 1, 3, 4 and 6. B: L 5 carries labels minus 1 and 6; L 7 carries labels 1 and 3. This agrees with the book, printed page 374. The interpretation: negative labels cost nothing extra, because the offset and the unsigned jump-if-above handle them.
+
+Worked example 6: recover a switch from a binary. The source is CS APP third edition, chapter 3, Homework Problem 3.63, printed pages 350 to 352. The book gives no answer. It is list L05, question 10. The code is CS APP Figure 3.53.
+
+The statement. A function switch prob takes long x and long n; result starts as x; a switch on n has its body to be filled in; and the function returns result. The book says that we can examine the six 8-byte words of memory comprising the jump table with a gdb command that prints six giant words in hexadecimal starting at hex four zero zero six f eight. "Gdb prints the following". The six entries, in order: hex four zero zero five a one; hex four zero zero five c three; hex four zero zero five a one; hex four zero zero five a a; hex four zero zero five b two; hex four zero zero five b f. "Fill in the body of the switch statement with C code that will have the same behavior as the machine code."
+
+The disassembly, x in r d i and n in r s i, described by address. At hex four zero zero five nine zero, subtract hex three c, which is 60, from n. Then compare with 5, and jump-if-above to hex four zero zero five c three. Then jump indirectly through the table at hex four zero zero six f eight, indexed by n times 8.
+
+At hex four zero zero five a one: compute 8 times x into r a x with a load effective address, and return.
+
+At hex four zero zero five a a: copy x into r a x, shift it right arithmetically by 3, and return.
+
+At hex four zero zero five b two: copy x into r a x, shift left by 4, subtract x, and copy the result back into r d i. No return, so it falls through.
+
+At hex four zero zero five b f: multiply r d i by itself. No return, so it falls through.
+
+At hex four zero zero five c three: compute r d i plus hex four b, which is 75, into r a x with a load effective address, and return.
+
+Pause here and answer before you go on.
+
+Decoding the table, four steps. One, the offset: hex three c is 60, so the index k is n minus 60. Two, the bound: if k, read as unsigned, is above 5, which means n below 60 or above 65, the code jumps to hex four zero zero five c three, and that default returns x plus 75. Three, read the gdb dump in order, k from 0 to 5, and match each address to a line. Four, follow the blocks: those without a return fall into the next one.
+
+The table. k 0, n 60, target five a one, computes 8 x. k 1, n 61, target five c three, the default, x plus 75. k 2, n 62, target five a one, 8 x. k 3, n 63, target five a a, x shifted right by 3. k 4, n 64, target five b two, x becomes 15 x, and falls through. k 5, n 65, target five b f, x becomes x times x, and falls through.
+
+The chain of fall-throughs: the block at five b two sets x to 16 x minus x; it falls into the block at five b f, which sets x to x times x; that falls into the block at five c three, which returns x plus 75.
+
+The answer, as C structure. Result starts as x. Cases 60 and 62: result becomes x times 8, break. Case 63: result becomes x shifted right by 3, break. Case 64: x becomes x times 15, and fall through. Case 65: x becomes x times x, and fall through. Default, which also covers n equal to 61: result becomes x plus 75. Return result.
+
+Four remarks. Case 61 has no label of its own: its entry equals the default's target. Two fall-throughs chain cases 64, 65 and the default. The multiply by 15 may be written as x shifted left by 4, minus x, as the machine did. And the check from list L05: Figure 3.53 was re-assembled with the table as data and run against this C for 100,000 random values of x and every n from 50 to 70, with no mismatch. For x equal to 10 and n from 59 to 66, both give 85, 80, 85, 80, 1, 22575, 175, 85.
+
+Read those against the table. n 59 is out of range: 10 plus 75 is 85. n 60: 8 times 10 is 80. n 61: the default, 85. n 62: 80. n 63: 10 shifted right by 3 is 1. n 64: 15 times 10 is 150, squared is 22,500, plus 75 is 22,575. n 65: 10 squared is 100, plus 75 is 175. n 66 is out of range: 85.
+
+Worked example 7: reverse-engineer level-two output. This is an original example of the deck. The function mystery takes three 64-bit integers x, y and z. Its code, compiled at level two, as operations: exclusive-or y into r d i; compute y plus 4 times y into r a x with a load effective address; shift r d i right arithmetically by 3; and z into r d i; add r d i to r a x; return.
+
+Write C code for mystery. Which operations are signed? Pause here and answer before you go on.
+
+The answer. r d i is x, r s i is y, r d x is z. First x becomes x exclusive-or y. Then r a x becomes y plus 4 y, which is 5 y. Then x is shifted right by 3, and because the shift is arithmetic, it is a signed shift. Then x becomes x and z. The result is x plus 5 y.
+
+As C: t is x exclusive-or y; u is t shifted right by 3, arithmetic, so signed; return u and z, plus y times 5.
+
+The compiler interleaved the independent load effective address with the exclusive-or chain: instruction order in the output need not follow statement order. The C above compiles back to exactly this listing.
+
+You should be able to: compute the destination and value of any arithmetic instruction with a memory operand; recognise the shift-left-then-arithmetic-right idiom as a mask built from one bit; recover loop variables and their roles from a jump-to-the-middle listing; recover case labels, holes and shared labels from a jump table with an offset; follow fall-through chains in a decoded switch; and reconstruct C from level-two output whose instruction order differs from the statement order.

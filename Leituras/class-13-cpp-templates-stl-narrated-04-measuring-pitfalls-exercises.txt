@@ -1,0 +1,191 @@
+Class 13. C plus plus for C Programmers, part two: Templates, the STL and the Cost Model. File 4 of 5: Part eight, measuring; Part nine, pitfalls; Part ten, the in-class exercises; and Part eleven, the wrap-up.
+
+Math is spoken, and code, assembly and compiler flags are described as the order of operations and never read. Every size, count and capacity was printed on this course's Windows x86-64 machine with MSYS2 MinGW 64, g plus plus 15.2 and lib std C plus plus, the GNU standard library; these are implementation choices, not guarantees of the standard. The deck quotes no times: timings belong to the lab, as medians of nine runs reported as a ratio to the standard vector in the same run.
+
+Part eight. Measuring.
+
+This part covers how to count allocations, how to benchmark containers, and how to test generic code. The scope rule applies here in full: this deck quotes no times.
+
+Eight point one. Counting allocations: replace the global operator new.
+
+The routine, simplified from the lab's allocation-counting header. Two global atomic counters of type long, one for news and one for deletes, both starting at zero. The replacement operator new takes a size n: it increments the new counter, calls malloc with n, or with 1 if n is zero, returns the pointer if it is not null, and otherwise throws std bad alloc. The replacement operator delete, in both its plain and its sized form, is noexcept: it increments the delete counter and calls free.
+
+The point of replacing the global operator, rather than writing an allocator per container: every container is counted the same way, whatever its allocator.
+
+The threat, observed here. G plus plus may delete matched new and delete pairs altogether, an optimisation called allocation dead-code elimination. And from g plus plus 15, it assumes that a replaced operator new touches no global state, so reads of the counter can move across the calls. The lab therefore passes two flags, one turning off allocation dead-code elimination and one turning off the assumption of sane operators new and delete. Without them, vector reported 0 allocations for 10,000 push backs.
+
+Eight point two. Benchmarking containers.
+
+What to time: the time per element for push back, traversal and lookup. Vary n and the element size; the lab uses 8, 64 and 256 bytes.
+
+How. Use std chrono's steady clock. Warm up first. Take the median of 9 runs. Report the spread and the ratio to std vector. Keep the result alive, with a volatile sink, so the optimiser cannot delete the work.
+
+State the CPU, the compiler, the flags and the date. Use a release build, at optimisation level two, on a quiet machine.
+
+Explain the numbers with counters: cache misses and branch misses, with perf stat on Linux, class 16; and allocations, counted as above.
+
+The deck's pitfall box names four threats: timing a debug build; an n so small that the timer's resolution dominates; a benchmark whose result is never used, so dead-code elimination removes it; and comparing runs on a laptop that changes its clock frequency. And it repeats: this deck quotes no times.
+
+Eight point three. Testing generic code.
+
+Five tools.
+
+Differential, or model-based, testing: drive your container and std vector with the same random operations, and compare them after each step. That is the lab's test program for the small vector.
+
+Exception-safety testing: an element type that throws on the k-th copy or move, for every k; after each throw, check that the container is unchanged.
+
+Compile-time tests: a static assert that small vector of unique pointer of int and 2 is not copy constructible. A concept test passes or fails at build time.
+
+Debug containers: defining the debug macro of lib std C plus plus gives checked iterators. It works on this machine; worked example 1 used it.
+
+Sanitizers: the address sanitizer finds the use of a dangling iterator into a freed buffer. Run it on Linux or WSL 2. Here, the address-sanitizer flag does not link, because MinGW 64's g plus plus 15.2 ships no address-sanitizer runtime library.
+
+Checklist for part eight. You should be able to describe the replacement operator new and delete and why both compiler flags are needed, quoting the 0 allocations for 10,000 push backs without them. You should be able to list the benchmarking protocol: steady clock, warm-up, median of 9, spread, ratio to vector, volatile sink, stated machine and flags, release build. You should be able to name the four timing threats. You should be able to name the five testing tools and say which of them work on this machine.
+
+Part nine. Pitfalls.
+
+The deck groups the pitfalls in three frames: templates, containers, and ownership with closures.
+
+Nine point one. Pitfalls with templates.
+
+Definitions in a source file. Other translation units see only the declaration, nothing is instantiated for them, and the link fails with undefined references. Put the definition in the header, or instantiate explicitly.
+
+Template bloat: many argument sets times large bodies. Hoist the type-independent code, and use extern template.
+
+Unconstrained templates: errors deep inside the body. Add a concept.
+
+Forwarding twice: std forward of x may move from x, so using x again reads a moved-from object.
+
+Nine point two. Pitfalls with containers.
+
+Holding iterators, pointers or references across a growth of a vector, or across a rehash of an unordered map.
+
+Move constructors not marked noexcept: vector growth silently copies instead.
+
+Defaulting to list or map for "fast insertion" while traversing to find the insertion point; the pointer chase usually dominates.
+
+Using the index operator of a map to look up a key: it inserts a default value when the key is missing. Use find, or contains.
+
+Treating vector of bool as a container of bool.
+
+Calling remove without erase: the size does not change.
+
+Nine point three. Pitfalls with ownership and closures.
+
+Passing shared pointers by value everywhere: every copy is an atomic increment and later an atomic decrement, and ownership becomes unclear.
+
+Two shared pointers made from one raw pointer: two control blocks, and a double delete. Use make shared, or copy the first shared pointer.
+
+Cycles of shared pointers: the counts never reach 0, which is a leak. Break one edge with a weak pointer.
+
+Capturing by reference in a lambda that outlives the scope, for example one stored in a std function or passed to a thread: a dangling reference.
+
+Stateful predicates passed to algorithms, as in worked example 2.
+
+The deck's closing pitfall box: the STL's complexity guarantees are about operation counts. They say nothing about cache misses or allocations, which often decide real speed.
+
+Checklist for part nine. You should be able to name the four template pitfalls, the six container pitfalls and the five ownership and closure pitfalls, and give the correction for each.
+
+Part ten. In-class exercises.
+
+There are four. Each is read as a question, with a pause, and then the deck's answer.
+
+Exercise 1. A vector of int grows by doubling from capacity 1. You push back 1000 elements. Part a: how many reallocations happen, and what is the final capacity? Part b: how many element moves do they perform in total? Check against the bound n minus 1, times g over g minus 1.
+
+Pause here and answer before you go on.
+
+The answer. Part a: the capacities are 1, 2, 4, and so on up to 1024. That is one first allocation plus 10 reallocations, to 2, 4, and so on up to 1024. The final capacity is 1024, which is exactly the sequence printed on this machine.
+
+Part b: the moves are 1 plus 2 plus 4 and so on up to 512, which sums to 1023. The bound is 999 times 2, which is 1998, and 1023 is below it.
+
+A note. The tempting bound n over g minus 1, which here is 1000, is false: the last reallocation alone moves 512 elements, more than n over g, which is 500. Always check a bound against a concrete case.
+
+Exercise 2. Write the closure class the compiler generates for this: an int n equal to 5, and add n, a lambda that captures n by value, takes an int x, and returns x plus n. What is the size of add n? Can add n convert to a pointer to a function from int to int? What changes if it captures n by reference instead?
+
+Pause here and answer before you go on.
+
+The answer. The closure class has one private member, an int n, captured by copy. It has an explicit constructor taking an int and storing it into n. And it has a call operator, const unless the lambda is declared mutable, that takes an int x and returns x plus n.
+
+Its size is 4, one int. Capturing n by reference makes it 8, an address. A captureless lambda would be 1. All three were observed, list L13, question 10.
+
+No conversion to a function pointer: the closure has state. Only a captureless lambda converts.
+
+Exercise 3. For each case, which of vector, list, map and unordered map keeps a pointer p valid, where p was taken as the address of the element at key or index k, or the address of the element an iterator refers to? Case a: inserting 1000 new elements. Case b: erasing a different element. Justify each answer from the layout, not from memory.
+
+Pause here and answer before you go on.
+
+The answer. Case a: list, map and unordered map keep p valid, because nodes never move; a rehash relinks the nodes, it does not move them. Vector: p is invalid if a reallocation happens, or if the insertions are before p.
+
+Case b: list, map and unordered map keep p valid, because only the erased node is freed. Vector: p stays valid only if the erased element is after p, because the elements after the erasure point shift down.
+
+Exercise 4. Here is a function template twice on class T, with a second, unnamed template parameter whose type is enable if t of is arithmetic v of T, with int and a default of zero. It takes x and returns x plus x. Rewrite it with a C plus plus 20 concept, and say what the caller sees for twice of a std string built from "a", in each version.
+
+Pause here and answer before you go on.
+
+The answer. Define a concept named Arithmetic, for a type T, as is arithmetic v of T. Then write twice with Arithmetic T as its template parameter, taking x and returning x plus x.
+
+Both versions remove the candidate for std string, so the caller sees "no matching function". With enable if, the note talks about a failed substitution in enable if t. With the concept, it says "constraints not satisfied" and names Arithmetic of std string, just as the gcd output did in part three.
+
+Checklist for part ten. You should be able to count the reallocations and moves for 1000 doubling push backs, 10 and 1023, and explain why the bound n over g minus 1 fails. You should be able to write any closure class with its size. You should be able to judge pointer validity for the four containers from their layouts. You should be able to translate enable if into a concept and describe both error messages.
+
+Part eleven. The wrap-up.
+
+This part covers the lab brief, the readings, the self-check questions, the summary and the next class.
+
+Eleven point one. The lab brief.
+
+Lab 13 lives in the lab folder for class 13, templates and the STL. It is an original lab: a small vector of T and N.
+
+Starting from the starter's heap-only small vector, you add a small-buffer optimisation, C plus plus 20 constraints, strong exception safety, and an invalidation table.
+
+It builds with the course's CMake setup on Windows, with MSYS2 g plus plus 15, or on Linux. The targets are the lab's test program and the lab's benchmark program.
+
+You measure size of, allocation counts, push back throughput against vector, deque and list, and template bloat with and without extern template.
+
+The measurable output: the test program all PASS, with exit status 0; 0 allocations for n up to 8; medians of 9 with their spread; and the address and undefined-behaviour sanitizers clean on Linux. The deliverables: the small vector header, the extended tests, and a results file.
+
+Eleven point two. The readings.
+
+Stroustrup, A Tour of C plus plus, second edition, chapters 6 to 13: Templates, Concepts and Generic Programming, and on through Containers, Algorithms and Utilities. This is the main reading.
+
+Meyers, Effective Modern C plus plus: chapter 1, Deducing Types; chapter 2, auto; chapter 3, Moving to Modern C plus plus; chapter 4, Smart Pointers; chapter 6, Lambda Expressions. These are the modern-language chapters.
+
+Meyers, More Effective C plus plus, Items 28 and 29: smart pointers and reference counting.
+
+Alexandrescu, Modern C plus plus Design, chapter 1, Policy-Based Class Design, and chapters 2, 3 and 7: policies.
+
+Sutter, More Exceptional C plus plus, the part titled Generic Programming and the C plus plus Standard Library, Items 1 to 11: the puzzles.
+
+Andrist and Sehr, C plus plus High Performance, second edition, chapters 4, 5, 6, 8 and 10: the cost view.
+
+Stroustrup, TC plus plus PL third edition, chapters 13 and 16 to 19, which are C plus plus 98: the exercises.
+
+Sedgewick, Algorithms in C plus plus, Parts 1 to 4: implement and benchmark the structures.
+
+And the container pages of cppreference: the invalidation rules.
+
+Eleven point three. The self-check questions.
+
+The deck ends with seven self-check questions, the same seven the rules file lists. They are asked, with answers, in the self-test at the end of this narration.
+
+Eleven point four. The summary.
+
+A template is a recipe: each argument set is instantiated into separate code, merged by the linker; the cost is bloat and build time, the gain is inlining.
+
+Concepts state requirements and move errors to the call; if constexpr, SFINAE and tag dispatch are the older tools.
+
+Lambdas are closure classes; templates inline them, while std function erases their type and may allocate.
+
+Container cost is layout: contiguous vector, blocked deque, node-based list, map and unordered map; and invalidation follows from what moves.
+
+Unique pointer is free; shared pointer pays for a control block and atomic counts.
+
+Measure allocations and time with care: the compiler can optimise your instruments away.
+
+Eleven point five. Next class: concurrency one, threads and synchronisation.
+
+Threads share one address space: what a data race is, and why it is undefined behaviour in C 11 and C plus plus 11. Mutexes, condition variables and semaphores; deadlock and how to avoid it. Std thread and std jthread, std mutex, std lock guard and std condition variable: RAII again. And why the shared pointer's counts must be atomic.
+
+To prepare, read CS APP third edition, chapter 12, Concurrent Programming, sections 12.3 to 12.7, as listed in the rules file for class 14.
+
+Checklist for part eleven. You should be able to state the lab's deliverables and measurable targets, name the main reading and what each other reading is for, and repeat the six summary lines.

@@ -1,0 +1,289 @@
+Class 03. Objects in Memory, Pointers and Undefined Behaviour. File 5 of 7: Parts six to eight: the stack, the heap and lifetime; effective type, strict aliasing and restrict; undefined behaviour and its catalogue.
+
+This is one file of the deep listening version of class 03, built from the final class 03 deck, the unit rules file and list L03. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Hexadecimal values are spelled digit by digit after the word hex, and memory layouts are spoken as byte offset, then what is there. Every program output and listing comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, in C 17 mode, where long is 4 bytes; AddressSanitizer, UBSan, MemorySanitizer and Valgrind reports are typical Linux output or quoted from a book. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part six. The stack, the heap and lifetime.
+
+This part covers three frames: the stack and the heap at a glance, dangling pointers to the stack, and the timeline of a heap block. It turns the storage durations of Part three into pictures of memory over time.
+
+Six point one. The stack and the heap at a glance.
+
+The deck's picture, spoken from the top. The frame of main. Below it, the frame of a function f, holding an int n, a char array buf of 8, and an int pointer p, with the stack pointer, r s p, at its bottom edge. Below that, free stack space, into which calls push new frames. Separately, the heap: a 16-byte block, a free region, another block. An arrow runs from f's pointer p to the 16-byte block on the heap.
+
+The deck's notes. The stack holds one frame per active call, created at entry and discarded at return: last in, first out. Automatic objects live there, or only in registers. Allocating a frame is one subtraction from r s p; class 06 shows the instructions. The heap holds blocks with explicit lifetimes, from malloc, calloc or realloc to free, freed in any order. The allocator keeps its metadata next to the blocks; class 09 builds one. And neither area is checked by the hardware at the granularity of C objects: a page is either mapped or not.
+
+That last sentence is the reason this class needs tools. Inside a mapped page, any byte can be read or written by any instruction. buf of 8, the pointer p beside it, the saved return address a little higher up: all are just bytes in the same mapped stack page. Writing buf of 9 does not fault; it overwrites whatever sits there.
+
+Six point two. Dangling pointers to the stack.
+
+First, CS APP's version, section 9.11.8, page 910. A function stack-ref declares a local int val and returns its address.
+
+Then the deck's own version: a function bad that declares a local int x equal to 42 and returns its address. gcc 15.2 printed a warning, "function returns address of local variable", from its return-local-addr warning, which is on by default. And at optimisation level two, the assembly of bad is two instructions: set e a x to zero with an exclusive-or, and return. bad returns a null pointer.
+
+The deck's notes. The frame is gone after return, and the next call reuses its bytes. A later write through the pointer corrupts some other function's frame; CS APP calls the consequences "disastrous and baffling". gcc warns by default and, since the returned value is indeterminate anyway, returns a null pointer: the bug now crashes early instead of corrupting silently. Harder cases escape the warning: storing the address of a local in a global, or in a heap object that outlives the call.
+
+Why is returning null legal? Part three said that at the end of an object's lifetime every pointer to it becomes indeterminate. The caller cannot use the returned value in any defined way, so any value is as good as any other, and gcc picks the one that faults if dereferenced. It is the as-if rule again, working in the programmer's favour for once.
+
+An illustration, not from the book, of what happens at optimisation level zero, where the address is really returned. main calls bad and keeps the pointer q. main then calls an unrelated function g, which declares a local int and sets it to 7. If g's frame occupies the same stack bytes that bad's did, which is likely because both are called from main at the same depth, then g's local lands on the very slot q points to. Reading star q afterwards gives 7, not 42; writing through q corrupts g's state, or whatever function runs there later. Nothing is reported. That is "baffling".
+
+Discussion. Why does C allow taking the address of a local at all, if it can dangle? Because passing addresses of locals down the call chain is safe and essential: a function can pass the address of its local to a callee, as list L03, question 2, does with three doubles, and the local outlives the callee's use. The danger is only upward: an address that outlives its frame. C plus plus has the same problem with references; class 04 shows that RAII does not fix it, but that returning objects by value, made cheap by move semantics, removes the temptation.
+
+Six point three. Heap lifetime: the timeline of a block.
+
+The deck draws a time axis. At one point, p is set to malloc of n: the lifetime of star p begins. Later, free of p: the lifetime ends. Inside the lifetime, two bugs are marked: a read before any write, and an access to p of n, out of bounds. After the lifetime, three more: storing 1 through p, a use after free; calling free of p again, a double free; and testing "if p", reading an indeterminate pointer.
+
+The deck's notes. Inside the lifetime, the errors are spatial, outside the half-open range from p to p plus n, and uninitialised reads: malloc does not zero; calloc does. After free, the errors are temporal. Even reading the value of p is undefined, C 17 section 6.2.4, paragraph 2; set p to null if the variable lives on. realloc may move the block, and then every old pointer into it becomes dangling. And a block that is never freed is a leak: not undefined behaviour, but memory grows until the process dies.
+
+An illustration, not from the book: the realloc trap, as steps. Allocate a block of 4 ints and keep a pointer first to element 0, and a pointer last to element 3. Grow the block to 1000 ints with realloc, storing the result back into the block pointer. If the allocator could not extend the block in place, it allocated a new one, copied the 4 ints, and freed the old block. The block pointer is fine; first and last now point into freed memory. Reading through them is a use after free, and a test like Part ten's sanitizers would report it as such. The fix: keep indices, not pointers, across any call that may reallocate. Class 13 meets the same trap as "iterator invalidation" in the standard vector.
+
+The pitfall of "free, then test": after free of p, the test "if p" seems harmless, but the standard makes the value itself indeterminate. In practice it compiles to a test of the old bits, which are non-null, so the test is useless as well as undefined. The idiom from the rules file: set p to null right after free, if the variable lives on.
+
+Six point four. Think-aloud checks for Part six.
+
+First check. Why did gcc compile bad to "return null" rather than return the real address? Pause here and answer before you go on.
+
+Because the returned pointer is indeterminate the moment the function returns: x's lifetime has ended. No defined use of the value exists, so the compiler may return anything; it chooses null, so that a later dereference faults immediately instead of corrupting another frame.
+
+Second check. Name the bug at each of these moments in a heap block's life: reading an element right after malloc; writing element n of an n-element block; writing element 0 after free. Pause here and answer before you go on.
+
+An uninitialised read, because malloc does not zero. A spatial error, out of bounds by one element, because the valid indices are 0 to n minus 1. A temporal error, use after free.
+
+You should be able to: describe the stack and heap as the deck draws them; say why the hardware cannot catch a write past a local array; explain the dangling-pointer bug, gcc's warning and its null return; and place spatial, uninitialised, temporal and leak bugs on a block's timeline, including the realloc trap.
+
+Part seven. Effective type, strict aliasing and restrict.
+
+This part covers the deck's definition seven, the strict-aliasing frames, type punning done right, and the two restrict frames. It is the part where the type of a pointer, not just its value, changes what the optimiser may do.
+
+Seven point one. Definition seven: effective type, and the aliasing rule.
+
+The definition, C 17 section 6.5, paragraph 6. The effective type of an object, for a given access, is: its declared type, if it has one, so "int x" is an int forever; or, for allocated memory, which has no declared type, the type of the lvalue used for the last store, or the type of the source object copied in with memcpy or memmove, or copied as an array of characters.
+
+The aliasing rule, C 17 section 6.5, paragraph 7. An object may be accessed only through an lvalue of one of four kinds. One: a type compatible with its effective type, possibly qualified with const or volatile. Two: the signed or unsigned variant of that type. Three: an aggregate or union type that contains one of the above among its members. Four: a character type. Every other access is undefined behaviour.
+
+An illustration, not from the book, of effective type on the heap. malloc a block of 4 bytes. Store 1.5 into it through a float pointer: its effective type is now float. Read it through an int pointer: undefined, because int is not compatible with float and is not a character type. Now store 7 into it through an int pointer: its effective type becomes int, and reading it through the int pointer is fine. Finally memcpy 4 bytes from a float variable into it: the effective type becomes float again, because memcpy carries the source's effective type. Allocated memory can change type; declared objects cannot.
+
+Seven point two. Strict aliasing in the optimiser.
+
+The deck's function alias takes an int pointer i and a float pointer f. In order: store 1 through i; store 0.0 through f; return the int through i. The question in the comment: must it reload star i?
+
+The real assembly at optimisation level two, described. Store the constant 1 at the address in r d i. Set e a x to the constant 1: no reload. Store a zero 32-bit pattern at the address in r s i: that is 0.0. Return. The function returns 1 without reading memory again.
+
+The deck's notes. By the rule, a store through a float pointer cannot change an int object, so gcc returns the constant 1. Call alias with the address of an int x and the same address cast to a float pointer, and you get 1, not the bits of 0.0. At optimisation level zero you get 0, because each statement goes to memory and the reload sees the float store, and the bits of 0.0 are all zero. Type-based alias analysis, T B A A, is what lets the compiler keep values in registers across stores through pointers of other types. And the escape hatch is the no-strict-aliasing option; the Linux kernel builds with it.
+
+Seven point three. Why aliasing matters: the compiler's question at every store.
+
+The deck's picture: an object x of 4 bytes, effective type int. An int pointer i points to it: fine. A float pointer f points to it too: marked as an undefined access, a float lvalue on an int. And an unsigned char pointer c points to one of its bytes: marked "always allowed".
+
+The deck's notes. At every store the compiler asks: can this store change that value? If the answer is maybe, it must reload from memory, and it cannot vectorise or reorder freely. Strict aliasing answers no, for different types, for free. For two pointers of the same type the answer stays maybe; that gap is what restrict fills. And character types are the deliberate exception: memcpy, memcmp and the byte printers of class 02 must see every object.
+
+Discussion of strict aliasing.
+
+Why is the assumption needed? Without it, every store through any pointer could change every object whose address has escaped. A loop that sums an int array while storing to a float array would have to reload the int sum after every float store. Strict aliasing lets the compiler keep the sum in a register. Lattner's essay, in the reading list, cites this kind of gain as a reason C is fast.
+
+Why the character exception? Because some code must see raw bytes: copying, hashing, serialising, printing. Without the exception, memcpy itself could not be written in C.
+
+Why the signed and unsigned exception? So that an int and an unsigned int can share an object, which was common practice before the rule existed. Note what is not included: int and long, even when both are 4 bytes, as on Windows, are different types, and accessing one through the other is undefined.
+
+A common confusion: thinking that "char pointer casts are always dangerous". The deck's misconceptions frame says the opposite: character types are the one legal way to look at any object's bytes. The danger is the other direction: reading a char buffer through an int pointer, which the next frame shows.
+
+Seven point four. Type punning done right.
+
+The deck shows three functions compiled for the native Windows calling convention, where the first argument arrives in r c x and a float argument in x m m zero.
+
+The first, read-cast, takes a const char pointer buf and returns the int at buf plus 1, by casting the pointer to an int pointer and dereferencing. The deck marks it "undefined twice". The second, read-memcpy, declares a local int v, memcpys 4 bytes from buf plus 1 into it, and returns v: defined. The third, float-bits, declares a 32-bit unsigned u, memcpys the 4 bytes of its float argument into u, and returns u: defined.
+
+The real assembly. Read-cast: one load of 4 bytes from r c x plus 1, and return. Read-memcpy: the very same single load, and return. Float-bits: one move from x m m zero to e a x, and return.
+
+The deck's notes. Read-cast commits two errors. A misaligned int access, C 17 section 6.3.2.3, paragraph 7, because buf plus 1 is generally not a multiple of 4. And an effective-type violation if buf holds chars, because a char object is read through an int lvalue. Read-memcpy compiles to the same single instruction: x86 tolerates the misalignment, and memcpy tells the compiler so. Defined C, zero cost. A memcpy of a small known size is not a call: float-bits is one register move. In C plus plus 20, use the standard bit-cast to a 32-bit unsigned integer. Unions work for this in C only.
+
+A quirk the deck records: with the Linux calling-convention option, this MinGW gcc kept a real call to memcpy, list L03, question 9. On Linux, where that convention is native, the call is expanded.
+
+An illustration, not from the book: what read-memcpy returns for a buffer holding the bytes 1, 2, 3, 4, 5 and onward. It copies bytes 2, 3, 4, 5, starting at index 1, into v. Little-endian, the first byte is the least significant, so v is hex zero five zero four zero three zero two, which is 84148994. Part eight's catalogue shows the same value printed by the misaligned read of a real program.
+
+Seven point five. Restrict: a promise about same-type pointers.
+
+Two functions. add-two takes two int pointers a and b and a const int pointer x, and adds star x to star a, then star x to star b. add-two-r is identical, but all three parameters are restrict-qualified.
+
+The real assembly of add-two, described. Load star x into e a x. Add it to the int at a. Load star x again. Add it to the int at b. Return. Four memory operations and a reload.
+
+The real assembly of add-two-r. Load star x into e a x. Add it to the int at a. Add the same register to the int at b. Return. The reload is gone.
+
+The deck's notes. In add-two, a and x may point to the same int, so the store to star a may change star x, and gcc reloads it. Restrict, C 17 section 6.7.3.1, says: during the block, an object that is accessed through a restrict pointer and modified is accessed only through that pointer. So the reload disappears. In loops the same promise enables vectorisation, class 16. C plus plus has no restrict; gcc accepts a double-underscore restrict spelling as an extension.
+
+Seven point six. Restrict: the contract and its violation.
+
+The deck's picture: 10 bytes of memory; a source range of 6 bytes starting at byte 0; a destination range starting at byte 3, so bytes 3, 4 and 5 belong to both. The caption: overlap; memcpy is undefined here, memmove is fine.
+
+The deck's notes. The standard library states the contract in its prototypes: memcpy's destination and source parameters are both restrict-qualified, so overlapping ranges are undefined. memmove has no restrict and handles overlap. The compiler does not check the promise: call add-two-r with the address of v, the address of w, and the address of v again, and the result depends on the code generated. The reference is Gustedt, Modern C, section 15.2, Using restrict qualifiers.
+
+Two illustrations, not from the book, computed by the narration's script.
+
+First, add-two-r's violation in numbers. Let v be 1 and w be 10, and call with a pointing to v, b to w, and x to v. Following add-two's code, which reloads: v becomes 1 plus 1, 2; then star x is reloaded and is now 2; w becomes 10 plus 2, 12. Following add-two-r's code, which loads star x once: v becomes 2; w becomes 10 plus the saved 1, 11. Same source, same call, 12 against 11. The restrict promise was false, and the program's meaning went with it.
+
+Second, overlap in a copy. Take a 9-byte buffer holding the letters a to i, and copy the first 6 bytes to position 3. memmove, which copies as if through a temporary buffer, gives a, b, c, a, b, c, d, e, f: the original six letters, shifted. A naive forward byte-by-byte copy, which is one legitimate way to implement memcpy, reads bytes 3 to 5 after it has already overwritten them, and gives a, b, c, a, b, c, a, b, c. Which one memcpy does on overlap is undefined; it may depend on the size, the alignment and the library version.
+
+The key idea, in the deck's words: strict aliasing and restrict are the same deal. You give the compiler a non-overlap fact it cannot prove; it gives you fewer loads. Break the fact and the program is wrong in ways no test at optimisation level zero shows.
+
+Seven point seven. The five foundations for effective type and aliasing.
+
+The formal setup: objects with effective types, accessed through lvalues of some type; pointers that may or may not alias. The conditions: every access uses one of the four permitted lvalue kinds; restrict-qualified pointers do not share a modified object within their block. The assumptions and what each buys: strict aliasing buys "stores through other types do not change this value", hence values in registers and no reloads; restrict buys the same for same-type pointers, hence vectorisation; the character exception buys memcpy and byte inspection. How the results are stated formally: C 17 section 6.5, paragraphs 6 and 7, and section 6.7.3.1, and the memcpy prototype. How they are tested empirically: compare the assembly with and without the promise, as in alias and in add-two against add-two-r; compare outputs at optimisation level zero, level two, and level two with no-strict-aliasing, as worked example 4 does. And note a gap the empirical part will show: no tool in the deck's matrix catches aliasing violations at run time.
+
+Where these results are used later. Class 13 introduces the standard bit-cast for C plus plus. Class 15, on the memory model, extends "may the compiler assume this value did not change" to other threads. Class 16 uses restrict to enable vectorisation and measures the effect.
+
+Seven point eight. Think-aloud checks for Part seven.
+
+First check. An int is accessed through an unsigned int lvalue, through a long lvalue on Windows where long is 4 bytes, and through an unsigned char lvalue. Which accesses are allowed? Pause here and answer before you go on.
+
+The unsigned int access is allowed: it is the unsigned variant of the effective type. The unsigned char access is allowed: character types may access anything. The long access is undefined, even though the sizes match, because long is a different type and not a permitted variant of int.
+
+Second check. In add-two, why can't the compiler skip the reload of star x without the restrict qualifiers? Pause here and answer before you go on.
+
+Because a, b and x are all int pointers, the same type, so strict aliasing gives no answer: a could point to the same int as x, and then the first addition changes star x. Only the restrict promise rules that out.
+
+Third check. Name two defined ways in C to get the bits of a float as a 32-bit unsigned integer, and one way in C plus plus 20. Pause here and answer before you go on.
+
+In C: memcpy the float into a 32-bit unsigned variable; or write the float member of a union and read the integer member. In C plus plus 20: the standard bit-cast. The pointer cast is undefined in both languages.
+
+You should be able to: define effective type for declared and allocated objects; recite the four permitted lvalue kinds; explain why gcc returns 1 from alias at optimisation level two and 0 at level zero; describe correct type punning with memcpy, unions and bit-cast, and what it compiles to; state the restrict contract and show with numbers how violating it changes a result; and explain why memcpy on overlapping ranges is undefined while memmove is not.
+
+Part eight. Undefined behaviour, and how the optimiser exploits it.
+
+This part covers the deck's definition eight, the frame on how an optimiser exploits undefined behaviour, the five catalogue frames, and the taxonomy. Undefined behaviour is abbreviated U B from here on, said as two letters.
+
+Eight point one. Definition eight: undefined behaviour and its relatives.
+
+The deck's table gives three terms from C 17 section 3.4, spoken here term by term, with meaning and example.
+
+Implementation-defined behaviour: unspecified, but each implementation documents its choice. Examples: the size of long, and the result of minus 1 shifted right by 1.
+
+Unspecified behaviour: several allowed outcomes, and no documentation required. Example: the order in which the two calls in "f of nothing, plus g of nothing" are evaluated.
+
+Undefined behaviour: in the standard's words, "behavior for which this document imposes no requirements". Examples: element 5 of an int array of 5, and dereferencing null.
+
+The deck's notes. U B is a property of an execution: indexing a of i is fine for valid i; the program is undefined only on the runs that reach the bad access. On such a run the whole run has no meaning, including what happened before the faulty statement: U B can "travel back in time". And the standard lists the U B cases in its Annex J.2; memory U B is one large family among them.
+
+Illustrations, not from the book, one per term. Implementation-defined: gcc documents that right-shifting a negative signed integer is an arithmetic shift, so minus 1 shifted right by 1 is minus 1 with gcc; another compiler could document a logical shift and give a large positive number, and both would conform. The size of long is 4 with this MinGW gcc and 8 with Linux gcc, each documented. Unspecified: if f prints "f" and g prints "g", the expression may print "fg" or "gf", and the compiler need not tell you which, or even choose the same way twice. Undefined: no rule at all, as every frame of this part shows.
+
+Why distinguish them? Because portable code may depend on implementation-defined behaviour, if it checks, for instance with a static assertion. It may never depend on unspecified order. And it must never execute U B.
+
+Eight point two. How an optimiser exploits U B.
+
+The deck draws four boxes joined by arrows. First box: an operation with a precondition, such as a dereference, an index, or adding 1 to a signed int. Second box: assume the precondition holds, that is, no U B on this path. Third box: derive facts, such as "p is not null", "i is between 0 and N", "no wrap". Fourth box: simplify: delete checks, fold branches, widen loops.
+
+The deck's notes. No compiler pass "looks for U B to punish". Each pass is correct for every defined execution; the facts it uses come from the language rules. Lattner: this is what makes C fast; for example, a signed loop index need not be checked for wrap, so it can become a 64-bit pointer increment. Regehr: treat every operation as having a precondition; U B is a violated precondition. The catalogue that follows pairs each memory precondition with what gcc 15.2 actually did with it.
+
+Eight point three. Catalogue one: out-of-bounds access.
+
+The function exists searches a global int array table of 4 for a value v. Its loop runs i from 0 while i is at most 4, so it compares five elements, and the fifth, table of 4, is past the end. If an element equals v it returns 1; after the loop it returns 0.
+
+The real assembly at optimisation level two: set e a x to 1, and return. The whole function is "return 1".
+
+The deck's reasoning. The precondition: every access lies inside one object. Iteration i equal to 4 would read table of 4: U B. So on every defined run, the loop must have returned 1 during iterations 0 to 3, because reaching iteration 4 is impossible on a defined run. gcc concludes the function always returns 1. No warning came from optimisation level two with all and extra warnings, for this function: the deck says "observed", and the empirical part returns to that false negative. Writes are worse than reads: an out-of-bounds store overwrites a neighbour, which may be another variable, saved registers, the return address, class 06, or allocator metadata, class 09.
+
+This is the clearest example of "time travel", so walk it once more, as a constructed reasoning, not from the book. Suppose v is not in the table. The abstract machine would compare four valid elements, find no match, then reach the read of table of 4. That last step is U B, so the run has no meaning, including the four comparisons before it. The compiled program returns 1 without comparing anything. The fault is in iteration 4, but it erased iterations 0 to 3 as well. Now suppose v is in the table at position 2. The run returns at iteration 2 and never reaches the bad read: it is defined, and returning 1 is correct. The compiler's "always 1" is right for every defined run, and the undefined ones are exactly those where v is absent.
+
+The fix is "i less than 4". The habit: for an array of N, the loop condition is "less than N", never "at most N".
+
+Eight point four. Catalogue two: use after free, double free, use after return.
+
+The deck's program, ub-demo again. A function use-after-free takes an int n, allocates one int, stores n into it, frees it, and returns the int it points to. A function double-free takes an int n, allocates 16 bytes, frees them, and if n is non-zero frees them again.
+
+The real runs at optimisation level two, in Git Bash. use-after-free of 7 printed minus 540252784. double-free of 1 printed "double free returned": nothing happened.
+
+The deck's notes. The precondition: the object is within its lifetime. The read after free returned whatever the allocator had written into the block, not 7. The double free went unnoticed by the Windows C run-time in this run; glibc on Linux often aborts with a message, but not always. And a double free can corrupt the allocator's free lists, a known exploitation primitive, Seacord, Effective C, chapter 6, Avoiding Double-Free Vulnerabilities.
+
+Why "whatever the allocator had written"? Because a free block is not empty memory: the allocator reuses the block's own bytes to link it into its free lists, so the first bytes of a freed block typically hold a pointer or a size. Class 09 builds exactly such an allocator, and then minus 540252784 stops being mysterious: it is part of an allocator's bookkeeping, read as an int.
+
+Eight point five. Catalogue three: reading uninitialised memory.
+
+The function uninit takes an int c. It declares an int x without initialising it; if c is non-zero it sets x to 1; it returns x. So for c equal to 0, it returns an indeterminate value.
+
+The real assembly at optimisation level two: set e a x to 1, and return.
+
+Then a CS APP excerpt, section 9.11.2, page 907, from a matrix-vector product called mat-vec. It allocates the result vector y of n ints with malloc, then for each i and j adds A of i of j times x of j into y of i. The bug: y was never zeroed, so the sums start from whatever the heap held.
+
+The deck's notes. The precondition: an object is written before it is read. The only value ever stored in x is 1, so gcc returns 1 on both paths: the "random garbage" you expected is not even random. In mat-vec, heap memory from malloc is not zeroed; only dot b s s is. Use calloc, or set y of i to zero first. And observed, with the program the deck attributes to list L03: uninit of 0 printed 32758 at optimisation level zero and 1 at level two. Neither is "the" answer.
+
+A small observation the narration's script made, labelled as a guess. 32758 in hex is seven f f six, the same four digits that begin every address in the executable image in Part three's mem-map run. It is plausible that the stack slot of x still held the upper half of an image address left by an earlier call. Plausible, not proven; and the point stands either way: the value is a leftover, not a value.
+
+Why is merging the two paths legal? On the path where c is non-zero, x is 1. On the path where c is zero, reading x is undefined, so any result is allowed, including 1. "Return 1" agrees with every defined execution.
+
+Eight point six. Catalogue four: null and misaligned pointers.
+
+First, the null case. The plain build's assembly of null-deref from motivation two, described: test whether n is zero; if it is, jump to a cold path; otherwise set e a x to 5 and return. The cold path, which gcc places in a separate section and the deck moved inline for display: a load from address 0, then the u d 2 instruction.
+
+The deck's notes. gcc isolates the path that must dereference null and plants a trap there, with its isolate-erroneous-paths-dereference optimisation, which is on at level two. Yet the caller, main, had already folded the call to the constant 5, which is why motivation two printed 5. Both decisions are legal; they were just made in different functions.
+
+Second, the misaligned case. A function misaligned reads an int from a char buffer at offset 1, through a cast pointer, the read-cast pattern of Part seven. The real runs: the plain build, asked for misaligned of 1, printed hex zero five zero four zero three zero two. The trap build died with Illegal instruction.
+
+The deck's notes. x86 loads a misaligned int, and the plain build printed the bytes. The alignment check of the undefined-behaviour sanitizer, which is part of its default set, traps. On other instruction sets, or with SIMD instructions that require alignment, a misaligned access faults. Both cases are U B at the language level, whatever the hardware does.
+
+The printed value matches Part seven's illustration, which the script recomputed: a buffer holding 1, 2, 3, 4, 5 and so on, read from index 1, little-endian, gives the bytes 2, 3, 4, 5 with the 2 least significant: hex zero five zero four zero three zero two, which is 84148994.
+
+Eight point seven. Catalogue five: aliasing violations and signed loop counters.
+
+Two functions. sum-less-or-equal takes a const int pointer a and an int n, and sums a of i into a long long, for i from 0 while i is at most n. The loop deliberately reads n plus 1 elements. And overflow-check takes an int x and returns whether x plus 100 is less than x.
+
+The deck's notes. Aliasing: the alias function of Part seven returned 1, list L03 question 9. Signed counter: "i at most n", with n equal to the largest int, would need i to wrap, which is U B. So gcc computes the end pointer, a plus n plus 1, once, and replaces i by a pointer. Overflow check: x plus 100 less than x is false on every defined run, so overflow-check compiles to "set e a x to zero and return". The unsigned version keeps a comparison, against minus 101.
+
+The real assembly of sum-less-or-equal, described as steps. Test n; if it is negative, jump to a path, not shown, that returns 0. Sign-extend n to 64 bits. Set the sum to zero. Compute the end pointer as a plus 4 n plus 4, that is, a plus n plus 1 elements, with one load-effective-address. Then the loop: load a of i sign-extended to 64 bits; advance the pointer by 4; add to the sum; compare the pointer with the end; repeat if not equal. Return.
+
+Why is the pointer loop legal? With a 32-bit signed counter i, the abstract machine's loop "while i is at most n" would, for n equal to the largest int, run forever, because i can never exceed the largest int; at that point i plus 1 overflows, which is U B. So the compiler may assume the loop runs exactly n plus 1 times, which makes a 64-bit end pointer correct. Without that assumption, it would have to keep a 32-bit counter beside the pointer and handle the wrap. This is Lattner's example from the previous frame, observed.
+
+An illustration, not from the book, of the unsigned version, computed by the script. For a 32-bit unsigned x, x plus 100 wraps modulo 2 to the 32, so "x plus 100 is less than x" is true exactly when x is at least 2 to the 32 minus 100, which is 4294967196. Equivalently, when x is greater than 4294967195. And minus 101, read as a 32-bit unsigned number, is exactly 4294967195. So the comparison against minus 101 that gcc kept is the precise wrap test. With unsigned arithmetic the wrap is defined, so the test means something and must stay.
+
+Another illustration, not from the book, for the arithmetic family. Shifting the int 1 left by 33 is U B, because the count is at least the width, 32. The x86 shift instruction masks its count to the low 5 bits, so the hardware would shift by 33 modulo 32, which is 1, and produce 2. But the hardware's answer is not the language's: the compiler may fold the expression to anything. Dividing the smallest int by minus 1 is U B too, because the true result, 2147483648, does not fit; on x86 the division instruction raises a fault.
+
+Eight point eight. A taxonomy of undefined behaviour.
+
+The deck's table has seven classes, with examples and the tool that catches each at run time. Spoken class by class.
+
+Spatial memory: out-of-bounds reads and writes, buffer overflows, bad pointer arithmetic. Caught by AddressSanitizer; by Valgrind for the heap only.
+
+Temporal memory: use after free, double free, use after scope or return. Caught by AddressSanitizer and by Valgrind.
+
+Uninitialised: reading an indeterminate local or malloc block. Caught by MemorySanitizer, which is clang only, and by Valgrind.
+
+Arithmetic: signed overflow, a shift by at least the width, division by zero, the smallest int divided by minus 1. Caught by the undefined-behaviour sanitizer, UBSan.
+
+Type: strict-aliasing violations and misaligned accesses. UBSan's alignment check catches the second; aliasing mostly not at all.
+
+Pointer: null dereference, invalid comparison or subtraction. UBSan's null check, or a crash.
+
+Concurrency: data races. Caught by ThreadSanitizer, class 14.
+
+And the frame's last line: AddressSanitizer, MemorySanitizer and ThreadSanitizer cannot be combined in one build; AddressSanitizer plus UBSan can.
+
+Why can't the big three be combined? Each one claims a large part of the address space for its own shadow memory, with its own layout, and rewrites every memory access to consult it. Two such schemes in one process would collide. UBSan keeps no shadow memory, only inline checks, so it fits beside any of them.
+
+Eight point nine. Discussion and the five foundations of U B.
+
+Why is "U B never happens" a necessary assumption for an optimiser, rather than a convenience? Take any of the catalogue's examples and try to optimise without it. To fold stack-out-of-bounds to 0, the compiler would need to know what lies past the array, which depends on the frame layout, the caller and the inputs. To delete the null check, it would need to know what the hardware does at address 0, which depends on the operating system. To turn the signed counter into a pointer, it would need to keep the 32-bit wrap. Each optimisation would require knowledge the compiler does not have. The rule lets it reason only about defined executions, which it fully understands.
+
+What breaks without the rule? Speed. Lattner's and Regehr's essays are, in effect, the counterexample: languages and flags that define these cases, such as the wrapping option for signed overflow, or no-strict-aliasing, give up specific optimisations, and the Linux kernel accepts that trade.
+
+The intuition: U B is not a behaviour, it is an absence of a behaviour. The compiler is not "doing something odd" when it sees U B. It is filling a hole in the specification with whatever is cheapest for the defined cases.
+
+Common confusions. One: "U B means the hardware does something odd". The hardware is innocent; the deck's misconceptions frame says so. Two: "the assembly shows what U B does". It shows what one compiler version did with one set of flags. Three: "if it doesn't crash, it's fine". Every catalogue frame printed a plausible number.
+
+A "what if" variation: what if we compile at optimisation level zero? Most of the catalogue changes: exists really reads table of 4, uninit returns stack garbage, alias returns 0. The program is no more correct; the symptoms are just different. That is why the deck's testing protocol runs tests at both levels.
+
+The five foundations. The formal setup: an abstract machine whose operations each carry a precondition. The condition for a defined execution: every precondition holds on every operation it performs. The assumption, and what it buys: that no execution violates a precondition, which buys deleted checks, folded branches, values in registers and widened loop counters. The formal statement: the standard's definition, "behavior for which this document imposes no requirements", applied to executions, with the cases listed in Annex J.2. The empirical side: compare builds at different optimisation levels, read the assembly, and above all instrument the preconditions, which is the job of the sanitizers in Part ten.
+
+Where these results are used later. Class 06 turns out-of-bounds writes on the stack into control-flow hijacking. Class 09 shows how double frees and heap overflows corrupt an allocator. Class 14 adds the concurrency family, data races, and ThreadSanitizer. And class 15 shows the optimiser making the same kind of assumption about memory shared between threads.
+
+Eight point ten. Think-aloud checks for Part eight.
+
+First check. Why does exists compile to "return 1" and not to "return 0"? Pause here and answer before you go on.
+
+Because reaching the end of the loop requires executing iteration 4, which reads table of 4, which is U B. So every defined execution leaves the loop through "return 1" in iterations 0 to 3. "Return 0" is reachable only on undefined executions, so it can be deleted, and once it is, the comparisons do not matter either.
+
+Second check. Which U B in this part would UBSan catch, and which not: the double free, the misaligned read, the uninitialised x, the signed overflow in x plus 100? Pause here and answer before you go on.
+
+UBSan catches the misaligned read, with its alignment check, and the signed overflow. It does not catch the double free, a temporal error, or the uninitialised read, because UBSan tracks no memory state. AddressSanitizer or Valgrind catch the double free; MemorySanitizer or Valgrind the uninitialised read.
+
+Third check. For 32-bit unsigned x, for which values is "x plus 100 is less than x" true? Pause here and answer before you go on.
+
+Exactly when x is at least 4294967196, that is, from 2 to the 32 minus 100 up to the largest value. For those, x plus 100 wraps past zero to a small number. With signed int the same expression is never true on a defined run, which is why gcc deletes it.
+
+You should be able to: distinguish implementation-defined, unspecified and undefined behaviour with an example of each; explain U B as a property of an execution and the "time travel" effect; describe the four-step pipeline by which an optimiser exploits U B; for each catalogue entry, state the precondition, what gcc did, and why it was legal; and recite the taxonomy with the tool for each class.

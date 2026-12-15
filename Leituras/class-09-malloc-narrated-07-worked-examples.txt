@@ -1,0 +1,135 @@
+Class 09. Dynamic Memory Allocation: Writing a malloc. File 7 of 13: Part seven, Worked examples.
+
+Math is spoken, code and assembly are described as the order of operations and never read, and hexadecimal values are spelled in words. Observed numbers come from this course's Windows machine with the MSYS2 mingw64 toolchain and GCC 15.2.
+
+Part seven. Worked examples.
+
+Worked example 1: block sizes and headers. The source is CS APP third edition, Practice Problem 9.6, printed page 885, which is list L09, question 1; the answer is in the book, on page 919.
+
+The problem, as the deck quotes it: "Determine the block sizes and header values that would result from the following sequence of malloc requests. Assumptions: (1) The allocator maintains double-word alignment and uses an implicit free list with the block format from Figure 9.35. (2) Block sizes are rounded up to the nearest multiple of 8 bytes."
+
+The four requests are malloc of 2, malloc of 9, malloc of 15 and malloc of 20. For each, give the block size in decimal bytes and the header in hex.
+
+Figure 9.35 is a 4-byte header, with the size in bits 31 down to 3 and the allocated flag in bit zero, then the payload, then optional padding, and no footer.
+
+Pause here and answer before you go on.
+
+The method: the block size s is 8 times the ceiling of r plus 4, over 8, for a request of r bytes, because there is a 4-byte header and everything rounds up to 8. The header is s or-ed with 1.
+
+Malloc of 2: r plus 4 is 6, which rounds up to a block of 8. The header is 8 or 1, which is hex nine.
+
+Malloc of 9: r plus 4 is 13, which rounds up to 16. The header is hex one one, which is 17.
+
+Malloc of 15: r plus 4 is 19, which rounds up to 24. The header is hex one nine, which is 25.
+
+Malloc of 20: r plus 4 is 24, which is already a multiple of 8, so the block is 24. The header is again hex one nine.
+
+The interpretation. This agrees with the book, page 919. Malloc of 2 occupies an 8-byte block, so 6 of its 8 bytes are overhead. And malloc of 15 and malloc of 20 get the same block size: internal fragmentation is a step function of the request size r.
+
+Worked example 2: minimum block sizes. The sources are CS APP third edition, Practice Problem 9.7, printed page 888, with the answer on page 919; and Homework 9.16, page 915. These are list L09, questions 2 and 3.
+
+The problem, as the deck quotes it: "Determine the minimum block size for each of the following combinations of alignment requirements and block formats. Assumptions: Implicit free list, zero-size payloads are not allowed, and headers and footers are stored in 4-byte words." Homework 9.16 asks the same, with an explicit free list and 4-byte pred and succ pointers in each free block.
+
+The four combinations. One: single-word alignment, 4 bytes; allocated blocks with header and footer; free blocks with header and footer. Two: single-word alignment; allocated blocks with a header but no footer; free blocks with header and footer. Three: double-word alignment, 8 bytes; header and footer in allocated blocks; header and footer in free blocks. Four: double-word alignment; header but no footer in allocated blocks; header and footer in free blocks.
+
+Pause here and answer before you go on.
+
+The method, and its key step: the same bytes are an allocated block at one time and a free block at another. So the minimum block is the maximum of m alloc and m free, each rounded up to the alignment a.
+
+Step one, m alloc: the overhead plus a 1-byte payload. With header and footer, 4 plus 4 plus 1 is 9, rounded up to the alignment: 12 when a is 4, and 16 when a is 8. With a header only, 4 plus 1 is 5, rounded up: 8 for both alignments.
+
+Step two, m free for the implicit list: header plus footer, which is 8.
+
+Step three, m free for the explicit list: header plus pred plus succ plus footer, which is 16.
+
+The answer. For the implicit list, Practice Problem 9.7: combination one, 12; combination two, 8; combination three, 16; combination four, 8. For the explicit list, Homework 9.16: 16 in all four combinations.
+
+The interpretation. Practice Problem 9.7 agrees with the book, page 919. For Homework 9.16, the second edition's instructor's manual prints 20, 16, 24 and 16; list L09, question 3, explains why this class keeps 16: the pointers live inside the old payload. With explicit lists, the free block binds, so dropping the footer from allocated blocks no longer shrinks the minimum block. And on x86-64, with 8-byte words and pointers and 16-byte alignment, 8 plus 8 plus 8 plus 8 rounded up to 16 is 32 bytes.
+
+Worked example 3: first fit versus best fit. This is an original example, built on CS APP section 9.9.7, and it answers the deck's self-check about placement.
+
+The setup uses this class's x86-64 format: 8-byte header and footer, 16-byte alignment, minimum block 32. The heap holds, in address order: used, free 48, used, free 32, used. The program then calls malloc of 16 and then malloc of 32. Does each policy satisfy both requests without growing the heap?
+
+Pause here and answer before you go on.
+
+Step one, the adjusted sizes. Asize of 16 is the maximum of 32 and 16 times the ceiling of 32 over 16, which is 32. Asize of 32 is 16 times the ceiling of 48 over 16, which is 48.
+
+First fit. Malloc of 16 scans from the start, and the 48 block fits first. The remainder, 48 minus 32, is 16, which is less than 32, so there is no split and the whole 48 is handed out. Call it A. The only free block left is the 32. Then malloc of 32 needs 48: no fit, so first fit must extend the heap. The picture after first fit: used, A with 48 bytes of which 16 are wasted, used, free 32, used.
+
+Best fit. Malloc of 16 scans all free blocks, and the smallest that fits is the 32; call it A. Then malloc of 32 takes the 48; call it B. Both succeed. The picture after best fit: used, B in the 48, used, A in the 32, used.
+
+The answer. First fit grows the heap, and wastes 16 bytes inside A; best fit serves both requests from existing free memory. The deck simulated it in a short Python script in the scratch folder: first fit printed FAIL on the second request, and best fit printed ok for both.
+
+The interpretation. First fit spent the large block on a small request. Best fit paid for a full scan to keep the large block intact. But the opposite sequence exists too: best fit can leave many tiny unusable remainders. Neither policy dominates on every workload, which is why allocators are judged on traces.
+
+Worked example 4: a case-four coalesce, word by word. An original example, in the x86-64 format. Before free of C, the heap holds four blocks and the epilogue. Block A, 32 bytes, allocated. Block B, 32 bytes, free, with header hex two zero. Block C, 48 bytes, allocated, with header hex three one. Block D, 64 bytes, free, with header hex four zero. Then the epilogue, size zero, allocated.
+
+What happens on free of C? Pause here and answer before you go on.
+
+Step one: mm free of C writes hex three zero, which is 48 and free, into C's header and footer.
+
+Step two: coalesce reads the previous footer, which is B's, and finds free; it reads the next header, which is D's, and finds free. So this is case four.
+
+Step three: the new size is 32 plus 48 plus 64, which is 144, hex nine zero.
+
+Step four: write hex nine zero into B's header and into D's footer, and return the block pointer of B's payload.
+
+The result: block A, 32 allocated; then one free block B of 144 bytes, with header hex nine zero and footer hex nine zero; then the epilogue.
+
+The check. The heap checker's invariants now hold: B's header equals its footer, no two adjacent free blocks, sizes multiples of 16. C's old header and footer, and D's old header, are still in memory, but now they are just bytes inside B's payload. A program that kept a pointer to C and writes through it corrupts B. The accesses were two tag reads to classify, two size reads, and two writes: constant, as the proposition says.
+
+Worked example 5: breaking simple segregated storage. The source is CS APP third edition, Practice Problem 9.10, printed page 900, list L09, question 6; the answer is on page 921.
+
+The problem, as the deck quotes it: "Describe a reference pattern that results in severe external fragmentation in an allocator based on simple segregated storage."
+
+Pause here and answer before you go on.
+
+The method: find what simple segregated storage never does. It never splits, never coalesces, and never moves memory between classes.
+
+The steps. One: in phase k, for k equal to 1, 2, and so on, allocate many blocks of class k, then free all of them. Two: never request class k again. Three: each phase fills fresh chunks for its own class, and the chunks of earlier phases sit on lists nobody uses.
+
+The deck draws three class lists, each with five blocks. Class 1, freed and idle. Class 2, freed and idle. Class 3, phase three, live.
+
+The answer, which agrees with the book: allocate and free many blocks of one class, then of the next class, never returning to an earlier one.
+
+The interpretation. The peak live payload is one phase's worth, but the heap is the sum over all phases, so utilization falls like 1 divided by the number of phases. A request of a new class may need fresh pages even though almost the whole heap is free. Segregated fits avoid this by splitting, coalescing and moving blocks between classes.
+
+Worked example 6: a debugging allocator. This is an original exercise, list L09, question 11, on Harvard CS 61 Problem Set 1, built on the rules file and CS APP section 9.11.
+
+The problem. Write a debug malloc that takes a size, a file name and a line number, and a debug free that takes a pointer, a file name and a line number, both on top of the system malloc and free. They are used through two macros, MALLOC and FREE, that pass the current source file and line automatically. Four parts. Part a: design the metadata so that the payload stays 16-byte aligned. Part b: report invalid frees and double frees without crashing, and without reading memory already returned to the system allocator. Part c: detect a 1-byte write past the end of a payload. Part d: report leaks at exit.
+
+The deck draws the layout: a metadata block of 48 bytes holding the size, the file, the line, prev and next links, and padding; then the payload of the requested size; then an 8-byte canary. The pointer returned to the user points at the start of the payload.
+
+Pause here and answer before you go on.
+
+The method: membership, not magic. A "magic number" lives in the block itself. After a free, that memory belongs to the system allocator: it may be overwritten, which gives a false alarm, or left intact, which misses a double free; and reading it is already a use after free. For a wild pointer, the address 48 bytes below the pointer may not even be mapped.
+
+So decide before touching the metadata: is the metadata address, one metadata record below p, in the live list?
+
+If not, it is a double free when p is in the quarantine of recently freed pointers, and an invalid free otherwise. A pointer into the middle of a live block is not a list node, so it is invalid.
+
+The canary is 8 bytes of hex C five after the payload, checked on free. Leaks: walk the live list at exit.
+
+A note on the rules file. Its debugging-allocator sketch puts a magic field in the metadata, checked on free to catch wild frees. The deck replaces that with the membership test you just heard, and this narration follows the deck.
+
+The free path, from the course's checked debugging-allocator file. The routine debug free takes the pointer, the file and the line. Step one: if the pointer is null, return. Step two: compute the metadata address one record below the pointer. Step three: before reading anything there, ask whether that address is a node of the live list. If it is not, print the file and line followed by "double free of" or "invalid free of" and the pointer, choosing "double" if the pointer is in the quarantine, and return. Step four: check the eight canary bytes just past the payload, using the size from the metadata; at the first byte that differs, print a boundary-write report naming the pointer and the file and line where it was allocated. Step five: unlink the metadata from the doubly linked live list, updating the head if it was first. Step six: if the quarantine slot at the current position holds an older pointer, really free that oldest one now, through the system free. Step seven: store the new pointer in that slot and advance the position, wrapping around at the quarantine size.
+
+The observed output. The test allocates a with 10 bytes, b with 20 and c with 30; frees a; frees a again; frees the address of a stack variable x; frees b plus 4; writes the character X at index 20 of b, one past its end; frees b; and then runs the leak report. Observed on this machine, with paths shortened and addresses that vary from run to run, the program printed six lines.
+
+Line one: payload alignment modulo 16 is zero.
+
+Line two: at source line 93, double free of a heap address ending in two four seven zero.
+
+Line three: at source line 94, invalid free of a stack address beginning with four one eight eight.
+
+Line four: at source line 95, invalid free of a heap address ending in two four C four. That is b plus 4.
+
+Line five: at source line 97, boundary write past the heap address ending in two four C zero, which is b, allocated at source line 89.
+
+Line six: leak check, at source line 89, an allocated object at the address ending in two five two zero, with size 30. That is c.
+
+The interpretation. Every error is caught and none crashes. The stack address, starting with four one eight eight after its leading zeros, is far from the heap addresses, which start with two three three six zero.
+
+The limit: once the system allocator reuses a freed address, a late double free names a live block and cannot be detected. The quarantine, 64 entries, closes that window for the next 64 frees. That is the same idea as the address sanitizer's quarantine.
+
+Checklist for part seven. You should be able to compute block sizes and headers for Practice Problem 9.6. You should be able to derive the minimum block as the maximum of the allocated and the free requirement, and reproduce both columns of worked example 2. You should be able to show a sequence where first fit grows the heap and best fit does not. You should be able to carry out a case-four coalesce word by word, ending with hex nine zero. You should be able to describe the phase pattern that breaks simple segregated storage, and why utilization falls like one over the number of phases. And you should be able to design a debugging allocator that decides membership before reading metadata, with a canary, a quarantine and a leak report.

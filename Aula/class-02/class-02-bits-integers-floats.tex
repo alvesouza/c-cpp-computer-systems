@@ -5,13 +5,52 @@
 \author{Self-study course}
 \date{}
 
+% caption for real compiler output in this deck
+\newcommand{\realasm}{{\footnotesize gcc 15.2 \texttt{-O2 -mabi=sysv} (MSYS2), directives removed.}}
+\newcommand{\realrun}{{\footnotesize Real output, MSYS2 gcc 15.2 (MinGW-w64), \texttt{-std=c17}.}}
+% one bit cell for bit-layout figures
+\tikzset{bit/.style={draw, minimum width=7mm, minimum height=6mm, font=\ttfamily\footnotesize, inner sep=0pt},
+         wt/.style={font=\tiny, text=gray}}
+% \bitrow{y}{label}{comma-separated bits}: one row of bit cells inside a tikzpicture
+\newcommand{\bitrow}[4][accent!8]{%
+  \node[anchor=east, font=\ttfamily\footnotesize] at (-0.1,#2) {#3};
+  \foreach \b [count=\k from 0] in {#4} \node[bit, fill=#1] at (0.7*\k+0.35,#2) {\b};}
+
 \begin{document}
 
 \frame{\titlepage}
 
+% ==================================================================
+% 1. OPENING
+% ==================================================================
+\begin{frame}{Agenda}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{enumerate}
+  \item Motivation: three ``wrong'' answers and two real vulnerabilities
+  \item Definitions: bit vectors, words, byte order, bit-level operations, the two integer
+        encodings
+  \item Integer theory: conversions, extension, truncation, addition, negation,
+        multiplication, division by $2^k$ --- each stated and proved
+  \item C on top of the hardware: promotions, wrap versus undefined behaviour
+\end{enumerate}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{enumerate}\setcounter{enumi}{4}
+  \item IEEE 754: layout, the three cases, rounding, operations, floating point in C
+  \item Worked examples from list L02 (CS:APP practice problems, Gustedt)
+  \item Empirical side: exhaustive and property tests, trap sanitizers,
+        \texttt{-ffast-math}, excess precision
+  \item Pitfalls, in-class exercises, lab, readings
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
 \begin{frame}{Where this sits}
 \begin{itemize}
   \item \textbf{Previous class (01):} the toolchain, the hardware, and the C abstract machine.
+        We saw gcc fold \texttt{x + 1 > x} to 1 for \texttt{int} but not for \texttt{unsigned}.
   \item \textbf{This class:} what a pattern of bits \emph{means} as an integer or a real
         number, and where C's rules differ from the hardware's.
   \item \textbf{Next class (03):} objects in memory --- sizes, alignment, pointers, and
@@ -25,18 +64,42 @@
 
 \begin{frame}{Learning goals}
 \begin{enumerate}
-  \item Convert between binary, hex and decimal fast; know the LP64 data sizes.
+  \item Convert between binary, hex and decimal fast; know the LP64 and LLP64 data sizes.
   \item Explain byte ordering and read a little-endian memory dump.
   \item Encode and decode unsigned and two's-complement values; predict signed/unsigned
-        conversions, extension and truncation.
+        conversions, extension and truncation --- and \emph{prove} why they work.
   \item Say exactly when integer arithmetic wraps (unsigned) and when it is UB (signed), and
         check for overflow correctly.
   \item Read the shift/\texttt{lea} tricks compilers use for multiply and divide.
   \item Encode and decode IEEE 754 values by hand, including denormals, infinities and NaN;
         explain rounding and non-associativity.
+  \item Test bit-level code: exhaustively on small widths, by properties at full width,
+        and with trapping sanitizers.
 \end{enumerate}
 \end{frame}
 
+\begin{frame}{The toolchain behind every listing in these slides}
+\small
+\begin{itemize}
+  \item Compiler: \textbf{gcc 15.2} from MSYS2, target \textbf{MinGW-w64} (Windows x64).
+        Every program output and assembly listing in this deck was produced on that machine
+        unless it carries the label \emph{simplified} or \emph{typical Linux output}.
+  \item Data model \textbf{LLP64}: \texttt{sizeof(long) == 4}. Where CS:APP uses a 64-bit
+        \texttt{long}, the code here uses \texttt{long long}.
+  \item Assembly listings use \texttt{gcc -O2 -S -mabi=sysv -fno-asynchronous-unwind-tables
+        -masm=att}: \texttt{-mabi=sysv} only switches the calling convention, so arguments
+        arrive in \texttt{\%rdi}, \texttt{\%rsi}, \dots{} as in CS:APP. Directives are removed.
+  \item This MinGW gcc ships no \texttt{libubsan}/\texttt{libasan}: \texttt{-fsanitize=undefined}
+        fails at link time. We use \texttt{-fsanitize-trap=undefined} and \texttt{-ftrapv};
+        UBSan \emph{messages} are shown as typical Linux output, not generated here.
+  \item All programs and the script that computes every number on the slides are kept with
+        the course build files (\texttt{c02/}).
+\end{itemize}
+\end{frame}
+
+% ==================================================================
+% 2. MOTIVATION
+% ==================================================================
 \begin{frame}[fragile]{Motivation: three ``wrong'' answers}
 \begin{columns}[T]
 \begin{column}{0.52\textwidth}
@@ -49,6 +112,13 @@ int main(void) {
     printf("%d\n", big * big);        // UB!
 }
 \end{lstlisting}
+\begin{lstlisting}
+-1 < 0u          -> 0
+0.1 + 0.2 == 0.3 -> 0
+0.1 + 0.2        -> 0.30000000000000004
+big * big        -> -1794967296    (-fwrapv)
+\end{lstlisting}
+\realrun
 \end{column}
 \begin{column}{0.45\textwidth}
 \small
@@ -56,8 +126,9 @@ int main(void) {
   \item \texttt{-1} is converted to \texttt{unsigned}, becoming $2^{32}-1$.
   \item $0.1$, $0.2$, $0.3$ have no exact binary representation; the rounded sum differs
         from the rounded $0.3$ in the last bit.
-  \item $2.5\times10^9$ does not fit in a 32-bit \texttt{int}: signed overflow is undefined.
-        In practice you often see a negative number --- but do not rely on it.
+  \item $50000^2 = 2.5\times10^9$ does not fit in a 32-bit \texttt{int}: signed overflow is
+        undefined. Built with \texttt{-fwrapv} the machine shows $2500000000 - 2^{32}$ ---
+        but without that flag nothing is promised.
 \end{itemize}
 \end{column}
 \end{columns}
@@ -65,13 +136,96 @@ int main(void) {
 language for operating on them.}
 \end{frame}
 
-\begin{frame}{Words, sizes and hexadecimal}
+\begin{frame}[fragile]{Motivation: small errors that add up}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+double s = 0;
+for (int i = 0; i < 10; i++) s += 0.1;
+printf("%.17g %d\n", s, s == 1.0);
+
+float a[10000000];   // every a[i] = 0.1f
+float t = 0;
+for (int i = 0; i < 10000000; i++) t += a[i];
+\end{lstlisting}
+\begin{lstlisting}
+0.99999999999999989 0
+t = 1087937        (true sum of the stored
+                    values: 1000000.0149...)
+\end{lstlisting}
+\realrun
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item Each addition is exact-then-rounded; ten roundings leave $1 - 2^{-53}$ instead of 1.
+  \item A \texttt{float} accumulator of $10^7$ terms is off by about $8.8\%$: once $t$ is large,
+        each $0.1$ is rounded to the spacing of floats near $t$.
+  \item The stored value of \texttt{0.1f} is exactly
+        $0.100000001490116119384765625$.
+  \item Later: with \texttt{-O3 -ffast-math} the same loop printed $975599.125$.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Motivation: when integer bugs became security holes}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+/* CS:APP 2.3.1, Aside (FreeBSD getpeername, 2002) */
+int copy_from_kernel(void *user_dest, int maxlen) {
+    int len = KSIZE < maxlen ? KSIZE : maxlen;
+    memcpy(user_dest, kbuf, len); /* size_t n! */
+    return len;
+}
+/* CS:APP 2.3.5, Aside (Sun XDR library, 2002) */
+void *result = malloc(ele_cnt * ele_size);
+\end{lstlisting}
+{\footnotesize Excerpts quoted from CS:APP3e pp.~122 and 136.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{maxlen} negative $\Rightarrow$ \texttt{len} negative $\Rightarrow$ converted to
+        \texttt{size\_t}, a huge count: \texttt{memcpy} reads kernel memory.
+  \item XDR, 32-bit build: $\texttt{ele\_cnt} = 2^{20}+1$, $\texttt{ele\_size} = 2^{12}$;
+        the product $2^{32} + 4096$ wraps to $4096$ bytes, and the copy loop overruns the buffer.
+  \item CS:APP also tells the Ariane 5 story (p.~163): a 64-bit float converted to a 16-bit
+        signed integer overflowed.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{The bugs are not in the hardware: they are in a programmer's model of the encoding.}
+\end{frame}
+
+% ==================================================================
+% 3. FORMAL SETUP
+% ==================================================================
+\begin{frame}{Definitions (1): bit vectors, words and hexadecimal}
+\small
+\begin{itemize}
+  \item A \textbf{bit vector} of width $w$ is $\vec x = [x_{w-1}, x_{w-2}, \dots, x_0]$ with
+        $x_i \in \{0,1\}$; $x_{w-1}$ is the most significant bit. There are $2^w$ of them.
+  \item A \textbf{byte} is 8 bits; memory is an array of bytes, each with an address.
+  \item A \textbf{word} is the machine's natural integer/pointer width. On x86-64 addresses and
+        general registers are 64 bits (the Intel manuals call 16 bits a ``word'' --- Class 05).
+  \item \textbf{Hexadecimal}: one digit = 4 bits. \texttt{0x3A9F} $=$
+        \texttt{0011\,1010\,1001\,1111}.
+  \item $2^n$ in hex: write $n = i + 4j$, $0 \le i \le 3$; the number is \texttt{0x} followed by
+        digit $2^i$ and $j$ zeros. Example: $2^{11} = 2^3 \cdot 16^2 =$ \texttt{0x800}.
+  \item Landmarks: $2^{10} = 1024 \approx 10^3$; $2^{32} = 4294967296 \approx 4.29\times10^9$;
+        $2^{63} \approx 9.22\times10^{18}$.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Data sizes: two data models}
 \begin{columns}[T]
 \begin{column}{0.45\textwidth}
 \small
 \begin{tabular}{@{}lrr@{}}
 \toprule
-C type & bytes (LP64) & Win64\\
+C type & LP64 & LLP64\\
 \midrule
 \texttt{char} & 1 & 1\\
 \texttt{short} & 2 & 2\\
@@ -85,20 +239,20 @@ pointer, \texttt{size\_t} & 8 & 8\\
 
 \vspace{0.4em}
 \footnotesize Linux/macOS x86-64 are LP64; 64-bit Windows is LLP64.
-Use \texttt{int32\_t}, \texttt{uint64\_t}, \dots{} from \texttt{<stdint.h>} when width matters.
 \end{column}
 \begin{column}{0.52\textwidth}
+\begin{lstlisting}
+char 1 short 2 int 4 long 4 long long 8
+void* 8 size_t 8 float 4 double 8
+long double 16
+\end{lstlisting}
+{\footnotesize \texttt{sizeof} of each type on this machine (MinGW-w64, LLP64).}
 \small
 \begin{itemize}
-  \item One hex digit = 4 bits: \texttt{0xA} = \texttt{1010}, \texttt{0xF} = \texttt{1111}.
-  \item \texttt{0x3A9F} = \texttt{0011 1010 1001 1111}.
-  \item $2^{10} = 1024 \approx 10^3$; $2^{32} \approx 4.29\times10^9$;
-        $2^{63} \approx 9.22\times10^{18}$.
-  \item $2^n$ in hex: write $n = i + 4j$ with $0\le i\le3$; the number is \texttt{0x}
-        followed by digit $2^i$ and $j$ zeros. Example: $2^{11} = 2^3 \cdot 16^2 =$
-        \texttt{0x800}.
-  \item A \emph{word} on x86-64 means 64 bits for addresses and general registers
-        (but the Intel manuals call 16 bits a ``word'' --- Class 05).
+  \item The standard fixes only minimum ranges; the ABI fixes the sizes.
+  \item When width matters use \texttt{int32\_t}, \texttt{uint64\_t}, \dots{} from
+        \texttt{<stdint.h>}, and \texttt{size\_t} for sizes.
+  \item \texttt{long double}: 16 bytes of storage here, holding the x87 80-bit format.
 \end{itemize}
 \end{column}
 \end{columns}
@@ -128,7 +282,69 @@ Use \texttt{int32\_t}, \texttt{uint64\_t}, \dots{} from \texttt{<stdint.h>} when
 \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{Bit-level operations, masks and shifts}
+\begin{frame}[fragile]{Reading real memory: \texttt{show\_bytes}}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}[language=C]
+void show_bytes(const void *p, size_t n) {
+    const unsigned char *b = p;
+    for (size_t i = 0; i < n; ++i)
+        printf(" %.2x", b[i]);
+    putchar('\n');
+}
+int x = 0x01234567;  show_bytes(&x, 4);
+int i = 12345;       show_bytes(&i, 4);
+float f = 12345.0f;  show_bytes(&f, 4);
+int m = -12345;      show_bytes(&m, 4);
+show_bytes("12345", 6);
+\end{lstlisting}
+\end{column}
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}
+ 67 45 23 01
+ 39 30 00 00
+ 00 e4 40 46
+ c7 cf ff ff
+ 31 32 33 34 35 00
+\end{lstlisting}
+\realrun
+\small
+\begin{itemize}
+  \item Lowest address first: little endian.
+  \item $12345 = \texttt{0x3039}$; $-12345$ is \texttt{0xFFFFCFC7}.
+  \item \texttt{float} $12345.0$: another pattern (\texttt{0x4640E400}), decoded later.
+  \item Strings have no byte-order issue: one byte per character, then \texttt{00}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Definitions (2): Boolean algebra on bit vectors}
+\small
+For $\vec a, \vec b$ of width $w$, the operations act \emph{bitwise}:
+$(\vec a \mathbin{\&} \vec b)_i = a_i \wedge b_i$,\;
+$(\vec a \mid \vec b)_i = a_i \vee b_i$,\;
+$(\vec a \mathbin{\hat{}} \vec b)_i = a_i \oplus b_i$,\;
+$(\mathord{\sim}\vec a)_i = \lnot a_i$.
+\begin{center}
+\begin{tikzpicture}[scale=0.8, every node/.style={transform shape}]
+  \bitrow{0}{a}{0,1,1,0,1,0,0,1}
+  \bitrow{-0.65}{b}{0,1,0,1,0,1,0,1}
+  \bitrow[ok!12]{-1.3}{a \& b}{0,1,0,0,0,0,0,1}
+  \bitrow[ok!12]{-1.95}{a | b}{0,1,1,1,1,1,0,1}
+  \bitrow[ok!12]{-2.6}{a \textasciicircum{} b}{0,0,1,1,1,1,0,0}
+  \bitrow[ok!12]{-3.25}{\textasciitilde a}{1,0,0,1,0,1,1,0}
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+  \item Useful identities: $a \mathbin{\hat{}} a = 0$, $a \mathbin{\hat{}} 0 = a$,
+        $(a \mathbin{\hat{}} b) \mathbin{\hat{}} b = a$; \& distributes over $|$ and vice versa.
+  \item A bit vector also encodes a \emph{set}: $\{i : a_i = 1\}$; \& is intersection,
+        $|$ union, \textasciitilde{} complement (CS:APP \S2.1.6).
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Bit-level operations in C: masks}
 \begin{columns}[T]
 \begin{column}{0.5\textwidth}
 \begin{lstlisting}[language=C]
@@ -138,42 +354,147 @@ x | 0xFF;         // 0x89ABCDFF
 x ^ ~0xFFu;       // 0x765432EF
 (x >> 8) & 0xFF;  // 0xCD: byte 1
 x & ~(1u << 3);   // clear bit 3
-(x >> 31) & 1;    // top bit
+(x >> 31) & 1;    // top bit: 1
 \end{lstlisting}
+{\footnotesize Values checked by script.}
 \end{column}
 \begin{column}{0.47\textwidth}
 \small
 \begin{itemize}
-  \item \texttt{\&}, \texttt{|}, \texttt{\textasciicircum}, \texttt{\textasciitilde} act bitwise;
-        \texttt{\&\&}, \texttt{||}, \texttt{!} act on truth values and short-circuit.
-  \item Left shift fills with zeros. Right shift of \textbf{unsigned} is \emph{logical}
-        (zero fill).
-  \item Right shift of a negative \textbf{signed} value: implementation-defined in C
-        (gcc: \emph{arithmetic}, copies the sign bit); arithmetic in C++20.
-  \item Shift count $\ge$ width (or negative) is \textbf{UB}. x86 masks the count to 5 or 6
-        bits, so \texttt{1u << 32} ``gives'' 1 --- or anything else after optimisation.
+  \item A \textbf{mask} selects bits: \texttt{\&} with 1 keeps, with 0 clears;
+        \texttt{|} with 1 sets; \texttt{\textasciicircum} with 1 flips.
+  \item \texttt{\textasciitilde 0xFF} is ``all ones except the low byte'' for \emph{any}
+        width: portable, unlike \texttt{0xFFFFFF00}.
+  \item \texttt{(1u << k) - 1} is a mask of the low $k$ bits ($k < w$).
+  \item Bit $k$ of $x$: \texttt{(x >> k) \& 1}.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Unsigned and two's-complement encodings}
-For a bit vector $\vec x = [x_{w-1}, \dots, x_0]$:
+\begin{frame}{Logical operators and shifts}
+\small
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{itemize}
+  \item \texttt{\&\&}, \texttt{||}, \texttt{!} act on truth values (0 / non-0), yield 0 or 1, and
+        short-circuit: \texttt{p \&\& *p} is safe.
+  \item \texttt{!!x} maps any non-zero to 1; \texttt{!(x \textasciicircum{} y)} tests equality.
+  \item \textbf{Left shift} \texttt{x << k}: drop the top $k$ bits, fill $k$ zeros on the right.
+  \item \textbf{Logical right shift}: fill with zeros (\texttt{unsigned} in C).
+  \item \textbf{Arithmetic right shift}: fill with copies of the top bit (negative signed
+        values on gcc; implementation-defined in C, required in C++20).
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[scale=0.62, every node/.style={transform shape}]
+  \bitrow{0}{x}{1,0,0,1,0,1,0,1}
+  \bitrow[ok!12]{-0.9}{x<<4}{0,1,0,1,0,0,0,0}
+  \bitrow[ok!12]{-1.8}{x>>4 (log.)}{0,0,0,0,1,0,0,1}
+  \bitrow[warn!12]{-2.7}{x>>4 (arith.)}{1,1,1,1,1,0,0,1}
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (0,-3.15) -- (2.8,-3.15)
+    node[midway, below=4pt, font=\footnotesize] {copies of $x_7$};
+\end{tikzpicture}
+
+\vspace{0.3em}
+{\footnotesize Example of CS:APP \S2.1.9 ($w = 8$).}
+\end{column}
+\end{columns}
+\pitfall{Shift count $\ge w$ or negative is \textbf{UB}. Precedence: \texttt{1 << 2 + 3} is
+\texttt{1 << 5}; write parentheses.}
+\end{frame}
+
+\begin{frame}{Definition (3): the unsigned encoding}
+\begin{block}{Definition (CS:APP eq.\ 2.1)}
+For $\vec x = [x_{w-1}, \dots, x_0]$,
 \[
-B2U_w(\vec x) = \sum_{i=0}^{w-1} x_i 2^i,
-\qquad
-B2T_w(\vec x) = -x_{w-1}2^{w-1} + \sum_{i=0}^{w-2} x_i 2^i .
+B2U_w(\vec x) \doteq \sum_{i=0}^{w-1} x_i\, 2^i, \qquad
+\text{range } [0,\; UMax_w], \quad UMax_w = 2^w - 1 .
 \]
+\end{block}
+\begin{center}
+\begin{tikzpicture}[scale=0.85, every node/.style={transform shape}]
+  \bitrow{0}{$\vec x$}{1,1,0,1,1,0,1,1}
+  \foreach \w [count=\k from 0] in {128,64,32,16,8,4,2,1}
+    \node[font=\scriptsize, text=accent] at (0.7*\k+0.35,0.55) {\w};
+  \node[anchor=west, font=\small] at (5.9,0) {$= 128+64+16+8+2+1 = 219$};
+  \node[anchor=west, font=\scriptsize, text=accent] at (5.9,0.55) {weights $2^i$};
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item Each bit contributes its weight $2^i$ or nothing.
+  \item The all-ones vector is $\sum_{i<w} 2^i = 2^w - 1$ (geometric sum).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Definition (4): the two's-complement encoding}
+\begin{block}{Definition (CS:APP eq.\ 2.3)}
+\[
+B2T_w(\vec x) \doteq -x_{w-1}\, 2^{w-1} + \sum_{i=0}^{w-2} x_i\, 2^i, \qquad
+\text{range } [TMin_w,\; TMax_w] = [-2^{w-1},\; 2^{w-1}-1].
+\]
+\end{block}
+\begin{center}
+\begin{tikzpicture}[scale=0.85, every node/.style={transform shape}]
+  \node[bit, fill=warn!20] at (0.35,0) {1};
+  \foreach \b [count=\k from 1] in {1,0,1,1,0,1,1} \node[bit, fill=accent!8] at (0.7*\k+0.35,0) {\b};
+  \node[anchor=east, font=\ttfamily\footnotesize] at (-0.1,0) {$\vec x$};
+  \node[font=\scriptsize, text=warn] at (0.35,0.55) {$-128$};
+  \foreach \w [count=\k from 1] in {64,32,16,8,4,2,1}
+    \node[font=\scriptsize, text=accent] at (0.7*\k+0.35,0.55) {\w};
+  \node[anchor=west, font=\small] at (5.9,0) {$= -128+64+16+8+2+1 = -37$};
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item Same bits as on the previous frame: unsigned $219$, two's complement $-37$;
+        $219 - (-37) = 256 = 2^8$.
+  \item The top bit is the \emph{sign bit}, with \emph{negative} weight $-2^{w-1}$.
+  \item $-1$ is all ones; $TMin$ is \texttt{10\dots0}; $TMax$ is \texttt{01\dots1}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Important numbers}
+\small
+\begin{center}
+\begin{tabular}{@{}rllll@{}}
+\toprule
+$w$ & $UMax_w$ & $TMin_w$ & $TMax_w$ & hex ($UMax$ / $TMin$ / $TMax$)\\
+\midrule
+8  & 255 & $-128$ & 127 & \texttt{FF} / \texttt{80} / \texttt{7F}\\
+16 & 65535 & $-32768$ & 32767 & \texttt{FFFF} / \texttt{8000} / \texttt{7FFF}\\
+32 & 4294967295 & $-2147483648$ & 2147483647 & \texttt{FFFFFFFF} / \texttt{80000000} / \texttt{7FFFFFFF}\\
+64 & $\approx 1.84\times10^{19}$ & $\approx -9.22\times10^{18}$ & $\approx 9.22\times10^{18}$ &
+  \texttt{F\dots F} / \texttt{80\dots0} / \texttt{7F\dots F}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}
+  \item $|TMin| = TMax + 1$: the range is \emph{asymmetric}, because 0 takes one of the
+        non-negative patterns.
+  \item $UMax = 2\,TMax + 1$.
+  \item \texttt{<limits.h>} / \texttt{<stdint.h>}: \texttt{INT\_MIN}, \texttt{INT\_MAX},
+        \texttt{UINT\_MAX}, \texttt{INT64\_MIN}, \dots{} The C standard requires two's complement
+        since C23 (C++ since C++20); signed overflow is still UB.
+  \item Writing $TMin_{32}$ as a literal: \texttt{-2147483647-1} (CS:APP Web Aside DATA:TMIN):
+        \texttt{2147483648} alone does not fit \texttt{int}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Encodings side by side ($w = 8$)}
 \begin{columns}[T]
 \begin{column}{0.5\textwidth}
 \small
 \begin{tabular}{@{}lrr@{}}
 \toprule
-$w=8$ bits & unsigned & two's comp.\\
+bits & $B2U_8$ & $B2T_8$\\
 \midrule
 \texttt{0000 0000} & 0 & 0\\
 \texttt{0111 1111} & 127 & 127 \;($TMax$)\\
 \texttt{1000 0000} & 128 & $-128$ \;($TMin$)\\
+\texttt{1101 1011} & 219 & $-37$\\
 \texttt{1111 1011} & 251 & $-5$\\
 \texttt{1111 1111} & 255 & $-1$\\
 \bottomrule
@@ -182,13 +503,38 @@ $w=8$ bits & unsigned & two's comp.\\
 \begin{column}{0.47\textwidth}
 \small
 \begin{itemize}
-  \item The top bit has \emph{negative} weight $-2^{w-1}$.
-  \item $TMin_w = -2^{w-1}$, $TMax_w = 2^{w-1}-1$: asymmetric, so $-TMin$ overflows.
-  \item $UMax_w = 2^w - 1$; $-1$ is all ones.
-  \item C23 and C++20 \emph{require} two's complement; signed overflow is still UB.
+  \item Patterns with top bit 0 mean the same thing in both encodings.
+  \item Patterns with top bit 1 differ by exactly $2^8 = 256$.
+  \item Other historical encodings (CS:APP Aside, \S2.2.3): ones' complement and
+        sign-magnitude, both with two zeros. Only two's complement makes one adder serve signed
+        and unsigned.
 \end{itemize}
 \end{column}
 \end{columns}
+\end{frame}
+
+% ==================================================================
+% 4. CORE THEORY: INTEGERS
+% ==================================================================
+\begin{frame}{Theorem 1: both encodings are bijections}
+\begin{block}{Theorem (CS:APP \S2.2.2--2.2.3, ``uniqueness'')}
+$B2U_w : \{0,1\}^w \to [0, 2^w - 1]$ and $B2T_w : \{0,1\}^w \to [-2^{w-1}, 2^{w-1}-1]$ are
+bijections. Their inverses are written $U2B_w$ and $T2B_w$.
+\end{block}
+\small
+\textbf{Proof.}
+\begin{enumerate}
+  \item \emph{Into the range.} $0 \le B2U_w(\vec x) \le \sum_{i<w} 2^i = 2^w - 1$.
+        For $B2T_w$: the tail $\sum_{i<w-1} x_i 2^i \in [0, 2^{w-1}-1]$, and the sign term is
+        $0$ or $-2^{w-1}$, so $B2T_w(\vec x) \in [-2^{w-1}, 2^{w-1}-1]$.
+  \item \emph{Injective, $B2U$.} If $\vec x \ne \vec y$, let $j$ be the highest index where they
+        differ, say $x_j = 1, y_j = 0$. Then $B2U(\vec x) - B2U(\vec y) \ge 2^j - \sum_{i<j}2^i = 1$.
+  \item \emph{Injective, $B2T$.} $B2T_w(\vec x) = B2U_w(\vec x) - x_{w-1}2^w$; equal values force
+        equal $x_{w-1}$ (the two ranges for $x_{w-1}=0$ and $1$ are disjoint), then equal $B2U$, so
+        $\vec x = \vec y$ by step 2.
+  \item \emph{Onto.} Domain and range both have $2^w$ elements; an injection between finite sets
+        of equal size is a bijection. $\qquad\blacksquare$
+\end{enumerate}
 \end{frame}
 
 \begin{frame}{The two's-complement wheel ($w = 4$)}
@@ -226,12 +572,92 @@ $w=8$ bits & unsigned & two's comp.\\
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Signed $\leftrightarrow$ unsigned: same bits, new meaning}
+\begin{frame}{Theorem 2: signed $\leftrightarrow$ unsigned conversion}
+\begin{block}{Theorem (CS:APP eqs.\ 2.5, 2.7)}
+Define $T2U_w = B2U_w \circ T2B_w$ and $U2T_w = B2T_w \circ U2B_w$ (same bits, new reading).
+For $TMin_w \le x \le TMax_w$ and $0 \le u \le UMax_w$:
 \[
 T2U_w(x) = \begin{cases} x + 2^w, & x < 0\\ x, & x \ge 0\end{cases}
 \qquad
 U2T_w(u) = \begin{cases} u, & u \le TMax_w\\ u - 2^w, & u > TMax_w\end{cases}
 \]
+\end{block}
+\small
+\textbf{Proof.} Subtract the two definitions for the same $\vec x$:
+\[
+B2U_w(\vec x) - B2T_w(\vec x) = x_{w-1}2^{w-1} - (-x_{w-1}2^{w-1}) = x_{w-1}\, 2^w .
+\]
+So $B2U_w(\vec x) = B2T_w(\vec x) + x_{w-1}2^w$. Put $\vec x = T2B_w(x)$: the sign bit
+$x_{w-1}$ is 1 exactly when $x < 0$, giving $T2U_w$. Put $\vec x = U2B_w(u)$: the top bit is 1
+exactly when $u \ge 2^{w-1}$, i.e.\ $u > TMax_w$, giving $U2T_w$. $\blacksquare$
+
+\vspace{0.3em}
+Examples: $T2U_{16}(-12345) = 53191$ (\texttt{0xCFC7}); $T2U_{32}(-1) = 4294967295$.
+\end{frame}
+
+\begin{frame}{The conversion as a picture}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth, yscale=0.85]
+  \draw[thick] (0,-2) -- (0,2) node[above] {two's comp.};
+  \draw[thick] (3,0) -- (3,4) node[above] {unsigned};
+  \node[left] at (0,2) {$+2^{w-1}$}; \node[left] at (0,0) {0}; \node[left] at (0,-2) {$-2^{w-1}$};
+  \node[right] at (3,4) {$2^w$}; \node[right] at (3,2) {$2^{w-1}$}; \node[right] at (3,0) {0};
+  \fill[ok!25] (-0.1,0) rectangle (0.1,2); \fill[ok!25] (2.9,0) rectangle (3.1,2);
+  \fill[warn!25] (-0.1,-2) rectangle (0.1,0); \fill[warn!25] (2.9,2) rectangle (3.1,4);
+  \draw[->, ok] (0.15,1) -- (2.85,1) node[midway, above] {same};
+  \draw[->, warn] (0.15,-1) -- (2.85,3) node[midway, above, sloped] {$+2^w$};
+\end{tikzpicture}
+
+{\footnotesize After CS:APP Fig.\ 2.17.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item Non-negative values: unchanged.
+  \item Negative values jump up by $2^w$: $-1 \mapsto UMax$, $TMin \mapsto 2^{w-1}$.
+  \item $U2T$ is the inverse picture: the upper half of the unsigned range drops by $2^w$.
+  \item In C, a conversion between same-width signed and unsigned keeps the bits; to unsigned
+        it is \emph{defined} as ``add or subtract $2^w$ until in range'' (C17 6.3.1.3).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{C rules: integer promotion and the usual arithmetic conversions}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+uint8_t a = 200, b = 100;
+unsigned short us = 65535;
+/* T(e): _Generic name of the type of e */
+T(a + b), a + b       // int, 300
+(uint8_t)(a + b)      // 44
+T(us * us)            // int: overflow UB!
+-1 < 0u               // 0 (unsigned)
+-1LL < 0u             // 1 (long long)
+sizeof(int) > -1      // 0
+\end{lstlisting}
+\realrun
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{Integer promotion}: operands narrower than \texttt{int} become \texttt{int} first,
+        so \texttt{uint8\_t} arithmetic happens in \texttt{int}.
+  \item \textbf{Usual arithmetic conversions}: if the unsigned operand's rank is $\ge$ the
+        signed one's, the signed operand converts to unsigned.
+  \item If the signed type can represent every value of the unsigned one (\texttt{long long}
+        vs \texttt{unsigned}), the unsigned operand converts instead.
+  \item \texttt{us * us} is \texttt{int * int} $= 65535^2 > $ \texttt{INT\_MAX}: UB with no
+        signed variable in sight.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Signed and unsigned in C: the classic traps}
 \begin{columns}[T]
 \begin{column}{0.5\textwidth}
 \begin{lstlisting}[language=C]
@@ -240,33 +666,109 @@ for (unsigned i = n-1; i >= 0; i--) // endless
     putchar(s[i]);
 
 if (sizeof(int) > -1) ... // false!
+
+size_t len = ...;
+for (int i = 0; i < len; i++)  // -Wsign-compare
 \end{lstlisting}
 \end{column}
 \begin{column}{0.47\textwidth}
 \small
 \begin{itemize}
-  \item A cast between same-width integers keeps the bits (on two's complement).
-  \item \textbf{Usual arithmetic conversions}: if one operand is unsigned and of rank
-        $\ge$ the other, the signed one is converted to unsigned --- silently.
+  \item A cast between same-width integers keeps the bits.
   \item \texttt{i >= 0} is always true for unsigned \texttt{i}; at \texttt{n == 0},
         \texttt{n - 1} is $UMax$.
-  \item \texttt{-Wextra} warns on signed/unsigned comparison: turn it on.
+  \item \texttt{sizeof} yields \texttt{size\_t}: \texttt{-1} becomes $2^{64}-1$.
+  \item \texttt{-Wextra} (which enables \texttt{-Wsign-compare} in C) warns on signed/unsigned
+        comparisons of variables: turn it on. A constant like \texttt{-1 < 0u} drew no
+        warning here.
+  \item CS:APP \S2.2.8 advice: avoid unsigned except for bit sets, modular arithmetic and
+        sizes.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Extension and truncation}
+\begin{frame}{Theorem 3: zero and sign extension}
+\begin{block}{Theorem (CS:APP \S2.2.6)}
+Let $w < w'$. (a) If $\vec u = [u_{w-1},\dots,u_0]$ and
+$\vec u' = [0,\dots,0,u_{w-1},\dots,u_0]$ ($w'$ bits), then $B2U_{w'}(\vec u') = B2U_w(\vec u)$.
+(b) If $\vec x = [x_{w-1},\dots,x_0]$ and
+$\vec x' = [x_{w-1},\dots,x_{w-1},x_{w-1},\dots,x_0]$, then $B2T_{w'}(\vec x') = B2T_w(\vec x)$.
+\end{block}
+\begin{center}
+\begin{tikzpicture}[scale=0.82, every node/.style={transform shape}]
+  \foreach \b [count=\k from 8] in {1,1,0,1,1,0,1,1} \node[bit, fill=accent!8] at (0.7*\k,0) {\b};
+  \node[anchor=east, font=\footnotesize] at (5.2,0) {$-37$ (8 bits)};
+  \foreach \k in {0,...,7} \node[bit, fill=warn!20] at (0.7*\k,-1.1) {1};
+  \foreach \b [count=\k from 8] in {1,1,0,1,1,0,1,1} \node[bit, fill=accent!8] at (0.7*\k,-1.1) {\b};
+  \node[anchor=east, font=\footnotesize] at (-0.4,-1.1) {$-37$ (16 bits)};
+  \draw[->, warn, thick] (5.6,-0.35) to[out=210, in=30] (4.9,-0.75);
+  \node[font=\footnotesize, text=warn, anchor=south] at (2.45,-0.7) {copies of the sign bit};
+\end{tikzpicture}
+\end{center}
 \small
+x86-64 has both: \texttt{movzbl} zero-extends, \texttt{movsbl}/\texttt{movslq} sign-extend.
+\end{frame}
+
+\begin{frame}{Proof of sign extension}
+\small
+(a) is immediate: the new bits have weight but are 0.
+\medskip
+
+(b) By induction it suffices to add \emph{one} copy of the sign bit: show
+$B2T_{w+1}([x_{w-1}, x_{w-1}, x_{w-2},\dots,x_0]) = B2T_w([x_{w-1}, x_{w-2},\dots,x_0])$.
+\begin{align*}
+B2T_{w+1}(\vec x') &= -x_{w-1}2^{w} + x_{w-1}2^{w-1} + \sum_{i=0}^{w-2} x_i 2^i\\
+&= -x_{w-1}\left(2^{w} - 2^{w-1}\right) + \sum_{i=0}^{w-2} x_i 2^i\\
+&= -x_{w-1}2^{w-1} + \sum_{i=0}^{w-2} x_i 2^i \;=\; B2T_w(\vec x). \qquad\blacksquare
+\end{align*}
+\begin{itemize}
+  \item The new sign bit weighs $-2^w$, the old one now weighs $+2^{w-1}$: together they are
+        worth $-2^{w-1}$, the old sign bit's weight.
+  \item Check: $-37$ in 16 bits is \texttt{0xFFDB}; $-12345$: \texttt{0xCFC7} $\to$
+        \texttt{0xFFFFCFC7}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Theorem 4: truncation}
+\begin{block}{Theorem (CS:APP eqs.\ 2.9, 2.10)}
+Let $\vec x$ have $w$ bits and $\vec x'$ be its low $k$ bits, $k < w$. With $x = B2U_w(\vec x)$
+and $x' = B2U_k(\vec x')$: $\;x' = x \bmod 2^k$. For two's complement,
+$B2T_k(\vec x') = U2T_k\!\left(B2U_w(\vec x) \bmod 2^k\right)$.
+\end{block}
+\small
+\textbf{Proof.} $x = \sum_{i=0}^{w-1} x_i 2^i = \sum_{i=0}^{k-1} x_i 2^i + 2^k\sum_{i=k}^{w-1} x_i 2^{i-k}$.
+The first sum is in $[0, 2^k-1]$ and the second term is a multiple of $2^k$, so the first sum is
+$x \bmod 2^k = x'$. For two's complement, $B2U_w(\vec x) = x + x_{w-1}2^w \equiv x \pmod{2^k}$,
+so the low $k$ bits hold $x \bmod 2^k$ read as unsigned; reading them as two's complement
+applies $U2T_k$. $\blacksquare$
+\begin{itemize}
+  \item \texttt{(unsigned char)300} $= 300 \bmod 256 = 44$.
+  \item \texttt{(short)53191} keeps \texttt{0xCFC7} and reads it as $-12345$.
+  \item In C, converting an out-of-range value to a \emph{signed} type is
+        implementation-defined (gcc: modulo $2^k$, as in the theorem).
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Extension and truncation in C and in the machine}
 \begin{columns}[T]
 \begin{column}{0.5\textwidth}
-\textbf{Widening} (always value-preserving):
-\begin{itemize}
-  \item unsigned $\to$ wider: \emph{zero extension} (x86 \texttt{movzbl}, \texttt{movzwl}).
-  \item signed $\to$ wider: \emph{sign extension}, copy the top bit (\texttt{movsbl},
-        \texttt{movslq}).
-\end{itemize}
-\vspace{0.3em}
+\begin{lstlisting}[language=C]
+int      sext(signed char c)   { return c; }
+unsigned zext(unsigned char c) { return c; }
+\end{lstlisting}
+\begin{lstlisting}
+sext:
+    movsbl  %dil, %eax
+    ret
+zext:
+    movzbl  %dil, %eax
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
 \begin{tabular}{@{}lll@{}}
 \toprule
 value & 16-bit & 32-bit\\
@@ -275,33 +777,415 @@ value & 16-bit & 32-bit\\
 \texttt{ushort} $53191$ & \texttt{CFC7} & \texttt{0000CFC7}\\
 \bottomrule
 \end{tabular}
-\end{column}
-\begin{column}{0.47\textwidth}
-\textbf{Narrowing} keeps the low $k$ bits:
-\[
-x' = x \bmod 2^k \quad (\text{then reinterpret})
-\]
 \begin{itemize}
-  \item \texttt{(short)53191} $= -12345$: bits unchanged, top bit now the sign.
-  \item \texttt{(unsigned char)300} $= 44$ ($300 - 256$): well defined.
-  \item Converting an out-of-range value to a \emph{signed} type is
-        implementation-defined (gcc: modulo).
-  \item Pitfall: \texttt{char c = getchar();} loses \texttt{EOF} or confuses it with
-        byte \texttt{0xFF}.
+  \item Widening is always value-preserving; the \emph{source} type picks the instruction.
+  \item Narrowing is free: use the low register (\texttt{\%al}, \texttt{\%ax}, \texttt{\%eax}).
+  \item \texttt{char c = getchar();} truncates the \texttt{int}: \texttt{EOF} ($-1$) and byte
+        \texttt{0xFF} collide.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Addition: wrap versus undefined behaviour}
+\begin{frame}{Theorem 5: unsigned addition is addition modulo $2^w$}
+\begin{block}{Theorem (CS:APP eq.\ 2.11)}
+Let $x +^u_w y$ be the integer sum truncated to $w$ bits. For $0 \le x, y < 2^w$:
+\[
+x +^u_w y = \begin{cases} x + y, & x + y < 2^w \quad\text{(normal)}\\
+x + y - 2^w, & 2^w \le x + y < 2^{w+1} \quad\text{(overflow)}\end{cases}
+\;=\; (x+y) \bmod 2^w .
+\]
+\end{block}
+\begin{columns}[c]
+\begin{column}{0.45\textwidth}
+\small
+\textbf{Proof.} $0 \le x + y \le 2^{w+1} - 2$ needs at most $w+1$ bits. By Theorem 4, dropping
+bit $w$ leaves $(x+y) \bmod 2^w$; bit $w$ is 0 in the normal case and 1 (worth $2^w$) in the
+overflow case. $\blacksquare$
+
+\vspace{0.3em}
+Example ($w=4$): $9 +^u_4 12 = 21 - 16 = 5$.
+\end{column}
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth, yscale=0.7]
+  \draw[thick] (0,0) -- (0,4) node[above] {$x+y$};
+  \draw[thick] (3,0) -- (3,2) node[above] {$x +^u_w y$};
+  \node[left] at (0,4) {$2^{w+1}$}; \node[left] at (0,2) {$2^w$}; \node[left] at (0,0) {0};
+  \node[right] at (3,2) {$2^w$}; \node[right] at (3,0) {0};
+  \fill[ok!25] (-0.1,0) rectangle (0.1,2); \fill[warn!25] (-0.1,2) rectangle (0.1,4);
+  \draw[->, ok] (0.15,1) -- (2.85,1) node[midway, above] {normal};
+  \draw[->, warn] (0.15,3) -- (2.85,1.4) node[midway, above, sloped] {overflow: $-2^w$};
+\end{tikzpicture}
+
+{\footnotesize After CS:APP Fig.\ 2.22.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Corollary: detecting unsigned overflow}
+\begin{block}{Corollary (CS:APP \S2.3.1)}
+For $0 \le x, y \le UMax_w$ and $s = x +^u_w y$: the addition overflowed $\iff s < x$
+($\iff s < y$).
+\end{block}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\textbf{Proof.} No overflow: $s = x + y \ge x$. Overflow: $s = x + (y - 2^w)$ and
+$y < 2^w$, so $s < x$. $\blacksquare$
+\medskip
+
+\textbf{Unsigned negation} (eq.\ 2.12): $-^u_w x = 0$ for $x = 0$, else $2^w - x$; indeed
+$(x + 2^w - x) \bmod 2^w = 0$. With $+^u_w$, $w$-bit unsigned numbers form an abelian group.
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+bool uadd_ok(unsigned x, unsigned y)
+    { return x + y >= x; }
+\end{lstlisting}
+\begin{lstlisting}
+uadd_ok:
+    addl    %esi, %edi
+    setnc   %al          # no carry out
+    ret
+\end{lstlisting}
+\realasm
+
+\small
+gcc recognises the idiom: the test becomes the carry flag CF of the \texttt{add}.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Theorem 6: two's-complement addition}
+\begin{block}{Theorem (CS:APP eq.\ 2.13)}
+Let $x +^t_w y$ be the integer sum truncated to $w$ bits and read as two's complement. For
+$TMin_w \le x, y \le TMax_w$:
+\vspace{-0.6em}\[
+x +^t_w y = \left\{\begin{array}{lll}
+x + y - 2^w, & 2^{w-1} \le x + y & \text{(positive overflow)}\\
+x + y, & -2^{w-1} \le x + y < 2^{w-1} & \text{(normal)}\\
+x + y + 2^w, & x + y < -2^{w-1} & \text{(negative overflow)}
+\end{array}\right.
+\]
+\end{block}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item Equivalently: $x +^t_w y = U2T_w\big((x+y) \bmod 2^w\big)$.
+  \item Same bits as $+^u_w$: one \texttt{add} for both.
+  \item Overflow needs operands of the same sign.
+\end{itemize}
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, yscale=0.36]
+  \draw[thick] (0,-4) -- (0,4) node[above] {$x+y$};
+  \draw[thick] (2.6,-2) -- (2.6,2) node[above] {$x +^t_w y$};
+  \foreach \y/\l in {4/{+2^w},2/{+2^{w-1}},0/0,-2/{-2^{w-1}},-4/{-2^w}} \node[left] at (0,\y) {$\l$};
+  \fill[warn!25] (-0.1,2) rectangle (0.1,4); \fill[ok!25] (-0.1,-2) rectangle (0.1,2);
+  \fill[warn!25] (-0.1,-4) rectangle (0.1,-2);
+  \draw[->, warn] (0.15,3) -- (2.45,-1) node[pos=0.3, above, sloped] {$-2^w$};
+  \draw[->, ok] (0.15,0.5) -- (2.45,0.5);
+  \draw[->, warn] (0.15,-3) -- (2.45,1) node[pos=0.3, below, sloped] {$+2^w$};
+  \node[right, font=\tiny] at (2.7,-3.5) {after CS:APP Fig.\ 2.24};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Proof of Theorem 6 (1): reduce to modular addition}
+\small
+Since the bit-level operation is the unsigned one, convert, add, convert back
+(CS:APP eq.\ 2.14):
+\[
+x +^t_w y = U2T_w\big(T2U_w(x) +^u_w T2U_w(y)\big).
+\]
+By Theorem 2, $T2U_w(x) = x + x_{w-1}2^w$ and $T2U_w(y) = y + y_{w-1}2^w$. By Theorem 5,
+$+^u_w$ is addition mod $2^w$, so
+\begin{align*}
+x +^t_w y &= U2T_w\big[(x + x_{w-1}2^w + y + y_{w-1}2^w) \bmod 2^w\big]\\
+          &= U2T_w\big[(x + y) \bmod 2^w\big],
+\end{align*}
+because the terms $x_{w-1}2^w$ and $y_{w-1}2^w$ are $\equiv 0 \pmod{2^w}$.
+\medskip
+
+\keyidea{Two's-complement addition \emph{is} modular addition; the only question left is which
+representative of the residue class $U2T_w$ picks.}
+\end{frame}
+
+\begin{frame}{Proof of Theorem 6 (2): four cases}
+\small
+Let $z = x + y \in [-2^w, 2^w - 2]$, $z' = z \bmod 2^w$, $z'' = U2T_w(z')$. Then
+$z'' = x +^t_w y$. Recall $U2T_w(u) = u$ for $u < 2^{w-1}$ and $u - 2^w$ otherwise.
+\begin{enumerate}
+  \item $-2^w \le z < -2^{w-1}$: $z' = z + 2^w \in [0, 2^{w-1})$, so $z'' = z + 2^w$.
+        \textbf{Negative overflow}: two negatives gave a non-negative result.
+  \item $-2^{w-1} \le z < 0$: $z' = z + 2^w \in [2^{w-1}, 2^w)$, so
+        $z'' = z' - 2^w = z$. Normal.
+  \item $0 \le z < 2^{w-1}$: $z' = z$ and $z'' = z$. Normal.
+  \item $2^{w-1} \le z < 2^w$: $z' = z \in [2^{w-1}, 2^w)$, so $z'' = z - 2^w$.
+        \textbf{Positive overflow}: two non-negatives gave a negative result.
+\end{enumerate}
+Cases 2--3 together are the normal case of eq.\ 2.13. $\blacksquare$
+\end{frame}
+
+\begin{frame}{Two's-complement addition, $w = 4$}
+\begin{columns}[T]
+\begin{column}{0.62\textwidth}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}rrrrc@{}}
+\toprule
+$x$ & $y$ & $x+y$ & $x +^t_4 y$ & case\\
+\midrule
+$-8$ \texttt{[1000]} & $-5$ \texttt{[1011]} & $-13$ \texttt{[10011]} & $3$ \texttt{[0011]} & 1\\
+$-8$ \texttt{[1000]} & $-8$ \texttt{[1000]} & $-16$ \texttt{[10000]} & $0$ \texttt{[0000]} & 1\\
+$-8$ \texttt{[1000]} & $5$ \texttt{[0101]} & $-3$ \texttt{[11101]} & $-3$ \texttt{[1101]} & 2\\
+$2$ \texttt{[0010]} & $5$ \texttt{[0101]} & $7$ \texttt{[00111]} & $7$ \texttt{[0111]} & 3\\
+$5$ \texttt{[0101]} & $5$ \texttt{[0101]} & $10$ \texttt{[01010]} & $-6$ \texttt{[1010]} & 4\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3em}
+{\footnotesize Rows of CS:APP Fig.\ 2.25, recomputed by script.}
+\end{column}
+\begin{column}{0.36\textwidth}
+\small
+\begin{itemize}
+  \item The 5-bit column is the exact sum; dropping its top bit gives the 4-bit result.
+  \item Case 1 results are 16 \emph{more} than the integer sum; case 4 results are 16
+        \emph{less}.
+  \item On the wheel: case 4 crosses the green line clockwise, case 1 crosses it
+        counter-clockwise.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Theorem 7: detecting two's-complement overflow}
+\begin{block}{Theorem (CS:APP \S2.3.2)}
+For $TMin_w \le x, y \le TMax_w$ and $s = x +^t_w y$: positive overflow $\iff$ $x > 0$, $y > 0$
+and $s \le 0$; negative overflow $\iff$ $x < 0$, $y < 0$ and $s \ge 0$.
+\end{block}
+\small
+\textbf{Proof.}
+\begin{itemize}
+  \item ($\Rightarrow$, positive) Overflow means $x + y \ge 2^{w-1}$; each is $< 2^{w-1}$, so both
+        are $> 0$. Then $s = x + y - 2^w \le (2^{w-1}-1)\cdot 2 - 2^w = -2 < 0$.
+  \item ($\Leftarrow$, positive) If $x, y > 0$ and there were no overflow, $s = x + y > 0$.
+        So $s \le 0$ forces overflow.
+  \item Negative case symmetric: $x + y < -2^{w-1}$ needs $x, y < 0$, and then
+        $s = x + y + 2^w \ge -2^w + 2^w = 0$; without overflow $s = x + y < 0$. $\blacksquare$
+\end{itemize}
+\pitfall{This rule is about the \emph{machine}. In C, computing \texttt{x + y} to test it is
+already undefined behaviour for \texttt{int}: test \emph{before} adding (worked example 2).}
+\end{frame}
+
+\begin{frame}{Theorem 8: two's-complement negation}
+\begin{block}{Theorem (CS:APP eq.\ 2.15 and Web Aside DATA:TNEG)}
+For $TMin_w \le x \le TMax_w$: $\;-^t_w x = TMin_w$ if $x = TMin_w$, else $-x$.
+At the bit level, $-^t_w x = \mathord{\sim}x +^t_w 1$.
+\end{block}
+\small
+\textbf{Proof.}
+\begin{itemize}
+  \item $x +^t_w (-x) = 0$ for $x > TMin_w$ since $-x$ is representable.
+        For $TMin_w$: $TMin_w + TMin_w = -2^w$, negative overflow, result $-2^w + 2^w = 0$:
+        $TMin_w$ is its own inverse.
+  \item Bits: $x + \mathord{\sim}x$ is all ones (each position adds one 1, no carries), which is
+        $-1$ in two's complement. So $x + (\mathord{\sim}x + 1) \equiv 0 \pmod{2^w}$, hence
+        $\mathord{\sim}x + 1 \equiv -x$. $\blacksquare$
+\end{itemize}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\footnotesize
+\begin{tabular}{@{}lll@{}}
+\toprule
+$x$ & $\mathord{\sim}x$ & $\mathord{\sim}x+1$\\
+\midrule
+\texttt{0101} ($5$) & \texttt{1010} ($-6$) & \texttt{1011} ($-5$)\\
+\texttt{1000} ($-8$) & \texttt{0111} ($7$) & \texttt{1000} ($-8$)\\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.47\textwidth}
+\footnotesize
+In C: \texttt{-INT\_MIN} and \texttt{abs(INT\_MIN)} are signed overflow, so UB.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Theorem 9: multiplication keeps only the low $w$ bits}
+\begin{block}{Theorem (CS:APP eqs.\ 2.16--2.18)}
+$x *^u_w y = (x \cdot y) \bmod 2^w$; \;$x *^t_w y = U2T_w\big((x \cdot y) \bmod 2^w\big)$; and
+$T2B_w(x *^t_w y) = U2B_w(T2U_w(x) *^u_w T2U_w(y))$: \emph{the low $w$ bits of the product are the
+same for both encodings}.
+\end{block}
+\small
+\textbf{Proof of the bit-level equivalence.} Write $x' = T2U_w(x) = x + x_{w-1}2^w$,
+$y' = y + y_{w-1}2^w$. Then
+$x'y' = xy + 2^w(x_{w-1}y + y_{w-1}x) + x_{w-1}y_{w-1}2^{2w} \equiv xy \pmod{2^w}$. $\blacksquare$
+\medskip
+
+\begin{columns}[T]
+\begin{column}{0.58\textwidth}
+\footnotesize
+\begin{tabular}{@{}llll@{}}
+\toprule
+$x$, $y$ ($w=4$) & $x\cdot y$ & unsigned & two's comp.\\
+\midrule
+\texttt{0101}, \texttt{0011} & $15$ & $15$ \texttt{[1111]} & $-1$ \texttt{[1111]}\\
+\texttt{1101}, \texttt{0011} & $-9$ / $39$ & $7$ \texttt{[0111]} & $7$ \texttt{[0111]}\\
+\texttt{0111}, \texttt{0110} & $42$ & $10$ \texttt{[1010]} & $-6$ \texttt{[1010]}\\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.39\textwidth}
+\footnotesize
+The full product needs $2w$ bits; \texttt{imul} keeps the low $w$. Row 2: signed
+$-3\cdot 3$, unsigned $13\cdot 3$ --- same low bits.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Multiplying by constants: shifts and \texttt{lea}}
+\begin{columns}[T]
+\begin{column}{0.46\textwidth}
+\begin{lstlisting}[language=C]
+long long m12(long long x) { return x * 12; }
+int       m14(int x)       { return x * 14; }
+\end{lstlisting}
+\begin{lstlisting}
+m12:
+    leaq   (%rdi,%rdi,2), %rax   # 3x
+    salq   $2, %rax              # 12x
+    ret
+m14:
+    imull  $14, %edi, %eax
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.51\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{Principle} (CS:APP \S2.3.6): \texttt{x << k} computes $x *^u_w 2^k$ and
+        $x *^t_w 2^k$ --- shifting left appends $k$ zeros, i.e.\ multiplies by $2^k$, then
+        truncates.
+  \item $x \cdot 12 = (x + 2x)\cdot 4$: one \texttt{lea}, one shift.
+  \item For $14 = 2^3 + 2^2 + 2^1 = 2^4 - 2^1$ gcc chose a plain \texttt{imul} here: whether
+        shifts win depends on the target's costs. Read the output; do not guess.
+  \item Overflow behaves identically: the shift also keeps only the low $w$ bits.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Theorem 10: right shift divides by $2^k$, rounding down}
+\begin{block}{Theorem (CS:APP \S2.3.7, ``rounding down'')}
+For $0 \le k < w$: logical \texttt{u >> k} $= \lfloor u / 2^k \rfloor$ for unsigned $u$;
+arithmetic \texttt{x >> k} $= \lfloor x / 2^k \rfloor$ for two's-complement $x$.
+\end{block}
+\small
+\textbf{Proof.} Unsigned: $u = 2^k u' + r$ with $u' = B2U_{w-k}([u_{w-1},\dots,u_k])$ and
+$r = B2U_k([u_{k-1},\dots,u_0]) \in [0, 2^k)$, so $u' = \lfloor u/2^k \rfloor$; the logical shift
+produces exactly $u'$ (zeros in front do not change it).
+\medskip
+
+Two's complement: $x = 2^k x' + r$ with $x' = B2T_{w-k}([x_{w-1},\dots,x_k])$ (the high part read
+as signed) and $0 \le r < 2^k$. Hence $x' = \lfloor x/2^k \rfloor$. The arithmetic shift yields
+$[x_{w-1},\dots,x_{w-1},x_{w-1},\dots,x_k]$, the sign extension of $x'$ to $w$ bits, whose value
+is $x'$ by Theorem 3. $\blacksquare$
+\medskip
+
+Example: $-13 = \texttt{1111\,0011}$; \texttt{-13 >> 3} $= \lfloor -1.625 \rfloor = -2$, but C's
+\texttt{-13 / 8} is $-1$ (truncation toward zero).
+\end{frame}
+
+\begin{frame}{Theorem 11: the bias makes the shift round toward zero}
+\begin{block}{Theorem (CS:APP \S2.3.7, ``rounding up'')}
+For two's-complement $x < 0$ and $0 \le k < w$ (with arithmetic right shift):
+\texttt{(x + (1 << k) - 1) >> k} $= \lceil x / 2^k \rceil$, which is C's \texttt{x / (1 << k)}.
+\end{block}
+\small
+\textbf{Proof.} Use the identity $\lceil x/y \rceil = \lfloor (x + y - 1)/y \rfloor$ for integers
+$x$ and $y > 0$: write $x = qy + r$ with $0 \le r < y$. If $r = 0$, both sides are $q$
+($\lfloor q + (y-1)/y \rfloor = q$). If $r > 0$, $\lceil x/y \rceil = q + 1$ and
+$x + y - 1 = (q+1)y + (r - 1)$ with $0 \le r - 1 < y$, so the floor is $q + 1$.
+With $y = 2^k$ and Theorem 10, the shift computes the floor. Since $x < 0$, adding the bias
+$2^k - 1$ cannot overflow. $\blacksquare$
+\medskip
+
+\begin{center}
+\footnotesize
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+$x$, $k$ & \texttt{x >> k} & \texttt{(x + bias) >> k} & C \texttt{x / 2\textasciicircum k}\\
+\midrule
+$-13$, 3 & $-2$ & $-1$ & $-1$\\
+$-12340$, 4 & $-772$ & $-771$ & $-771$\\
+$-16$, 4 & $-1$ & $-1$ & $-1$\\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{frame}
+
+\begin{frame}[fragile]{Division in real compiler output}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+int      div8(int x)       { return x / 8; }
+unsigned udiv8(unsigned x) { return x / 8; }
+int      div7(int x)       { return x / 7; }
+\end{lstlisting}
+\begin{lstlisting}
+div8:
+    testl  %edi, %edi
+    leal   7(%rdi), %eax     # x + 7
+    cmovns %edi, %eax        # x if x >= 0
+    sarl   $3, %eax          # >> 3
+    ret
+udiv8:
+    movl   %edi, %eax
+    shrl   $3, %eax
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}
+div7:
+    movslq %edi, %rax
+    imulq  $-1840700269, %rax, %rax
+    shrq   $32, %rax
+    addl   %edi, %eax
+    sarl   $31, %edi
+    sarl   $2, %eax
+    subl   %edi, %eax
+    ret
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \texttt{div8} is Theorem 11 with a conditional move.
+  \item Not a power of 2: multiply by a ``magic'' constant. Read as unsigned,
+        \texttt{-1840700269} is \texttt{0x92492493} $= \lceil 2^{34}/7 \rceil$ (Hacker's
+        Delight 2e \S10-3--10-4, not CS:APP).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{The C abstract machine: wrap versus undefined behaviour}
 \begin{columns}[T]
 \begin{column}{0.47\textwidth}
 \small
 \begin{itemize}
-  \item Unsigned: $x +^u_w y = (x + y) \bmod 2^w$. Overflow iff the result $< x$.
-  \item Signed (hardware): same bits; overflow iff both operands have the same sign and the
-        result has the other sign.
-  \item Signed (C/C++): overflow is \textbf{UB}, so the compiler may assume it never happens.
+  \item Unsigned arithmetic is \emph{defined} to be modulo $2^w$ (Theorems 5, 9).
+  \item Signed arithmetic in C is integer arithmetic; if the result is not representable
+        the behaviour is \textbf{undefined} --- even though the hardware would compute
+        Theorem 6.
+  \item So the compiler may assume signed overflow never happens.
 \end{itemize}
 \begin{lstlisting}[language=C]
 int gt(int x) { return x + 1 > x; }
@@ -311,7 +1195,7 @@ unsigned ugt(unsigned x)
 \end{column}
 \begin{column}{0.5\textwidth}
 \begin{lstlisting}
-gt:                      # gcc 15.2 -O2, AT&T
+gt:
     movl   $1, %eax      # "always true"
     ret
 ugt:
@@ -320,9 +1204,45 @@ ugt:
     setne  %al
     ret
 \end{lstlisting}
+\realasm
 \small
-The unsigned version must handle wrap-around, so the compiler keeps a comparison: true
-unless \texttt{x == 0xFFFFFFFF}.
+\begin{itemize}
+  \item \texttt{ugt} must handle wrap-around: true unless \texttt{x == 0xFFFFFFFF}.
+  \item Class 01 showed \texttt{gt} folds even at \texttt{-O0}.
+  \item \texttt{-fwrapv} makes signed overflow wrap (defined); \texttt{-ftrapv} makes it abort.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Shifts: the undefined cases}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+__attribute__((noinline))
+unsigned shl(unsigned x, unsigned k)
+    { return x << k; }
+/* k read from the command line */
+printf("1u << %u = %u\n", k, shl(1u, k));
+\end{lstlisting}
+\begin{lstlisting}
+$ ./shiftub        # k = 32
+1u << 32 = 1
+$ ./shiftub 33
+1u << 33 = 2
+\end{lstlisting}
+\realrun
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item C17 6.5.7: a count $\ge$ the width, or negative, is UB.
+  \item x86 \texttt{shl} masks the count to 5 bits (6 for 64-bit operands): $32 \to 0$,
+        $33 \to 1$. That is what we saw --- \emph{this time}.
+  \item With a constant count the optimizer may produce anything.
+  \item Left-shifting a negative value, or shifting a 1 into or past the sign bit
+        (\texttt{1 << 31} for 32-bit \texttt{int}), is UB in C17: write \texttt{1u << 31}.
+\end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
@@ -343,77 +1263,55 @@ bool add_gnu(int a, int b, int *r) { return !__builtin_add_overflow(a, b, r); }
 \begin{itemize}
   \item A test that performs the overflowing operation is itself UB and may be optimised
         away.
-  \item \texttt{ckd\_add}/\texttt{\_\_builtin\_add\_overflow} compile to an \texttt{add} followed by a
-        jump or \texttt{set} on the overflow flag --- cheap and correct.
-  \item Multiplication in sizes: \texttt{malloc(n * sizeof(T))} can wrap; use
-        \texttt{calloc(n, sizeof(T))} or \texttt{ckd\_mul} (CS:APP \S2.3, ``Aside'' on
-        \texttt{XDR}; SCC ch.\ 5).
+  \item \texttt{\_\_builtin\_add\_overflow} compiles to \texttt{addl} then \texttt{setno} (worked
+        example 2): the hardware's overflow flag OF is exactly Theorem 7.
+  \item Sizes: \texttt{malloc(n * sizeof(T))} can wrap (the XDR bug); use
+        \texttt{calloc(n, sizeof(T))} or \texttt{ckd\_mul} / \texttt{\_\_builtin\_mul\_overflow}.
 \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{Multiply and divide by constants}
-\begin{columns}[T]
-\begin{column}{0.46\textwidth}
-\begin{lstlisting}[language=C]
-long m12(long x) { return x * 12; }
-int  div8(int x) { return x / 8;  }
-\end{lstlisting}
-\begin{lstlisting}
-m12:                    # gcc 15.2 -O2
-    leaq  (%rdi,%rdi,2), %rax  # 3x
-    salq  $2, %rax             # 12x
-    ret
-div8:
-    testl %edi, %edi
-    leal  7(%rdi), %eax        # x + 7
-    cmovns %edi, %eax          # x if x >= 0
-    sarl  $3, %eax             # >> 3
-    ret
-\end{lstlisting}
-\end{column}
-\begin{column}{0.51\textwidth}
+% ==================================================================
+% 5. CORE THEORY: FLOATING POINT
+% ==================================================================
+\begin{frame}{Definition (5): fractional binary numbers}
+\begin{block}{Definition (CS:APP eq.\ 2.19)}
+$b_m b_{m-1}\cdots b_1 b_0 . b_{-1} b_{-2} \cdots b_{-n}$ denotes
+$\displaystyle b = \sum_{i=-n}^{m} 2^i\, b_i$.
+\end{block}
 \small
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
 \begin{itemize}
-  \item $x \cdot 12 = (x + 2x)\cdot 4$: one \texttt{lea}, one shift; cheaper than
-        \texttt{imul} on many cores.
-  \item C division truncates toward zero; \texttt{sar} rounds toward $-\infty$.
-  \item For $x < 0$ add the \emph{bias} $2^k - 1$ first:
-        $\lfloor (x + 2^k - 1)/2^k \rfloor = \lceil x/2^k \rceil$.
-  \item Example: $x = -13$: \texttt{-13 >> 3} $= -2$, but $(-13 + 7) \gg 3 = -1 = -13/8$. \checkmark
-  \item Unsigned division by $2^k$ is a single \texttt{shr}.
+  \item $101.11_2 = 4 + 1 + \tfrac12 + \tfrac14 = 5.75$.
+  \item Shifting the binary point left divides by 2: $10.111_2 = 2.875$.
+  \item $0.111\cdots1_2$ ($n$ ones) $= 1 - 2^{-n}$, just below 1.
+  \item Only numbers $x/2^k$ have a finite expansion. $\tfrac15$ and $\tfrac1{10}$ do not:
+        $0.1_{10} = 0.0\overline{0011}_2$.
 \end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+  \foreach \b/\w [count=\k from 0] in {1/4,0/2,1/1,1/\tfrac12,1/\tfrac14} {
+    \pgfmathsetmacro{\xx}{\k*0.9 + (\k > 2 ? 0.3 : 0)}
+    \node[bit, minimum width=8mm, fill=accent!8] at (\xx,0) {\b};
+    \node[font=\scriptsize, text=accent] at (\xx,0.6) {$\w$};
+  }
+  \fill (2.4,-0.3) circle (1.6pt);
+  \node[font=\scriptsize] at (2.4,-0.6) {binary point};
+\end{tikzpicture}
+
+\vspace{0.5em}
+\footnotesize
+\texttt{0.1f} stores $13421773 / 2^{27} = 0.100000001490116119384765625$
+(computed by script).
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Worked bit-level exercise ($w = 8$)}
+\begin{frame}{IEEE 754: the layout}
 \small
-Let \texttt{int8\_t x = -5;} \; \texttt{uint8\_t u = (uint8\_t)x;}. Compute each value and its bits.
-\begin{center}
-\begin{tabular}{@{}lll@{}}
-\toprule
-Expression & Bits & Value\\
-\midrule
-\texttt{x} & \texttt{1111 1011} & $-5$ \quad ($-128 + 123$)\\
-\texttt{u} & \texttt{1111 1011} & $251$ \quad ($-5 + 256$)\\
-\texttt{x >> 1} (arithmetic) & \texttt{1111 1101} & $-3$ \quad ($\lfloor -2.5 \rfloor$)\\
-\texttt{x / 2} & \texttt{1111 1110} & $-2$ \quad (toward zero)\\
-\texttt{u >> 1} (logical) & \texttt{0111 1101} & $125$\\
-\texttt{-x} & \texttt{0000 0101} & $5$ \quad ($\sim x + 1$)\\
-\texttt{x \& 0x0F} & \texttt{0000 1011} & $11$\\
-\texttt{(int8\_t)(x * 64)} & \texttt{1100 0000} & $-64$ \quad ($-320 \bmod 256 = 192$)\\
-\bottomrule
-\end{tabular}
-\end{center}
-Note the last row: \texttt{x * 64} is computed in \texttt{int} ($-320$, no overflow); only the
-conversion back to 8 bits wraps (implementation-defined before C23, modulo in gcc).
-\end{frame}
-
-% ---------------- floating point ----------------
-\begin{frame}{From fractional binary to IEEE 754}
-\small
-Fractional binary: $b_m\dots b_1 b_0.b_{-1}\dots b_{-n} = \sum_i b_i 2^i$.
-\; $101.11_2 = 4 + 1 + \tfrac12 + \tfrac14 = 5.75$. \; $0.1_{10} = 0.0\overline{0011}_2$ (never ends).
+Floating point represents $V = (-1)^s \times M \times 2^E$ with three fields:
 \begin{center}
 \begin{tikzpicture}[font=\footnotesize, f/.style={draw, minimum height=7mm, align=center}]
   \node[f, fill=warn!20, minimum width=6mm, anchor=west] (s) at (0,0) {s};
@@ -421,53 +1319,127 @@ Fractional binary: $b_m\dots b_1 b_0.b_{-1}\dots b_{-n} = \sum_i b_i 2^i$.
   \node[f, fill=ok!15, minimum width=52mm, anchor=west] (m) at (e.east) {frac (23)};
   \node[anchor=east] at (-0.1,0) {\texttt{float}};
   \node[above] at (s.north west) {\tiny 31};
+  \node[above] at (e.north west) {\tiny 30};
+  \node[above] at (m.north west) {\tiny 22};
   \node[above] at (m.north east) {\tiny 0};
   \node[f, fill=warn!20, minimum width=6mm, anchor=west] (s2) at (0,-1.1) {s};
   \node[f, fill=accent!15, minimum width=24mm, anchor=west] (e2) at (s2.east) {exp (11)};
   \node[f, fill=ok!15, minimum width=72mm, anchor=west] (m2) at (e2.east) {frac (52)};
   \node[anchor=east] at (-0.1,-1.1) {\texttt{double}};
   \node[above] at (s2.north west) {\tiny 63};
+  \node[above] at (e2.north west) {\tiny 62};
+  \node[above] at (m2.north west) {\tiny 51};
   \node[above] at (m2.north east) {\tiny 0};
 \end{tikzpicture}
 \end{center}
-\[
-V = (-1)^s \times M \times 2^E, \qquad Bias = 2^{k-1} - 1 \;(127 \text{ for float}, 1023 \text{ for double})
-\]
+\begin{itemize}
+  \item \textbf{Sign} $s$: 1 for negative (also for $-0.0$).
+  \item \textbf{Exponent field} $e = e_{k-1}\cdots e_0$ ($k = 8$ or 11 bits), read unsigned,
+        encodes $E$ with a \textbf{bias} $= 2^{k-1} - 1$: 127 for \texttt{float}, 1023 for
+        \texttt{double}.
+  \item \textbf{Fraction field} $f = 0.f_{n-1}\cdots f_0$ ($n = 23$ or 52 bits) encodes the
+        significand $M$.
+  \item The fields packed this way sort like unsigned integers for non-negative values
+        (CS:APP \S2.4.3): one reason for the biased exponent.
+\end{itemize}
 \end{frame}
 
 \begin{frame}{The three cases of the exponent field}
 \small
-\begin{tabular}{@{}p{0.2\textwidth}p{0.17\textwidth}p{0.23\textwidth}p{0.27\textwidth}@{}}
+\begin{tabular}{@{}p{0.18\textwidth}p{0.17\textwidth}p{0.17\textwidth}p{0.4\textwidth}@{}}
 \toprule
 Case & \texttt{exp} field $e$ & Exponent $E$ & Significand $M$\\
 \midrule
-\textbf{Normalised} & $\ne 0$, $\ne$ all ones & $e - Bias$ & $1.f$ (implied leading 1)\\
-\textbf{Denormalised} & all zeros & $1 - Bias$ & $0.f$ (no implied 1)\\
+\textbf{Normalized} & $\ne 0$, $\ne$ all ones & $e - \mathit{Bias}$ & $1.f$ (implied leading 1)\\
+\textbf{Denormalized} & all zeros & $1 - \mathit{Bias}$ & $0.f$ (no implied 1)\\
 \textbf{Special} & all ones & --- & $f = 0$: $\pm\infty$; \; $f \ne 0$: NaN\\
 \bottomrule
 \end{tabular}
 \vspace{0.6em}
 
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, f/.style={draw, minimum height=5mm, inner sep=1pt}]
+  \foreach \y/\lab/\ex/\fr/\col in {0/normalized/{$\ne 0$ and $\ne$ 1\dots1}/f/accent,
+                                    -0.75/denormalized/{0000\,0000}/f/ok,
+                                    -1.5/{infinity}/{1111\,1111}/{0\dots0}/warn,
+                                    -2.25/{NaN}/{1111\,1111}/{$\ne 0$}/warn} {
+    \node[anchor=east] at (-0.1,\y) {\lab};
+    \node[f, minimum width=5mm, anchor=west] at (0,\y) {s};
+    \node[f, minimum width=26mm, anchor=west, fill=\col!15] at (0.5,\y) {\ex};
+    \node[f, minimum width=46mm, anchor=west] at (3.1,\y) {\fr};
+  }
+\end{tikzpicture}
+\end{center}
+{\footnotesize After CS:APP Fig.\ 2.33 (single precision).}
+\end{frame}
+
+\begin{frame}{Why the denormalized exponent is $1 - \mathit{Bias}$}
+\small
+\begin{itemize}
+  \item Normalized values have $M \ge 1$, so they cannot reach 0: the smallest is $2^{1-\mathit{Bias}}$.
+  \item Denormals ($e = 0$, $M = 0.f$) fill $[0, 2^{1-\mathit{Bias}})$ with \emph{evenly spaced}
+        values: \textbf{gradual underflow}. They also give $+0$ (all bits 0) and $-0$.
+  \item Using $E = 1 - \mathit{Bias}$ (not $-\mathit{Bias}$) makes the step from the largest denormal
+        to the smallest normal equal to the spacing below it.
+\end{itemize}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, x=3.2cm]
+  \draw[->] (0,0) -- (3.75,0);
+  \foreach \v in {0,0.25,0.5,0.75} \fill[ok] (\v,0) circle (2pt);
+  \foreach \v in {1,1.25,1.5,1.75,2,2.5,3,3.5} \fill[accent] (\v,0) circle (2pt);
+  \foreach \v/\l in {0/0,0.5/\tfrac12,1/1,1.5/\tfrac32,2/2,2.5/\tfrac52,3/3,3.5/\tfrac72}
+    \node[below=3pt] at (\v,0) {$\l$};
+  \node[ok, above=4pt] at (0.375,0) {denormalized};
+  \node[accent, above=4pt] at (2.25,0) {normalized};
+  \draw[dashed, gray] (1,-0.1) -- (1,0.35);
+  \node[warn, right] at (3.6,0.25) {$+\infty$ next};
+\end{tikzpicture}
+
+{\footnotesize All non-negative finite values of the 5-bit format of CS:APP Practice Problem 2.47
+(1 sign, $k=2$, $n=2$, bias 1), generated by script; see worked example 4.}
+\end{center}
+\begin{itemize}
+  \item Without denormals, $x - y$ could round to 0 for $x \ne y$; with them, $x \ne y \Rightarrow
+        x - y \ne 0$.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Range and precision, read from the bits}
 \begin{columns}[T]
 \begin{column}{0.56\textwidth}
-\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{lstlisting}
+FLT_TRUE_MIN 0x00000001  1.40129846e-45
+FLT_MIN      0x00800000  1.17549435e-38
+FLT_MAX      0x7F7FFFFF  3.40282347e+38
+FLT_EPSILON  0x34000000  1.1920929e-07
++inf         0x7F800000  inf
+-0.0         0x80000000  -0
+NAN          0x7FC00000  nan
+1.0          0x3F800000  1
+0x3F800001   0x3F800001  1.00000012
+\end{lstlisting}
+\realrun
+\end{column}
+\begin{column}{0.41\textwidth}
+\footnotesize\setlength{\tabcolsep}{3pt}
 \begin{tabular}{@{}lll@{}}
 \toprule
 & \texttt{float} & \texttt{double}\\
 \midrule
-smallest denorm & $2^{-149} \approx 1.4\cdot10^{-45}$ & $2^{-1074}$\\
-smallest normal & $2^{-126} \approx 1.2\cdot10^{-38}$ & $2^{-1022}$\\
-largest finite & $\approx 3.4\cdot10^{38}$ & $\approx 1.8\cdot10^{308}$\\
-epsilon & $2^{-23} \approx 1.19\cdot10^{-7}$ & $2^{-52} \approx 2.2\cdot10^{-16}$\\
+min denorm & $2^{-149}$ & $2^{-1074}$\\
+min normal & $2^{-126}$ & $2^{-1022}$\\
+max & $(2-2^{-23})2^{127}$ & $(2-2^{-52})2^{1023}$\\
+epsilon & $2^{-23}$ & $2^{-52}$\\
 \bottomrule
 \end{tabular}
-\end{column}
-\begin{column}{0.41\textwidth}
-\footnotesize
+
+\vspace{0.4em}
 \begin{itemize}
-  \item Denormals fill the gap around 0 evenly (\emph{gradual underflow}); they give $+0$ and $-0$.
-  \item $E = 1 - Bias$ (not $-Bias$) makes denormal $\to$ normal smooth.
-  \item NaN $\ne$ NaN: \texttt{x != x} is the classic NaN test.
+  \item Min denorm: $e = 0$, $f = 2^{-23}$: $2^{-23}\cdot2^{1-127}$.
+  \item Max: $e = 254$, $f$ all ones.
+  \item Epsilon is the gap above 1.0: \texttt{0x3F800001} $- 1 = 2^{-23}$.
+  \item \texttt{double}: $\approx 4.9\cdot10^{-324}$, $2.2\cdot10^{-308}$, $1.8\cdot10^{308}$,
+        $2.2\cdot10^{-16}$.
 \end{itemize}
 \end{column}
 \end{columns}
@@ -489,14 +1461,73 @@ epsilon & $2^{-23} \approx 1.19\cdot10^{-7}$ & $2^{-52} \approx 2.2\cdot10^{-16}
   \item $E = 130 - 127 = 3$; $M = 1.1001_2 = 1.5625$.
   \item $V = -1.5625 \times 2^3 = -12.5$.
 \end{enumerate}
-\textbf{Check yourself:} encode $-0.375$ and $2^{-130}$ (the second one is denormal).
+Both checked by the bit printer: \texttt{5.75 0x40B80000 s=0 e=129}; \texttt{0xC1480000 s=1
+e=130 value=-12.5}.
 \end{frame}
 
-\begin{frame}{Rounding and why FP addition is not associative}
+\begin{frame}{Integer versus float: the same number, two patterns}
 \small
+CS:APP \S2.4.2 compares $12345$ as \texttt{int} and as \texttt{float}:
+\begin{enumerate}
+  \item $12345 = 11000000111001_2 = 1.1000000111001_2 \times 2^{13}$.
+  \item $e = 13 + 127 = 140 = \texttt{1000 1100}$; $f$ = \texttt{1000000111001} then 10 zeros.
+  \item Pattern: \texttt{0 10001100 10000001110010000000000} $=$ \texttt{0x4640E400}
+        (matches \texttt{show\_bytes}: \texttt{00 e4 40 46}).
+\end{enumerate}
+\begin{center}
+\begin{tikzpicture}[font=\ttfamily\scriptsize, x=0.32cm]
+  \node[anchor=east] at (-0.3,0) {int   0x00003039};
+  \node[anchor=east] at (-0.3,-0.6) {float 0x4640E400};
+  \foreach \b [count=\k from 0] in {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,1,1,1,0,0,1}
+    {\pgfmathtruncatemacro{\hl}{\k>18}\ifnum\hl=1 \def\cc{ok!20}\else\def\cc{white}\fi
+     \node[draw, minimum width=0.32cm, minimum height=4mm, inner sep=0pt, fill=\cc] at (\k,0) {\b};}
+  \foreach \b [count=\k from 0] in {0,1,0,0,0,1,1,0,0,1,0,0,0,0,0,0,1,1,1,0,0,1,0,0,0,0,0,0,0,0,0,0}
+    {\pgfmathtruncatemacro{\hl}{and(\k>8,\k<22)}\ifnum\hl=1 \def\cc{ok!20}\else\def\cc{white}\fi
+     \node[draw, minimum width=0.32cm, minimum height=4mm, inner sep=0pt, fill=\cc] at (\k,-0.6) {\b};}
+\end{tikzpicture}
+\end{center}
+The low 13 bits of the integer (below its leading 1) reappear as the top of the fraction field:
+normalizing just moves the binary point.
+\end{frame}
+
+\begin{frame}{Rounding: the four IEEE modes}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Mode & 1.40 & 1.60 & 1.50 & 2.50 & $-1.50$\\
+\midrule
+to nearest even & 1 & 2 & 2 & 2 & $-2$\\
+toward zero & 1 & 1 & 1 & 2 & $-1$\\
+round down & 1 & 1 & 1 & 2 & $-2$\\
+round up & 2 & 2 & 2 & 3 & $-1$\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3em}
+{\footnotesize Values of CS:APP Fig.\ 2.37, regenerated with \texttt{fesetround} and
+\texttt{nearbyint} (gcc 15.2, \texttt{-frounding-math}).}
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\begin{itemize}
+  \item Default: round to nearest, \textbf{ties to even}.
+  \item The directed modes give bounds: interval arithmetic uses down and up.
+  \item Change it with \texttt{fesetround} from \texttt{<fenv.h>}; tell gcc with
+        \texttt{-frounding-math}, or it may fold constants in the default mode.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{Every IEEE operation is defined as: compute the exact real result, then round it to
+the format in the current mode.}
+\end{frame}
+
+\begin{frame}{Round to even on binary fractions}
 \begin{columns}[T]
 \begin{column}{0.5\textwidth}
-\textbf{Round-to-nearest, ties-to-even} (the default mode). Round to 2 fraction bits:
+\small
+Round to 2 fraction bits:
 \vspace{0.3em}
 
 \begin{tabular}{@{}lll@{}}
@@ -510,24 +1541,65 @@ Value & Rounded & Why\\
 \bottomrule
 \end{tabular}
 
-\vspace{0.4em}
-Ties-to-even avoids the statistical upward bias of ``round half up''.
+\vspace{0.3em}
+{\footnotesize Checked: $1.09375 \to 1.00$, $1.21875 \to 1.25$, $1.375 \to 1.5$,
+$1.625 \to 1.5$.}
 \end{column}
 \begin{column}{0.47\textwidth}
-\textbf{Consequences}
+\small
 \begin{itemize}
-  \item Each operation is exact-then-rounded: $x \oplus y = \mathrm{round}(x + y)$.
-  \item In \texttt{float}: $(3.14 + 10^{10}) - 10^{10} = 0$ but
-        $3.14 + (10^{10} - 10^{10}) = 3.14$.
-  \item So compilers \emph{may not} reassociate FP sums (no vectorised reduction) unless you
-        allow it (\texttt{-ffast-math}, \texttt{-fassociative-math}).
-  \item Summing many small terms into a big one loses them: sort, or use Kahan summation.
+  \item A \textbf{tie} is a bit pattern \texttt{XX\dots X.YY\dots Y100\dots}: exactly halfway.
+  \item Ties go to the neighbour whose last kept bit is 0.
+  \item Over many values, half the ties go up and half down: no statistical bias, unlike
+        ``round half up''.
+\end{itemize}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, x=4cm]
+  \draw (0,0) -- (1,0);
+  \foreach \v/\l in {0/1.01,0.5/{1.011 (tie)},1/1.10} { \draw (\v,-0.08) -- (\v,0.08); \node[below] at (\v,-0.08) {\texttt{\l}}; }
+  \draw[->, ok, thick] (0.5,0.15) to[bend left=30] (0.97,0.15);
+  \node[ok, above] at (0.75,0.3) {to even};
+\end{tikzpicture}
+\end{center}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Floating-point operations: what algebra survives}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+Define $x \oplus y = \mathrm{Round}(x + y)$, $x \otimes y = \mathrm{Round}(x \cdot y)$.
+\begin{itemize}
+  \item \textbf{Commutative}: yes, since $x + y = y + x$ before rounding.
+  \item \textbf{Associative}: no. \texttt{float}:
+        $(3.14 \oplus 10^{10}) \oplus (-10^{10}) = 0$, but
+        $3.14 \oplus (10^{10} \oplus (-10^{10})) = 3.14$.
+  \item $\otimes$ not associative: $(10^{20} \otimes 10^{20}) \otimes 10^{-20} = +\infty$,
+        $10^{20} \otimes (10^{20} \otimes 10^{-20}) = 10^{20}$.
+  \item \textbf{Monotonic}: $a \ge b \Rightarrow x \oplus a \ge x \oplus b$ (not NaN).
+        Integer arithmetic lacks this.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}
+float: (3.14+1e10)-1e10 = 0
+       3.14+(1e10-1e10) = 3.14
+float: (1e20*1e20)*1e-20 = inf
+       1e20*(1e20*1e-20) = 1e+20
+\end{lstlisting}
+\realrun
+\small
+\begin{itemize}
+  \item Inverses: $x \oplus (-x) = 0$ for finite $x$; $\infty - \infty$ is NaN.
+  \item Consequence: the compiler must not reassociate float sums (no vectorized reduction)
+        unless allowed --- \texttt{-ffast-math} (empirical side).
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Floating point in C}
+\begin{frame}[fragile]{Floating point in C: conversions}
 \begin{columns}[T]
 \begin{column}{0.47\textwidth}
 \begin{lstlisting}[language=C]
@@ -539,48 +1611,1040 @@ double d = 0.1 + 0.2; // 0.30000000000000004
 if (fabs(d - 0.3) < 1e-12) // tolerance
     ...
 \end{lstlisting}
+{\footnotesize Next float after $2^{24}$ is $16777218$ (observed with \texttt{nextafterf}).}
 \end{column}
 \begin{column}{0.5\textwidth}
 \small
 \begin{itemize}
   \item \texttt{int}$\to$\texttt{float} may round ($24$-bit significand);
-        \texttt{int}$\to$\texttt{double} is exact.
+        \texttt{int}$\to$\texttt{double} is exact (CS:APP \S2.4.6).
+  \item \texttt{double}$\to$\texttt{float} may overflow to $\pm\infty$ or round.
   \item FP$\to$integer truncates toward zero; out of range is UB (x86
         \texttt{cvttsd2si} returns \texttt{0x80000000}, but do not rely on it).
   \item x86-64 does FP in SSE registers \texttt{\%xmm0}--\texttt{\%xmm15}
         (CS:APP \S3.11).
-  \item \texttt{-ffast-math} breaks NaN/infinity handling and IEEE rounding guarantees:
-        opt-in per file, never by default.
-  \item Choose the tolerance from the problem's scale (relative error), not a magic
+  \item Choose a tolerance from the problem's scale (relative error), not a magic
         \texttt{1e-9}.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Pitfalls}
+\begin{frame}[fragile]{Special values: zeros, infinities, NaN}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}
+nan == nan: 0, nan != nan: 1, +0 == -0: 1
+1/+0 = inf, 1/-0 = -inf
+\end{lstlisting}
+\realrun
+\small
+\begin{itemize}
+  \item $+0$ and $-0$ compare equal but are different bit patterns; dividing by them shows
+        the sign.
+  \item Any comparison with NaN is false except \texttt{!=}: \texttt{x != x} is the classic
+        NaN test (\texttt{isnan} is clearer).
+\end{itemize}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item $\pm\infty$ comes from overflow and from $x/0$ with $x \ne 0$; it propagates
+        sensibly ($\infty + 1 = \infty$).
+  \item NaN comes from $0/0$, $\infty - \infty$, $\sqrt{-1}$; it propagates through every
+        arithmetic operation.
+  \item Bit-level equality and \texttt{==} differ in exactly two places: $\pm 0$ and NaN.
+  \item Never read the bits through \texttt{*(uint32\_t *)\&f}: a strict-aliasing violation.
+        Use \texttt{memcpy} (frame ``Printing bit patterns'') or C++20 \texttt{std::bit\_cast}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 6. WORKED EXAMPLES
+% ==================================================================
+\begin{frame}[fragile]{Worked example 1: extracting a byte --- problem}
+{\footnotesize Source: CS:APP3e Practice Problem 2.23, \S2.2.6, p.~116 (solution p.~186) ---
+list L02, Q4.}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+int fun1(unsigned word) {
+    return (int) ((word << 24) >> 24);
+}
+
+int fun2(unsigned word) {
+    return ((int) word << 24) >> 24;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.52\textwidth}
+\small
+32-bit program, two's complement, right shifts of signed values arithmetic and of unsigned values
+logical.
+\begin{enumerate}[A.]
+  \item Fill in \texttt{fun1(w)} and \texttt{fun2(w)} for \texttt{w} $=$ \texttt{0x00000076},
+        \texttt{0x87654321}, \texttt{0x000000C9}, \texttt{0xEDCBA987}.
+  \item Describe in words the useful computation each function performs.
+\end{enumerate}
+\textbf{Method.} Track the low byte through each shift; decide for every right shift whether it
+is logical or arithmetic (Theorem 10).
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 1: steps}
+\small
+\begin{enumerate}
+  \item \texttt{word << 24} keeps only the low byte, now in bits 24--31.
+  \item \texttt{fun1}: the shift back is on an \texttt{unsigned} --- logical, zeros come in. Result:
+        the low byte zero-extended.
+  \item \texttt{fun2}: the value is converted to \texttt{int} first, so the right shift is
+        arithmetic --- copies of bit 7 of the byte come in. Result: the low byte sign-extended
+        (Theorem 3).
+\end{enumerate}
+\begin{center}
+\begin{tikzpicture}[scale=0.62, every node/.style={transform shape}]
+  \foreach \b [count=\k from 0] in {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,1,0,0,1}
+    \node[draw, minimum width=4.4mm, minimum height=5mm, inner sep=0pt, font=\ttfamily\scriptsize] at (0.44*\k,0) {\b};
+  \node[anchor=east, font=\footnotesize] at (-0.3,0) {\texttt{0x000000C9}};
+  \foreach \b [count=\k from 0] in {1,1,0,0,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+    \node[draw, minimum width=4.4mm, minimum height=5mm, inner sep=0pt, font=\ttfamily\scriptsize] at (0.44*\k,-0.8) {\b};
+  \node[anchor=east, font=\footnotesize] at (-0.3,-0.8) {\texttt{<< 24}};
+  \foreach \k in {0,...,23} \node[draw, minimum width=4.4mm, minimum height=5mm, inner sep=0pt, font=\ttfamily\scriptsize, fill=ok!20] at (0.44*\k,-1.6) {0};
+  \foreach \b [count=\k from 24] in {1,1,0,0,1,0,0,1}
+    \node[draw, minimum width=4.4mm, minimum height=5mm, inner sep=0pt, font=\ttfamily\scriptsize] at (0.44*\k,-1.6) {\b};
+  \node[anchor=east, font=\footnotesize] at (-0.3,-1.6) {fun1: \texttt{>> 24} logical};
+  \foreach \k in {0,...,23} \node[draw, minimum width=4.4mm, minimum height=5mm, inner sep=0pt, font=\ttfamily\scriptsize, fill=warn!20] at (0.44*\k,-2.4) {1};
+  \foreach \b [count=\k from 24] in {1,1,0,0,1,0,0,1}
+    \node[draw, minimum width=4.4mm, minimum height=5mm, inner sep=0pt, font=\ttfamily\scriptsize] at (0.44*\k,-2.4) {\b};
+  \node[anchor=east, font=\footnotesize] at (-0.3,-2.4) {fun2: \texttt{>> 24} arithmetic};
+\end{tikzpicture}
+\end{center}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 1: answer and interpretation}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}
+0x00000076  fun1 0x00000076  fun2 0x00000076 (118)
+0x87654321  fun1 0x00000021  fun2 0x00000021 (33)
+0x000000C9  fun1 0x000000C9  fun2 0xFFFFFFC9 (-55)
+0xEDCBA987  fun1 0x00000087  fun2 0xFFFFFF87 (-121)
+\end{lstlisting}
+\realrun
+\begin{lstlisting}
+fun1:
+    movzbl  %dil, %eax
+    ret
+fun2:
+    movsbl  %dil, %eax
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{Answer B:} \texttt{fun1} extracts the low byte as an unsigned value (0 to 255);
+        \texttt{fun2} as a two's-complement value ($-128$ to 127). Agrees with the book and the
+        list.
+  \item gcc recognises both: one \texttt{movzbl} / \texttt{movsbl} each.
+  \item \textbf{C caveat} (list L02): as printed, \texttt{(int) word << 24} overflows for
+        \texttt{0xC9} --- UB in C17. The program here shifts in unsigned:
+        \texttt{(int)(word << 24) >> 24}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2: \texttt{tadd\_ok} --- problem and method}
+{\footnotesize Source: CS:APP3e Practice Problem 2.30, \S2.3.2, p.~130 (solution p.~189) ---
+list L02, Q6.}
+\begin{lstlisting}[language=C]
+/* Determine whether arguments can be added without overflow */
+int tadd_ok(int x, int y);
+\end{lstlisting}
+\small
+This function should return 1 if arguments \texttt{x} and \texttt{y} can be added without causing
+overflow.
+\medskip
+
+\textbf{Method.}
+\begin{itemize}
+  \item The sum overflows exactly when $x + y > TMax$ (possible only if $y > 0$) or
+        $x + y < TMin$ (only if $y < 0$).
+  \item Rewrite each inequality so that every intermediate value stays in range:
+        $x > TMax - y$ for $y > 0$; $x < TMin - y$ for $y \le 0$.
+  \item $TMax - y$ cannot overflow when $y > 0$; $TMin - y$ cannot when $y \le 0$.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2: steps}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+#include <limits.h>
+int tadd_ok(int x, int y) {
+    if (y > 0) return x <= INT_MAX - y;
+    return x >= INT_MIN - y;
+}
+bool add_gnu(int a, int b, int *r) {
+    return !__builtin_add_overflow(a, b, r);
+}
+\end{lstlisting}
+\begin{lstlisting}
+add_gnu:
+    addl    %esi, %edi
+    movl    %edi, (%rdx)
+    setno   %al            # OF clear
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}
+tadd_ok:
+    testl   %esi, %esi
+    jg      .L14
+    movl    $-2147483648, %eax
+    subl    %esi, %eax
+    cmpl    %edi, %eax
+    setle   %al
+    movzbl  %al, %eax
+    ret
+.L14:
+    movl    $2147483647, %eax
+    subl    %esi, %eax
+    cmpl    %edi, %eax
+    setge   %al
+    movzbl  %al, %eax
+    ret
+\end{lstlisting}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 2: answer and interpretation}
+\small
+\textbf{Answer.} \texttt{return y > 0 ? x <= INT\_MAX - y : x >= INT\_MIN - y;} returns 1 exactly
+when $TMin \le x + y \le TMax$ (list L02, Q6).
+\begin{itemize}
+  \item \textbf{The book's solution} computes \texttt{int sum = x+y;} first and applies
+        Theorem 7. Right for the \emph{machine}; in C the overflowing \texttt{x+y} is UB, so the
+        optimizer may fold the tests away. It is correct only with \texttt{-fwrapv}.
+  \item \textbf{Verified} against a 64-bit reference
+        ($TMin \le x + y \le TMax$ in \texttt{long long}): all $9 \times 9$ pairs of edge values
+        and $10^7$ random pairs (xorshift, seed 61): \emph{10000081 pairs, 0 mismatches}.
+  \item The builtin is the cheapest: the \texttt{add} sets OF exactly in the cases of Theorem 7,
+        and \texttt{setno} reads it. C23 spells it \texttt{ckd\_add}.
+\end{itemize}
+\keyidea{Two correct rules for the same question: Theorem 7 inspects the result (machine
+model); the range test avoids producing it (C model).}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 3: \texttt{div16} without division --- problem}
+{\footnotesize Source: CS:APP3e Practice Problem 2.42, \S2.3.7, p.~143 (solution p.~192) ---
+list L02, Q8.}
+\small
+
+Write a function \texttt{div16} that returns the value \texttt{x/16} for integer argument
+\texttt{x}. Your function should not use division, modulus, multiplication, any conditionals
+(\texttt{if} or \texttt{?:}), any comparison operators (e.g., \texttt{<}, \texttt{>}, or
+\texttt{==}), or any loops. You may assume that data type \texttt{int} is 32 bits long and uses a
+two's-complement representation, and that right shifts are performed arithmetically.
+\medskip
+
+\textbf{Method.}
+\begin{itemize}
+  \item By Theorem 11, \texttt{(x<0 ? x+(1<<k)-1 : x) >> k} computes \texttt{x/16} for $k = 4$.
+  \item Remove the conditional: \texttt{x >> 31} is all ones if $x < 0$, all zeros otherwise
+        (arithmetic shift). Masked with \texttt{0xF} it gives the bias 15 or 0.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 3: answer and check}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+int div16(int x) {
+    int bias = (x >> 31) & 0xF; // 15 or 0
+    return (x + bias) >> 4;
+}
+\end{lstlisting}
+\begin{lstlisting}
+div16:
+    movl    %edi, %eax
+    sarl    $31, %eax
+    andl    $15, %eax
+    addl    %edi, %eax
+    sarl    $4, %eax
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}
+div16: 4294967296 inputs, 0 mismatches;
+div16(-17)=-1 div16(-16)=-1
+div16(-1)=0 div16(17)=1
+\end{lstlisting}
+\realrun
+\small
+\begin{itemize}
+  \item \textbf{Answer:} \texttt{(x + ((x >> 31) \& 0xF)) >> 4}. Agrees with the book and the list.
+  \item Checked against \texttt{x / 16} for \emph{every} 32-bit input.
+  \item \texttt{x + bias} never overflows: the bias is added only to negative \texttt{x}.
+  \item gcc's own \texttt{div8} used \texttt{cmovns}; this branch-free form is what Data Lab asks for.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 4: a 5-bit floating-point format --- problem}
+{\footnotesize Source: CS:APP3e Practice Problem 2.47, \S2.4.3, pp.~153--154 (solution p.~194)
+--- list L02, Q9.}
+\small
+
+Consider a 5-bit floating-point representation based on the IEEE floating-point format, with one
+sign bit, two exponent bits ($k = 2$), and two fraction bits ($n = 2$). The exponent bias is
+$2^{2-1} - 1 = 1$. The table enumerates the entire nonnegative range. Fill in: $e$ (exponent field
+as unsigned), $E$ (exponent after biasing), $2^E$, $f$ (fraction value), $M$ (significand),
+$2^E \times M$ (unreduced), $V$ (reduced), Decimal. Express values as integers or fractions
+$\frac{x}{y}$ with $y$ a power of 2. Given row: \texttt{0 01 01}: $e = 1$, $E = 0$, $2^E = 1$,
+$f = \frac14$, $M = \frac54$, $V = \frac54$, 1.25. Rows \texttt{0 11 xx}: only $V$.
+\medskip
+
+\textbf{Method.} Apply the three cases: $e = 0$ denormalized ($E = 1 - 1 = 0$, $M = f$);
+$e \in \{1, 2\}$ normalized ($E = e - 1$, $M = 1 + f$); $e = 3$ special.
+\end{frame}
+
+\begin{frame}{Worked example 4: steps}
+\small
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\textbf{Denormalized} ($e = 0$): $E = 0$, $2^E = 1$, $M = f$.
+\begin{itemize}
+  \item \texttt{0 00 00}: $f = 0$, $V = 0$.
+  \item \texttt{0 00 01}: $f = M = V = \frac14$.
+  \item \texttt{0 00 10}: $f = M = \frac24$, $V = \frac12$.
+  \item \texttt{0 00 11}: $f = M = V = \frac34$.
+\end{itemize}
+\textbf{Special} ($e = 3$): \texttt{0 11 00} $= +\infty$; \texttt{0 11 01}, \texttt{0 11 10},
+\texttt{0 11 11} are NaN.
+\end{column}
+\begin{column}{0.47\textwidth}
+\textbf{Normalized} ($e = 1$): $E = 0$, $M = 1 + f$.
+\begin{itemize}
+  \item $V = 1, \frac54, \frac32, \frac74$.
+\end{itemize}
+\textbf{Normalized} ($e = 2$): $E = 1$, $2^E = 2$.
+\begin{itemize}
+  \item $2^E \times M = \frac84, \frac{10}4, \frac{12}4, \frac{14}4$.
+  \item $V = 2, \frac52, 3, \frac72$.
+\end{itemize}
+\end{column}
+\end{columns}
+\pitfall{The largest denormalized value $\frac34$ and the smallest normalized value $1$ both use
+$E = 0$: that is the point of $E = 1 - \mathit{Bias}$.}
+\end{frame}
+
+\begin{frame}{Worked example 4: answer and interpretation}
+\begin{columns}[T]
+\begin{column}{0.64\textwidth}
+\scriptsize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Bits & $e$ & $E$ & $2^E$ & $f$ & $M$ & $2^E\times M$ & $V$ & Dec.\\
+\midrule
+\texttt{0 00 00} & 0 & 0 & 1 & $\frac{0}4$ & $\frac{0}4$ & $\frac{0}4$ & $0$ & 0.0\\
+\texttt{0 00 01} & 0 & 0 & 1 & $\frac{1}4$ & $\frac{1}4$ & $\frac{1}4$ & $\frac14$ & 0.25\\
+\texttt{0 00 10} & 0 & 0 & 1 & $\frac{2}4$ & $\frac{2}4$ & $\frac{2}4$ & $\frac12$ & 0.5\\
+\texttt{0 00 11} & 0 & 0 & 1 & $\frac{3}4$ & $\frac{3}4$ & $\frac{3}4$ & $\frac34$ & 0.75\\
+\texttt{0 01 00} & 1 & 0 & 1 & $\frac{0}4$ & $\frac{4}4$ & $\frac{4}4$ & $1$ & 1.0\\
+\texttt{0 01 01} & 1 & 0 & 1 & $\frac{1}4$ & $\frac{5}4$ & $\frac{5}4$ & $\frac54$ & 1.25\\
+\texttt{0 01 10} & 1 & 0 & 1 & $\frac{2}4$ & $\frac{6}4$ & $\frac{6}4$ & $\frac32$ & 1.5\\
+\texttt{0 01 11} & 1 & 0 & 1 & $\frac{3}4$ & $\frac{7}4$ & $\frac{7}4$ & $\frac74$ & 1.75\\
+\texttt{0 10 00} & 2 & 1 & 2 & $\frac{0}4$ & $\frac{4}4$ & $\frac{8}4$ & $2$ & 2.0\\
+\texttt{0 10 01} & 2 & 1 & 2 & $\frac{1}4$ & $\frac{5}4$ & $\frac{10}4$ & $\frac52$ & 2.5\\
+\texttt{0 10 10} & 2 & 1 & 2 & $\frac{2}4$ & $\frac{6}4$ & $\frac{12}4$ & $3$ & 3.0\\
+\texttt{0 10 11} & 2 & 1 & 2 & $\frac{3}4$ & $\frac{7}4$ & $\frac{14}4$ & $\frac72$ & 3.5\\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.33\textwidth}
+\small
+\begin{itemize}
+  \item Plus \texttt{0 11 00} $= +\infty$ and three NaNs. Agrees with the book and the list
+        (table regenerated by script).
+  \item Spacing: $\frac14$ up to 2, then $\frac12$: the gap doubles with each exponent.
+  \item Read as unsigned 4-bit integers, the patterns are in increasing order of $V$.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 5: identities of $\mathord{\sim}A$ --- problem}
+{\footnotesize Source: Gustedt, \emph{Modern C} (2020), ch.~5, \S5.7.5, [Exs 12]--[Exs 14] p.~75,
+[Exs 15] p.~76 (no answer given) --- list L02, Q3.}
+\small
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+[Exs 12] Prove that for unsigned arithmetic, \texttt{A + \textasciitilde A} is the maximum value.\\
+{[Exs 13]} Prove that for unsigned arithmetic, \texttt{A + \textasciitilde A} is $-1$.\\
+{[Exs 14]} Prove that for unsigned arithmetic, \texttt{A + (\textasciitilde A + 1) == 0}.\\
+{[Exs 15]} Show that \texttt{INT\_MIN+INT\_MAX} is $-1$.
+\medskip
+
+\textbf{Method.} Work bit by bit, then reduce modulo $2^N$ (Theorem 5); $N$ is the width of the
+unsigned type.
+\end{column}
+\begin{column}{0.42\textwidth}
+\footnotesize
+Gustedt's Table 5.6, \emph{Negation for 16-bit unsigned integer types}, \textbf{as corrected in
+list L02}:
+\vspace{0.2em}
+
+\begin{tabular}{@{}lrl@{}}
+\toprule
+Op & Value & $b_{15}\dots b_0$\\
+\midrule
+\texttt{A} & 240 & \texttt{0000000011110000}\\
+\texttt{\textasciitilde A} & 65295 & \texttt{1111111100001111}\\
+\texttt{+1} & \textbf{1} & \texttt{0000000000000001}\\
+\texttt{-A} & 65296 & \texttt{1111111100010000}\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.2em}
+Erratum: the book prints 65295 in the \texttt{+1} row; its bits are the value 1.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 5: proofs and answer}
+\small
+\begin{enumerate}
+  \item {[Exs 12]} $\mathord{\sim}A$ has bit $1 - a_i$ at every position, so
+        $A + \mathord{\sim}A = \sum_i a_i 2^i + \sum_i (1 - a_i)2^i = \sum_{i=0}^{N-1} 2^i = 2^N - 1$.
+        No position produces a carry, so nothing is lost modulo $2^N$: the maximum value.
+  \item {[Exs 13]} In C, $-1$ converted to the unsigned type is $-1 + 2^N = 2^N - 1$ (C17
+        6.3.1.3p2): the same value, so \texttt{A + \textasciitilde A == -1} holds.
+  \item {[Exs 14]} $A + (\mathord{\sim}A + 1) = (2^N - 1) + 1 = 2^N \equiv 0 \pmod{2^N}$, so
+        $\mathord{\sim}A + 1$ is the additive inverse \texttt{-A} (Theorem 8 for unsigned).
+  \item {[Exs 15]} \texttt{INT\_MAX} $= 2^{N-1} - 1$, \texttt{INT\_MIN} $= -2^{N-1}$: the sum is
+        $-1$, in range, so no overflow.
+\end{enumerate}
+\textbf{Check} (list L02): the identities hold for all 65536 16-bit values; for $A = 240$,
+\texttt{\textasciitilde A} $= 65295$ and \texttt{-A} $= 65296$ as in the (corrected) table.
+\medskip
+
+\textbf{Interpretation.} Two's complement performs exactly the same bit operations for signed and
+unsigned; only the reading of the top bit differs.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 6: a loop bound in unsigned arithmetic}
+{\footnotesize Source: CS:APP3e Practice Problem 2.25, \S2.2.8, p.~119 (solution p.~187) ---
+list L02, Q5.}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+/* WARNING: This is buggy code */
+float sum_elements(float a[], unsigned length) {
+    int i;
+    float result = 0;
+
+    for (i = 0; i <= length-1; i++)
+        result += a[i];
+    return result;
+}
+\end{lstlisting}
+\small
+When run with argument \texttt{length} equal to 0, this code should return 0.0. Instead, it
+encounters a memory error. Explain why this happens. Show how this code can be corrected.
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\textbf{Steps.}
+\begin{itemize}
+  \item \texttt{length-1} is unsigned: for 0 it is $UMax_{32} = 4294967295$.
+  \item In \texttt{i <= length-1}, \texttt{i} converts to unsigned; every unsigned value is
+        $\le UMax$: the test never fails, and the loop reads past the array.
+\end{itemize}
+\textbf{Answer.} Write \texttt{i < length} with \texttt{i} unsigned (or \texttt{size\_t}), or make
+\texttt{length} an \texttt{int}.
+\medskip
+
+\textbf{Observed} (list L02): at \texttt{-O0} the program died with an access violation
+(\texttt{0xC0000005}); at \texttt{-O2} gcc compiled the inlined UB into an endless loop. Both are
+allowed outcomes of UB.
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 7. CODE / COMPUTATION
+% ==================================================================
+\begin{frame}[fragile]{Printing bit patterns}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}[language=C]
+#include <stdint.h>
+#include <string.h>
+uint32_t fbits(float f) {      // no aliasing UB
+    uint32_t u; memcpy(&u, &f, sizeof u); return u;
+}
+void show(const char *name, float f) {
+    uint32_t u = fbits(f);
+    unsigned s = u >> 31, e = (u >> 23) & 0xFF,
+             fr = u & 0x7FFFFF;
+    printf("%-8s 0x%08X s=%u e=%3u frac=0x%06X\n",
+           name, u, s, e, fr);
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.42\textwidth}
+\begin{lstlisting}
+-0.375   0xBEC00000 s=1 e=125
+         frac=0x400000
+2^-130   0x00080000 s=0 e=  0
+         frac=0x080000
+0.1f     0x3DCCCCCD s=0 e=123
+         frac=0x4CCCCD
+\end{lstlisting}
+{\footnotesize Real output (gcc 15.2), lines wrapped.}
+\small
+\begin{itemize}
+  \item \texttt{memcpy} became one \texttt{movd} at \texttt{-O2} (native ABI); with
+        \texttt{-mabi=sysv} this gcc kept a \texttt{call memcpy}.
+  \item \texttt{0.1f} ends in \texttt{CD}: the repeating pattern, cut at 23 bits and rounded up.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Data Lab style: bit tricks and how to verify them}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}[language=C]
+/* only ! ~ & ^ | + << >> allowed */
+int is_equal(int x, int y) { return !(x ^ y); }
+
+/* all ones if x < 0 (arithmetic >>) */
+int32_t sign_mask(int32_t x) { return x >> 31; }
+
+/* low byte, any width (L02 Q1) */
+unsigned low_byte(unsigned x) { return x & 0xFF; }
+
+/* x with its lowest set bit cleared */
+unsigned clear_low(unsigned x) { return x & (x - 1); }
+\end{lstlisting}
+\end{column}
+\begin{column}{0.45\textwidth}
+\small
+\begin{itemize}
+  \item Each trick is a small theorem: \texttt{x \textasciicircum{} y} is 0 iff all bits agree;
+        \texttt{x - 1} flips the lowest 1 and the zeros below it.
+  \item Verify like Data Lab's \texttt{btest}: compare against a plain-C reference on edge
+        values ($0$, $\pm1$, $TMin$, $TMax$) and many random inputs.
+  \item On 8 or 16 bits, test \emph{every} input (next section).
+  \item Data Lab's \texttt{dlc} also checks the operator set and count.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 8. EMPIRICAL SIDE
+% ==================================================================
+\begin{frame}{Empirical side: how do we \emph{know} the arithmetic is right?}
+\small
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\textbf{Tools, from cheapest to strongest}
+\begin{enumerate}
+  \item \texttt{static\_assert} the implementation-defined facts you rely on.
+  \item \textbf{Exhaustive tests} on a small model ($w = 8$ or 16): every input, every pair.
+  \item \textbf{Exhaustive at full width} when one input suffices: $2^{32}$ cases run in seconds
+        to minutes --- measure it.
+  \item \textbf{Property tests}: random inputs with a fixed seed, checked against a reference
+        computed in a wider type.
+  \item \textbf{Trapping sanitizers}: make UB stop the program.
+  \item \textbf{Differential builds}: \texttt{-O0} vs \texttt{-O2}, with and without
+        \texttt{-ffast-math}.
+\end{enumerate}
+\end{column}
+\begin{column}{0.47\textwidth}
+\textbf{Threats}
+\begin{itemize}
+  \item The reference shares the bug (same overflow in the oracle): compute it in a
+        \emph{wider} type.
+  \item UB in the test itself: the optimizer may delete the check.
+  \item Sanitizers only see paths that run, and only the checks enabled.
+  \item Random tests miss rare edges ($TMin$, $-1$, $0$): always add edge values.
+  \item FP results depend on flags and evaluation method, not only on the source.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Compile-time checks of the assumptions}
+\begin{columns}[T]
+\begin{column}{0.58\textwidth}
+\begin{lstlisting}[language=C]
+#include <limits.h>
+_Static_assert(CHAR_BIT == 8, "8-bit bytes");
+_Static_assert(sizeof(int) == 4, "32-bit int");
+_Static_assert((-1 >> 1) == -1,
+               "arithmetic right shift of negative int");
+_Static_assert((int)(unsigned)INT_MIN == INT_MIN,
+               "modular conversion to signed");
+_Static_assert(sizeof(long) == 4,
+               "LLP64: this fails on Linux x86-64");
+\end{lstlisting}
+{\footnotesize Compiles with gcc 15.2 (MinGW-w64, \texttt{-std=c17 -Wall}).}
+\end{column}
+\begin{column}{0.39\textwidth}
+\small
+\begin{itemize}
+  \item CS:APP's practice problems assume 32-bit \texttt{int}, two's complement and
+        arithmetic shifts: say so in code, once.
+  \item The build fails on a platform where an assumption is false, instead of producing
+        wrong numbers.
+  \item C23 spells it \texttt{static\_assert}; C++ has \texttt{static\_assert} and
+        \texttt{std::numeric\_limits}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Exhaustive tests of the 8-bit model}
+\begin{columns}[T]
+\begin{column}{0.6\textwidth}
+\begin{lstlisting}[language=C]
+static int u2t(int u) { return u >= 128 ? u - 256 : u; }
+static int t2u(int x) { return x < 0 ? x + 256 : x; }
+static int tadd(int x, int y)
+    { return u2t((t2u(x) + t2u(y)) & 0xFF); }
+for (int x = -128; x < 128; x++)
+  for (int y = -128; y < 128; y++) {
+    int s = tadd(x, y), z = x + y;   /* no UB: int */
+    int ovf  = z > 127 || z < -128;
+    int rule = (x < 0 && y < 0 && s >= 0)
+            || (x >= 0 && y >= 0 && s < 0);
+    fail += ovf != rule;             /* Theorem 7 */
+    int8_t r; int b = __builtin_add_overflow(
+        (int8_t)x, (int8_t)y, &r);
+    fail += b != ovf || r != s;      /* builtin  */
+  }
+\end{lstlisting}
+\end{column}
+\begin{column}{0.37\textwidth}
+\begin{lstlisting}
+w=8 exhaustive: 332288 checks,
+0 failures
+\end{lstlisting}
+\realrun
+\small
+\begin{itemize}
+  \item Also checked: eq.\ 2.13, $-x = \mathord{\sim}x + 1$, sign extension, unsigned
+        overflow ($s < x$), multiplication bit equivalence, \texttt{>>} as floor and the bias
+        (all $k < 8$).
+  \item $256 \cdot 18 + 65536 \cdot 5 = 332288$ checks.
+  \item The model is the \emph{theorem with $w = 8$}: a proof checked by enumeration.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Property tests at full width}
+\begin{columns}[T]
+\begin{column}{0.58\textwidth}
+\begin{lstlisting}[language=C]
+double decode(uint32_t u) {  /* the slides' formula */
+  unsigned s = u >> 31, e = (u >> 23) & 0xFF;
+  uint32_t f = u & 0x7FFFFF; double v;
+  if (e == 0xFF) v = f ? NAN : INFINITY;
+  else if (e == 0) v = ldexp(f, 1 - 127 - 23);
+  else v = ldexp(f | 0x800000, (int)e - 127 - 23);
+  return s ? -v : v;
+}
+/* for all 2^32 u: memcpy u into a float f,
+   compare (double)f with decode(u), signs too */
+/* tadd_ok vs (long long)x + y: 81 edge pairs
+   + 10^7 xorshift pairs, seed 61 */
+\end{lstlisting}
+\end{column}
+\begin{column}{0.39\textwidth}
+\begin{lstlisting}
+float decode: 4294967296 patterns,
+              0 mismatches
+tadd_ok: 10000081 pairs,
+         0 mismatches
+\end{lstlisting}
+{\footnotesize Real output (gcc 15.2), lines wrapped.}
+\small
+\begin{itemize}
+  \item Every \texttt{float} pattern decodes as the three-case table says.
+  \item The oracle uses a wider type, so it cannot overflow.
+  \item Run time: measure it (minutes here).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Sanitizers on this toolchain: \texttt{-ftrapv} and trap mode}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=bash]
+$ gcc -O2 -fsanitize=undefined ovf.c
+ld: cannot find -lubsan: No such
+    file or directory
+$ gcc -O2 ovf.c && ./a      # INT_MAX
+inc(2147483647) = -2147483648
+shl(1, 31) = -2147483648
+$ gcc -O2 -ftrapv ovf.c && ./a
+$ echo $?
+3
+$ gcc -O2 -fsanitize=undefined \
+      -fsanitize-trap=undefined ovf.c
+$ ./a 5
+inc(5) = 6
+Illegal instruction
+\end{lstlisting}
+{\footnotesize Real (Git Bash); \texttt{-std=c17} omitted, binaries renamed \texttt{a}.}
+\end{column}
+\begin{column}{0.22\textwidth}
+\begin{lstlisting}
+inc:
+    movl  %edi, %eax
+    addl  $1, %eax
+    jo    .L6
+    ret
+.L6:
+    ud2
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.3\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{-ftrapv} calls \texttt{\_\_addvsi3}, which aborts (exit 3); it checks
+        \texttt{+ - *} only, not the shift: \texttt{./a 5} ran to the end.
+  \item Trap mode needs no run-time library: on overflow (\texttt{jo}) it runs \texttt{ud2}.
+        It also caught \texttt{1 << 31}.
+  \item No message, no line: rerun under \texttt{gdb}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Sanitizers: messages, coverage and false negatives}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+ovf.c:5:44: runtime error: signed integer
+overflow: 2147483647 + 1 cannot be
+represented in type 'int'
+\end{lstlisting}
+{\footnotesize Typical Linux output of \texttt{-fsanitize=undefined}, not generated here.}
+\begin{lstlisting}[language=bash]
+$ gcc -O2 -fsanitize=undefined \
+   -fsanitize-trap=undefined fcast.c
+$ ./a            # (int)1e10
+(int)1e+10 = -2147483648
+$ gcc -O2 -fsanitize=float-cast-overflow \
+   -fsanitize-trap=float-cast-overflow fcast.c
+$ ./a
+Illegal instruction
+\end{lstlisting}
+{\footnotesize Real, gcc 15.2 (MSYS2).}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item With the runtime library (Linux), UBSan prints file, line and values, and continues
+        by default.
+  \item \textbf{False negative, observed}: gcc's \texttt{-fsanitize=undefined} did not catch
+        the out-of-range \texttt{double}$\to$\texttt{int} conversion;
+        \texttt{-fsanitize=float-cast-overflow} did.
+  \item Unsigned wrap is not UB, so gcc's UBSan is silent about it (clang offers an opt-in
+        check for it).
+  \item Sanitizers test the run you made: combine them with exhaustive and property tests.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{What \texttt{-ffast-math} changes}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+int is_nan(double x) { return x != x; }
+float sum(const float *a, int n) {
+    float s = 0.0f;
+    for (int i = 0; i < n; i++) s += a[i];
+    return s;
+}  /* a[i] = 0.1f, n = 10^7 */
+\end{lstlisting}
+\begin{lstlisting}
+[-O3]             is_nan(0/0) = 1
+                  sum = 1087937
+[-O3 -ffast-math] is_nan(0/0) = 0
+                  sum = 975599.125
+\end{lstlisting}
+\realrun
+\end{column}
+\begin{column}{0.25\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+is_nan:  # -ffast-math
+    xorl  %eax, %eax
+    ret
+sum:     # loop body
+.L6:
+    movups (%rax), %xmm2
+    addq   $16, %rax
+    addps  %xmm2, %xmm0
+    cmpq   %rax, %rdx
+    jne    .L6
+\end{lstlisting}
+{\footnotesize gcc 15.2 \texttt{-O3 -ffast-math -mabi=sysv}, excerpt.}
+\end{column}
+\begin{column}{0.25\textwidth}
+\small
+\begin{itemize}
+  \item Assumes no NaN: \texttt{x != x} folds to 0.
+  \item Allows reassociation: the sum runs in 4 lanes (\texttt{addps}), a different order,
+        a different answer.
+  \item True sum: $1000000.0149\ldots$; neither is it.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{Neither result is ``wrong'': both are legal for their flags. Pin the flags in the build
+and test the property you need (e.g.\ relative error).}
+\end{frame}
+
+\begin{frame}[fragile]{Excess precision: x87, \texttt{-ffloat-store} and the C standard}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+double g(double x) { return x * 10.0 / 10.0; }
+double f(double x) {
+    double t = x * 10.0;  /* 1e309 */
+    return t / 10.0;
+}   /* called with x = 1e308 */
+\end{lstlisting}
+\begin{lstlisting}
+c17            g inf     f inf
+c17 387        g 1e+308  f inf
+gnu17 387      g 1e+308  f 1e+308
+gnu17 387 fs   g inf     f inf
+\end{lstlisting}
+{\footnotesize Real, gcc 15.2 \texttt{-O2} (MSYS2). \texttt{c17}/\texttt{gnu17}: \texttt{-std=};
+\texttt{387}: \texttt{-mfpmath=387}; \texttt{fs}: \texttt{-ffloat-store}.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item SSE (x86-64 default) rounds every operation to \texttt{double}: $10^{309}$ overflows.
+  \item The x87 unit computes in 80 bits, whose range holds $10^{309}$.
+  \item ISO mode (\texttt{-std=c17}) rounds at assignments and casts, so \texttt{f} still
+        overflows; GNU mode keeps \texttt{t} in a register.
+  \item \texttt{-ffloat-store} forces variables to memory (rounding them to \texttt{double}).
+        CS:APP \S3.1 tells the x87 history; \S3.11 covers SSE floating point.
+  \item 32-bit x86 code uses x87 by default: same source, different numbers.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 9. PITFALLS
+% ==================================================================
+\begin{frame}{Pitfalls (1): integers}
 \begin{itemize}
   \item Mixing signed and unsigned in comparisons and loop counters
-        (\texttt{size\_t i}; \texttt{i >= 0}).
-  \item Testing for signed overflow \emph{after} the operation.
-  \item Shifting by the type's width or more; left-shifting negative values in C.
-  \item Assuming \texttt{char} is signed (it is unsigned on ARM Linux).
-  \item \texttt{abs(INT\_MIN)} and \texttt{-INT\_MIN}: overflow.
-  \item Comparing floats with \texttt{==}; accumulating money in \texttt{float}.
+        (\texttt{size\_t i}; \texttt{i >= 0}; \texttt{i <= len - 1} with \texttt{len == 0}).
+  \item Testing for signed overflow \emph{after} the operation (\texttt{if (x + y < x)}).
+  \item \texttt{abs(INT\_MIN)} and \texttt{-INT\_MIN}: overflow; the magnitude needs
+        \texttt{unsigned} (list L02, Q7).
+  \item Promotion surprises: \texttt{uint16\_t * uint16\_t} is \texttt{int * int} and can
+        overflow; \texttt{uint8\_t} arithmetic never wraps at 8 bits until stored.
+  \item Size computations: \texttt{n * sizeof(T)} wraps silently in \texttt{size\_t}.
+  \item Assuming \texttt{long} is 64 bits: it is 32 on Windows (LLP64).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (2): shifts, conversions and characters}
+\begin{itemize}
+  \item Shifting by the type's width or more; left-shifting negative values; \texttt{1 << 31}
+        on 32-bit \texttt{int} (write \texttt{1u << 31}).
+  \item Expecting \texttt{x >> k} to equal \texttt{x / 2\textasciicircum k} for negative \texttt{x}: it
+        rounds down, division rounds toward zero.
+  \item Precedence: \texttt{x \& 0xFF == 0} parses as \texttt{x \& (0xFF == 0)}; \texttt{1 << 2 + 3}
+        is \texttt{1 << 5}.
+  \item Assuming \texttt{char} is signed (it is unsigned on ARM Linux); use
+        \texttt{unsigned char} for raw bytes.
+  \item \texttt{char c = getchar();} confuses \texttt{EOF} with byte \texttt{0xFF}.
   \item Reinterpreting a \texttt{float}'s bits through a pointer cast
         (\texttt{*(uint32\_t*)\&f}) --- a strict-aliasing violation; use \texttt{memcpy}
         (Class 03) or C++20 \texttt{std::bit\_cast}.
 \end{itemize}
 \end{frame}
 
+\begin{frame}{Pitfalls (3): floating point}
+\begin{itemize}
+  \item Comparing with \texttt{==} after arithmetic; or using a fixed absolute tolerance for
+        values of any size.
+  \item Accumulating money, or long sums, in \texttt{float} (the $10^7$-term sum was off by
+        $8.8\%$).
+  \item Expecting \texttt{(a + b) + c == a + (b + c)}; expecting identical results across
+        \texttt{-O} levels when \texttt{-ffast-math} or x87 is involved.
+  \item \texttt{(int)d} for out-of-range \texttt{d}: UB, and \texttt{-fsanitize=undefined} did
+        not catch it here.
+  \item Forgetting $-0.0$ and NaN: \texttt{x == y} is not ``same bits''; sorting with
+        \texttt{<} breaks with NaN in the data.
+  \item Writing \texttt{0.1f} and expecting one tenth: it is $0.100000001490116\ldots$
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Misconceptions}
+\small
+\begin{itemize}
+  \item ``Signed overflow wraps because the hardware wraps.'' The hardware does; C does not
+        promise it, and the optimizer uses that (\texttt{gt} folded to 1).
+  \item ``Two's complement is now required, so overflow is defined.'' C23 and C++20 fixed the
+        representation, not the overflow rule.
+  \item ``Floating point is inexact, so results are random.'' Each operation is exactly
+        defined: the exact result, rounded. The surprises are deterministic.
+  \item ``\texttt{double} fixes it.'' It moves the problem: $0.1 + 0.2 \ne 0.3$ in
+        \texttt{double} too.
+  \item ``Unsigned is safer because it cannot overflow.'' It wraps silently: the
+        \texttt{getpeername} and XDR bugs were unsigned \texttt{size\_t} wraps.
+\end{itemize}
+\end{frame}
+
+% ==================================================================
+% 10. IN-CLASS EXERCISES
+% ==================================================================
+\begin{frame}{Exercise 1: masks for any word size (list L02, Q1)}
+{\footnotesize Source: CS:APP3e Practice Problem 2.12, \S2.1.7, pp.~91--92.}
+\small
+
+Write C expressions, in terms of variable \texttt{x}, for the following values. Your code should
+work for any word size $w \ge 8$. For reference, we show the result of evaluating the expressions
+for \texttt{x = 0x87654321}, with $w = 32$.
+\begin{enumerate}[A.]
+  \item The least significant byte of \texttt{x}, with all other bits set to 0.
+        [\texttt{0x00000021}]
+  \item All but the least significant byte of \texttt{x} complemented, with the least significant
+        byte left unchanged. [\texttt{0x789ABC21}]
+  \item The least significant byte set to all ones, and all other bytes of \texttt{x} left
+        unchanged. [\texttt{0x876543FF}]
+\end{enumerate}
+\pause
+\textbf{Answers.} A.~\texttt{x \& 0xFF}; B.~\texttt{x \textasciicircum{} \textasciitilde 0xFF}
+(\texttt{\textasciitilde 0xFF} adapts to the width); C.~\texttt{x | 0xFF}.
+\end{frame}
+
+\begin{frame}{Exercise 2: comparisons under the promotion rules (list L02, Q2)}
+{\footnotesize Source: CS:APP3e Practice Problem 2.21, \S2.2.5, p.~112. 32-bit program, two's
+complement. Give the type of the comparison and its value.}
+\small
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Expression & Type & Evaluation\\
+\midrule
+\texttt{-2147483647-1 == 2147483648U} & \only<2>{Unsigned} & \only<2>{1}\\
+\texttt{-2147483647-1 < 2147483647} & \only<2>{Signed} & \only<2>{1}\\
+\texttt{-2147483647-1U < 2147483647} & \only<2>{Unsigned} & \only<2>{0}\\
+\texttt{-2147483647-1 < -2147483647} & \only<2>{Signed} & \only<2>{1}\\
+\texttt{-2147483647-1U < -2147483647} & \only<2>{Unsigned} & \only<2>{1}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\onslide<2>{Row 3: \texttt{-2147483647-1U} is unsigned $2^{31} = 2147483648$, not less than
+$2147483647$. Row 5: $-2147483647$ converts to $2147483649$, and $2147483648 < 2147483649$.
+gcc agrees: \texttt{1 1 0 1 1}.}
+\end{frame}
+
+\begin{frame}{Exercise 3: true for all \texttt{x}? (list L02, Q10, part)}
+{\footnotesize Source: CS:APP3e Practice Problem 2.44, \S2.3.8, p.~144. 32-bit \texttt{int}, two's
+complement, arithmetic right shifts for signed values; \texttt{int x = foo(); int y = bar();
+unsigned ux = x; unsigned uy = y;}. Argue true for all values, or give a counterexample.}
+\small
+\begin{enumerate}[A.]
+  \item \texttt{(x > 0) || (x-1 < 0)}
+  \item \texttt{(x \& 7) != 7 || (x<<29 < 0)}
+  \item \texttt{(x * x) >= 0}
+  \item \texttt{x < 0 || -x <= 0}
+  \item \texttt{x > 0 || -x >= 0}
+  \item \texttt{x+y == uy+ux}
+\end{enumerate}
+\pause
+\textbf{Answers} (machine model). A false ($x = TMin$: $x - 1$ wraps to $TMax$). B true (bit 2
+moves to the sign bit). C false ($x = 65535$: $x^2 = $ \texttt{0xFFFE0001} $= -131071$). D true.
+E false ($x = TMin$). F true (same bits, compared as unsigned). In ISO C the counterexamples of A,
+C, E are UB.
+\end{frame}
+
+\begin{frame}{Exercise 4: casts between \texttt{int}, \texttt{float}, \texttt{double} (list L02, Q11, part)}
+{\footnotesize Source: CS:APP3e Practice Problem 2.54, \S2.4.6, pp.~161--162. \texttt{x}, \texttt{f},
+\texttt{d} are \texttt{int}, \texttt{float}, \texttt{double}; neither \texttt{f} nor \texttt{d} is
+$\pm\infty$ or NaN. Always true, or give a value that makes it false.}
+\small
+\begin{itemize}
+  \item[A.] \texttt{x == (int)(double) x}
+  \item[B.] \texttt{x == (int)(float) x}
+  \item[C.] \texttt{d == (double)(float) d}
+  \item[D.] \texttt{f == (float)(double) f}
+  \item[H.] \texttt{(f+d)-f == d}
+\end{itemize}
+\pause
+\textbf{Answers.} A true (53-bit significand holds any 32-bit \texttt{int}). B false
+($x = TMax$ rounds to $2^{31}$; observed \texttt{-2147483648}). C false ($d = 10^{40}$
+$\to +\infty$; or $0.1$ rounds). D true. H false ($f = 10^{20}$, $d = 1$: the \texttt{double}
+spacing at $f$ is $2^{14}$, so the 1 is lost). Items E--G: see the list.
+\end{frame}
+
+\begin{frame}{Exercise 5: encode by hand}
+\small
+Give the \texttt{float} bit pattern in hex of: (a) $-0.375$; (b) $2^{-130}$; (c) the 8-bit
+two's-complement pattern of $-37$ and the unsigned value with the same bits.
+\pause
+\medskip
+
+\textbf{Answers.}
+\begin{enumerate}[(a)]
+  \item $-0.375 = -1.1_2 \times 2^{-2}$: $s = 1$, $e = 125 = \texttt{0111\,1101}$,
+        $f = \texttt{100\dots0}$ $\Rightarrow$ \texttt{1 01111101 1000\dots} $=$
+        \texttt{0xBEC00000}.
+  \item $2^{-130} < 2^{-126}$: denormal, $e = 0$, $E = -126$, $M = 2^{-4}$, so the fraction field
+        is $2^{-4} \cdot 2^{23} = 2^{19}$ $\Rightarrow$ \texttt{0x00080000}.
+  \item $-37$: \texttt{1101\,1011} $=$ \texttt{0xDB}; same bits as unsigned 219
+        ($= -37 + 256$).
+\end{enumerate}
+All three checked by the bit printer and the script.
+\end{frame}
+
+% ==================================================================
+% 11. LAB, READINGS, SELF-CHECK, SUMMARY
+% ==================================================================
 \begin{frame}{Lab brief}
 \labbox{\textbf{Lab 02} --- \texttt{Labs/lab-02-bits-integers-floats/}
 \begin{itemize}
   \item CMU \textbf{Data Lab} (self-study handout, \url{http://csapp.cs.cmu.edu/3e/labs.html}):
         bit puzzles with a restricted operator set, plus floating-point puzzles; the
-        handout's \texttt{btest} and \texttt{dlc} checker score each puzzle.
+        handout's \texttt{btest} and \texttt{dlc} checker score each puzzle (Linux x86-64:
+        WSL2 or a VM).
+  \item Decode sign/exponent/fraction by hand for one normal, one denormal and one NaN value
+        (\texttt{RESULTS.md}).
   \item CS 61 \textbf{Data representation exercises}
         (\url{https://cs61.seas.harvard.edu/site/2026/DatarepEx/}), solutions public.
+  \item Trigger signed overflow; build with \texttt{-O2} and with \texttt{-fsanitize=undefined};
+        record what each build does.
   \item Optional: Cornell A2 \emph{Minifloat}; Penn HW01 \emph{UTF-8 \& saturated addition}.
   \item Measurable target and deliverable: see the lab README.
 \end{itemize}}
@@ -593,38 +2657,69 @@ if (fabs(d - 0.3) < 1e-12) // tolerance
   \reading{Seacord, \emph{Effective C}}{ch.\ 3 \emph{Arithmetic Types}, ch.\ 4 \emph{Expressions and Operators}}
   \reading{Stallings, \emph{Computer Organization and Architecture} 8e}{ch.\ 9 \emph{Computer Arithmetic}}
   \reading{Gustedt, \emph{Modern C}}{ch.\ 5 \emph{Basic values and data}}
-  \reading{Warren, \emph{Hacker's Delight} 2e (not on disk)}{ch.\ 2 (chapter to confirm)}
+  \reading{Seacord, \emph{Secure Coding in C and C++} 2e}{ch.\ 5 \emph{Integer Security}}
+  \reading{Warren, \emph{Hacker's Delight} 2e}{ch.\ 2 Basics; ch.\ 10 Integer Division by Constants}
 \end{itemize}
 \end{frame}
 
-\begin{frame}{Self-check questions}
+\begin{frame}{Self-check questions (1)}
 \begin{enumerate}
+  \item What is the 8-bit two's-complement encoding of $-37$, and what unsigned value has the
+        same bits?
   \item Write $-1$, $TMin$ and $TMax$ for $w = 16$ in hex.
+  \item Why is \texttt{-1 < 0u} false, and what does \texttt{-Wsign-compare} say about it?
   \item What does \texttt{(unsigned)-7 >> 1} evaluate to for 32-bit \texttt{unsigned}? And
         \texttt{-7 >> 1} with gcc?
-  \item Why can gcc fold \texttt{x + 1 > x} to 1 for \texttt{int} but not for \texttt{unsigned}?
+  \item Prove that sign extension preserves the value (one bit is enough).
+  \item Why may \texttt{int f(int x)\{ return x + 1 > x; \}} compile to \texttt{return 1;}, but
+        not the \texttt{unsigned} version?
   \item Show the instruction sequence for \texttt{x / 4} on \texttt{int x} and explain the bias.
-  \item Encode $-0.375$ as a \texttt{float} in hex.
-  \item Which \texttt{float} values are exactly representable integers? Where is the first
-        gap larger than 1?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Self-check questions (2)}
+\begin{enumerate}\setcounter{enumi}{7}
+  \item Decode the binary32 bit pattern \texttt{0x3F800001}. What is the gap between it and 1.0?
+  \item Why do denormals exist? What would happen to $x - y$ for close $x, y$ without them?
+  \item Which \texttt{float} values are exactly representable integers? Where is the first gap
+        larger than 1?
   \item Why is \texttt{(a + b) + c != a + (b + c)} possible in FP but impossible in
         \texttt{unsigned} arithmetic?
+  \item Why is the floating sum of an array order-dependent, and when does that matter for
+        vectorisation (Unit 16)?
+  \item Name two bugs that \texttt{-fsanitize=undefined} will not report, and a test that would
+        find each.
 \end{enumerate}
 \end{frame}
 
 \begin{frame}{Summary}
 \begin{itemize}
-  \item Bits have no meaning until a type gives them one; the same adder serves signed and
-        unsigned.
-  \item Two's complement: top bit weighs $-2^{w-1}$; casts keep bits; implicit conversions
-        to unsigned are the classic trap.
-  \item Unsigned arithmetic wraps modulo $2^w$; signed overflow is UB and the optimizer uses
-        that. Check before you compute, or use \texttt{ckd\_*}.
-  \item Compilers turn multiply/divide by constants into \texttt{lea}, shifts and a bias.
-  \item IEEE 754: sign, biased exponent, fraction; normal, denormal, special cases.
-  \item FP operations round; addition is not associative; never compare with \texttt{==}
-        blindly.
+  \item Bits have no meaning until a type gives them one; $B2U$ and $B2T$ differ by
+        $x_{w-1}2^w$, and that one fact gives the conversion rules.
+  \item Extension (zero/sign) preserves values; truncation is reduction mod $2^k$.
+  \item Unsigned and two's-complement addition and multiplication are the same bit operation:
+        arithmetic modulo $2^w$, read two ways. Overflow has exact detection rules.
+  \item C adds its own layer: promotions, conversions to unsigned, and \textbf{UB} for signed
+        overflow and bad shifts. Check before computing, or use \texttt{ckd\_*} / builtins.
+  \item Shifts multiply and divide by $2^k$; signed division needs a bias.
+  \item IEEE 754: sign, biased exponent, fraction; normal, denormal, special. Each operation is
+        exact-then-rounded; addition is not associative.
+  \item Test with exhaustive small models, full-width property tests and trapping sanitizers.
 \end{itemize}
+\end{frame}
+
+\begin{frame}{Next class: objects in memory, pointers and undefined behaviour}
+\begin{itemize}
+  \item Today we read bits as numbers. Class 03 places those bits in memory: sizes,
+        alignment, padding, structs, unions and arrays.
+  \item Pointer arithmetic, arrays versus pointers, effective type and strict aliasing --- why
+        \texttt{memcpy} was the right way to read a \texttt{float}'s bits.
+  \item Lifetime and storage duration; a taxonomy of UB; AddressSanitizer, UBSan, Valgrind.
+  \item Reading: CS:APP3e \S3.8 \emph{Array Allocation and Access}, \S3.9 \emph{Heterogeneous
+        Data Structures}, \S9.11 \emph{Common Memory-Related Bugs in C Programs}.
+\end{itemize}
+\keyidea{Bring the bit printer: next class we use it to look at padding bytes and pointer
+values.}
 \end{frame}
 
 \end{document}

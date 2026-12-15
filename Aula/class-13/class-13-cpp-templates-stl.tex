@@ -17,34 +17,217 @@
   \titlepage
 \end{frame}
 
+\begin{frame}{Agenda}
+  \begin{enumerate}
+    \item Motivation: generic code without \texttt{void *}; containers as performance decisions
+    \item Formal setup: templates, instantiation, deduction, concepts, iterators, containers
+    \item Mechanism 1: what the compiler does with a template (instantiation, bloat, constraints, closures, forwarding)
+    \item Mechanism 2: container layouts --- \texttt{vector} growth, invalidation, node containers, hash tables
+    \item Mechanism 3: smart pointers --- where the counts live
+    \item Worked examples (TC++PL, Sutter; list L13)
+    \item The lab: \texttt{small\_vector<T, N>} with a small-buffer optimization
+    \item Measuring: allocation counts, benchmarks, bloat, debug containers; pitfalls; exercises
+  \end{enumerate}
+\end{frame}
+
 \begin{frame}{Where this sits}
   \begin{itemize}
-    \item \textbf{Class 04} built the object model: constructors, RAII, move semantics, a hand-made \texttt{Vec<T>}.
-    \item \textbf{Previous (Class 12):} buffering and caching I/O --- data layout decides cost again.
-    \item \textbf{This class:} generic code --- how templates become machine code, and where the STL containers put their bytes.
-    \item \textbf{Next (Class 14):} threads and synchronization, in C and C++.
+    \item \textbf{Previous:} Class 04 (C++ object model, RAII, move semantics), Class 08 (caches), Class 09 (allocators), Class 12 (system I/O).
+    \item \textbf{This class:} templates and the standard library, read through the machine: what each container costs in bytes, allocations and cache misses.
+    \item \textbf{Next (Class 14):} concurrency --- threads, mutexes, condition variables; \texttt{shared\_ptr}'s atomic counts show up again there.
   \end{itemize}
   \vspace{2mm}
-  \begin{block}{Model courses}
-    \footnotesize
-    \begin{itemize}
-      \item Columbia COMS W4995 \emph{C++ Deep Dive for C Programmers} (Spring 2026), lectures 10--17: STL sequence containers, iterators, associative containers, template metaprogramming (tag dispatch, SFINAE, \texttt{if constexpr}, concepts), functors, lambdas and ranges, value categories and forwarding, smart pointers. \url{https://c2cxx.github.io/www/2026-1/}
-      \item Harvard CS 61 has no unit on this; its C++ ``Patterns'' and ``Containers'' notes are optional companions.
-    \end{itemize}
+  \begin{block}{Model course}
+    \footnotesize Columbia COMS W4995 lectures 10--17 (\url{https://c2cxx.github.io/www/2026-1/}): STL sequence containers, iterators, associative containers, template metaprogramming (tag dispatch, SFINAE, \texttt{if constexpr}, concepts), functors/lambdas/ranges, value categories and perfect forwarding, smart pointers.
   \end{block}
 \end{frame}
 
 \begin{frame}{Learning goals}
   \begin{enumerate}
-    \item Explain template instantiation: what code is generated, when, and why it causes code bloat.
-    \item Constrain templates with concepts and branch at compile time with \texttt{if constexpr}.
-    \item Treat a lambda as the closure object it is: its members, size and call cost.
-    \item Draw the memory layout of \texttt{vector}, \texttt{deque}, \texttt{list}, \texttt{map} and \texttt{unordered\_map}.
-    \item Derive amortized $O(1)$ \texttt{push\_back} and state the iterator-invalidation rules.
-    \item Explain \texttt{shared\_ptr} control blocks and why \texttt{make\_shared} allocates once.
-    \item Predict traversal cost from layout, using the cache model of Class 08.
+    \item Explain template instantiation (implicit, explicit, \texttt{extern template}) and its cost in compile time and code size.
+    \item Constrain templates with concepts (C++20); read SFINAE and \texttt{if constexpr} code written before concepts.
+    \item Predict the memory layout and access cost of \texttt{vector}, \texttt{deque}, \texttt{list}, \texttt{map}, \texttt{unordered\_map}; pick one by access pattern.
+    \item Explain iterator categories and the invalidation rules of the main containers.
+    \item Describe \texttt{unique\_ptr}, \texttt{shared\_ptr} (control block, \texttt{make\_shared}, atomic counts) and \texttt{weak\_ptr}.
+    \item Explain a lambda as a compiler-generated closure class; use perfect forwarding and variadic templates.
   \end{enumerate}
 \end{frame}
+
+% ============================================================ MOTIVATION
+\section{Motivation}
+
+\begin{frame}[fragile]{Generic code in C: \texttt{void *} and a function pointer}
+\begin{lstlisting}[language=C]
+int cmp_int(const void *a, const void *b) {
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+qsort(v, n, sizeof v[0], cmp_int);   /* one compiled qsort for every type */
+\end{lstlisting}
+\begin{lstlisting}[language=C++]
+std::sort(v.begin(), v.end(), [](int a, int b) { return a < b; });
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item \texttt{qsort}: types erased --- no checking that \texttt{cmp\_int} matches the element type; every comparison is an indirect call through a pointer, usually not inlined.
+    \item \texttt{std::sort}: a new copy of the algorithm is generated for \texttt{int} and \emph{this} lambda; the comparison is visible and can be inlined.
+    \item The price: more machine code and longer builds. This class is about that trade.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Choosing a container is choosing a memory layout}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[anchor=east] at (-0.3,0) {\texttt{vector<int>}};
+    \foreach \i in {0,...,7} { \node[cell, fill=ok!20] at (0.6*\i,0) {}; }
+    \node[anchor=west] at (5,0) {one block, sequential, prefetchable};
+    \node[anchor=east] at (-0.3,-1.3) {\texttt{list<int>}};
+    \foreach \i/\x/\y in {0/0/-1.1,1/1.5/-1.6,2/0.8/-2.0,3/2.8/-1.2,4/3.9/-1.9} { \node[cell, fill=warn!20] (n\i) at (\x,\y) {}; }
+    \draw[arr] (n0) -- (n1); \draw[arr] (n1) -- (n2); \draw[arr] (n2) -- (n3); \draw[arr] (n3) -- (n4);
+    \node[anchor=west] at (5,-1.5) {one heap node per element, pointer chase};
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item Both have $O(n)$ traversal. One touches $\lceil 4n/64 \rceil$ cache lines in order; the other one line per node, in an order the prefetcher cannot guess.
+    \item Measured on this machine (list L13, Q9): 1000 \texttt{int}s cost 4\,096 heap bytes in 1 block as a \texttt{vector}, 24\,000 bytes in 1000 blocks as a \texttt{list}.
+  \end{itemize}
+  \keyidea{The STL's complexity guarantees count operations. The machine charges for allocations and cache misses (Classes 08 and 09).}
+\end{frame}
+
+\begin{frame}{Who owns this pointer?}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \textbf{C:} \texttt{struct node *find(...)} --- must the caller free the result? Only the documentation says.
+      \vspace{2mm}
+
+      \textbf{C++:} the type says it.
+      \begin{itemize}
+        \item \texttt{T*}, \texttt{T\&}: borrowed, someone else owns it.
+        \item \texttt{std::unique\_ptr<T>}: I own it, alone; it is freed when I am destroyed.
+        \item \texttt{std::shared\_ptr<T>}: shared ownership, freed when the last owner goes.
+        \item \texttt{std::weak\_ptr<T>}: an observer that can check if the object still exists.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \textbf{And they are templates too:} \texttt{unique\_ptr<int>} is exactly one pointer (8 bytes, observed), the deleter costs nothing; \texttt{shared\_ptr<int>} is two pointers plus a separately allocated control block with atomic counts.
+      \vspace{2mm}
+      \keyidea{Ownership in the type system, at zero or known cost --- if you know where the bytes live.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ============================================================ FORMAL SETUP
+\section{Formal setup}
+
+\begin{frame}[fragile]{Templates: definitions}
+\begin{lstlisting}[language=C++]
+template <class T> T add(T a, T b) { return a + b; }       // function template
+template <class T, std::size_t N> struct Array { T a[N]; }; // class template
+template <class T> constexpr T pi = T(3.14159265358979L);   // variable template
+template <class T> using Vec = std::vector<T>;               // alias template
+\end{lstlisting}
+  \begin{itemize}
+    \item \textbf{Template parameters:} types (\texttt{class T}), values (\texttt{std::size\_t N}, non-type parameters), and templates themselves.
+    \item \textbf{Specialization:} the entity produced for concrete arguments, e.g.\ \texttt{add<int>}, \texttt{Array<double, 4>}.
+    \item \textbf{Explicit specialization:} a hand-written version for given arguments (\texttt{template <> struct hash<MyKey> \{\ldots\};}).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Instantiation: definitions}
+  \begin{itemize}
+    \item \textbf{Implicit instantiation:} using \texttt{add(1, 2)} makes the compiler generate \texttt{add<int>} in this translation unit (TU).
+    \item \textbf{Explicit instantiation definition:} \texttt{template int add<int>(int, int);} forces the code into this TU.
+    \item \textbf{Explicit instantiation declaration:} \texttt{extern template int add<int>(int, int);} promises it exists elsewhere: this TU does not instantiate it (it may still inline it).
+    \item Because instantiation needs the full definition, templates are defined in headers. Every TU that uses \texttt{add<int>} compiles its own copy; the linker keeps one (COMDAT, Class 07).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Template argument deduction (EMC++ Item 1, in brief)}
+  For \texttt{template <class T> void f(ParamType x);} called as \texttt{f(expr)}:
+  \vspace{1mm}
+
+  \centering\footnotesize
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    \texttt{ParamType} & \texttt{expr} is \texttt{const int\& cx} & \texttt{T} & \texttt{x} has type \\
+    \midrule
+    \texttt{T} (by value) & \texttt{cx} & \texttt{int} & \texttt{int} (copy: const, ref dropped) \\
+    \texttt{T\&} & \texttt{cx} & \texttt{const int} & \texttt{const int\&} \\
+    \texttt{const T\&} & \texttt{cx} & \texttt{int} & \texttt{const int\&} \\
+    \texttt{T\&\&} (forwarding) & lvalue \texttt{cx} & \texttt{const int\&} & \texttt{const int\&} (collapsed) \\
+    \texttt{T\&\&} (forwarding) & rvalue \texttt{27} & \texttt{int} & \texttt{int\&\&} \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+
+  \raggedright\footnotesize
+  \begin{itemize}
+    \item \texttt{T\&\&} with deduced \texttt{T} is a \emph{forwarding reference}: it binds to everything and records the value category in \texttt{T}.
+    \item Reference collapsing: \texttt{\& \&}, \texttt{\& \&\&}, \texttt{\&\& \&} $\to$ \texttt{\&}; only \texttt{\&\& \&\&} $\to$ \texttt{\&\&}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Concepts: definition (C++20)}
+\begin{lstlisting}[language=C++]
+template <typename T>
+concept Addable = requires(T a, T b) { { a + b } -> std::convertible_to<T>; };
+
+template <Addable T> T sum(const std::vector<T>& v);          // constrained parameter
+template <class T> requires std::integral<T> T gcd(T a, T b);  // requires-clause
+\end{lstlisting}
+  \begin{itemize}
+    \item A \textbf{concept} is a named compile-time predicate on template arguments; a \textbf{requires-expression} lists expressions that must be valid (and their result types).
+    \item A call whose arguments do not satisfy the constraints is not a candidate: the error appears at the call site, naming the failed constraint.
+    \item Standard concepts: \texttt{std::integral}, \texttt{std::copy\_constructible}, \texttt{std::movable}, \texttt{std::random\_access\_iterator}, \ldots\ (\texttt{<concepts>}, \texttt{<iterator>}).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Iterators: the glue between containers and algorithms}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, node distance=3mm]
+    \node[box, fill=gray!10] (in) {input};
+    \node[box, fill=gray!10, above=of in] (fw) {forward};
+    \node[box, fill=gray!10, above=of fw] (bi) {bidirectional};
+    \node[box, fill=gray!10, above=of bi] (ra) {random access};
+    \node[box, fill=ok!15, above=of ra] (ct) {contiguous};
+    \draw[arr] (ct) -- (ra); \draw[arr] (ra) -- (bi); \draw[arr] (bi) -- (fw); \draw[arr] (fw) -- (in);
+    \node[anchor=west, xshift=4mm] at (ct.east) {\texttt{vector}, \texttt{array}, \texttt{string}: \texttt{\&*(it + n) == \&*it + n}};
+    \node[anchor=west, xshift=4mm] at (ra.east) {\texttt{deque}: \texttt{it + n}, \texttt{it[n]} in $O(1)$};
+    \node[anchor=west, xshift=4mm] at (bi.east) {\texttt{list}, \texttt{map}, \texttt{set}: \texttt{++it}, \texttt{--it}};
+    \node[anchor=west, xshift=4mm] at (fw.east) {\texttt{forward\_list}, \texttt{unordered\_*}: \texttt{++it}, multi-pass};
+    \node[anchor=west, xshift=4mm] at (in.east) {\texttt{istream\_iterator}: single pass};
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item Each category adds operations to the one below. Algorithms state the weakest category they need: \texttt{std::sort} needs random access, so it cannot sort a \texttt{list} (use \texttt{list::sort}).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The containers, by family}
+  \footnotesize
+  \centering
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Family & Containers & Storage \\
+    \midrule
+    Sequence & \texttt{array}, \texttt{vector}, \texttt{deque} & contiguous / blocks \\
+             & \texttt{list}, \texttt{forward\_list} & one node per element \\
+    Ordered associative & \texttt{set}, \texttt{map}, \texttt{multiset}, \texttt{multimap} & balanced tree (red-black in practice) \\
+    Unordered associative & \texttt{unordered\_set}, \texttt{unordered\_map}, \ldots & bucket array + nodes \\
+    Adaptors & \texttt{stack}, \texttt{queue}, \texttt{priority\_queue} & wrap a sequence container \\
+    Views (C++17/20) & \texttt{string\_view}, \texttt{span}, ranges views & non-owning \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+  \begin{itemize}
+    \item The standard specifies interfaces, complexity and invalidation rules --- not layouts. But the rules (e.g.\ references into \texttt{unordered\_map} survive a rehash) effectively force the layouts we draw (\texttt{rules/13}).
+  \end{itemize}
+\end{frame}
+
+% ============================================================ TEMPLATE MECHANISM
+\section{What the compiler does with a template}
 
 \begin{frame}{Templates are recipes, not code}
   \centering
@@ -52,7 +235,7 @@
     \node[box, fill=accent!20, minimum width=30mm] (t) at (0,0) {\texttt{template<class T>}\\ \texttt{T sum(const vector<T>\&)}};
     \node[box, fill=ok!15, minimum width=34mm] (i1) at (5.4,0.8) {used with \texttt{int}: \texttt{sum<int>}};
     \node[box, fill=ok!15, minimum width=34mm] (i2) at (5.4,-0.8) {used with \texttt{double}: \texttt{sum<double>}};
-    \node[box, fill=gray!10, minimum width=26mm] (o1) at (10.6,0.8) {a.o and b.o: weak \texttt{sum<int>}};
+    \node[box, fill=gray!10, minimum width=26mm] (o1) at (10.6,0.8) {a.o and b.o: \texttt{sum<int>}};
     \node[box, fill=gray!10, minimum width=26mm] (o2) at (10.6,-0.8) {linker keeps one copy};
     \draw[arr] (t) -- (i1.west);
     \draw[arr] (t) -- (i2.west);
@@ -62,8 +245,52 @@
   \vspace{2mm}
   \begin{itemize}
     \item A template generates nothing until it is \emph{used} with concrete arguments; then the compiler instantiates a full copy for those arguments.
-    \item The definition must be visible at the point of use, so templates live in headers. Every translation unit that uses \texttt{sum<int>} compiles it again; the linker discards duplicates.
     \item Each distinct argument set is separate machine code: fast (types known, inlinable) but larger binaries and longer builds --- \textbf{code bloat}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Seeing the instantiations (real output, g++ 15.2, \texttt{-O0})}
+  \begin{columns}[T]
+    \begin{column}{0.4\textwidth}
+\begin{lstlisting}[language=C++]
+template <class T>
+T add(T a, T b) { return a + b; }
+int    f(int x, int y)
+  { return add(x, y); }
+double g(double x, double y)
+  { return add(x, y); }
+long   h(long x, long y)
+  { return add<long>(x, y); }
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.58\textwidth}
+      \footnotesize \texttt{nm -C inst.o | grep add} (excerpt):
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+t .text$_Z3addIdET_S0_S0_
+t .text$_Z3addIiET_S0_S0_
+t .text$_Z3addIlET_S0_S0_
+T double add<double>(double, double)
+T int add<int>(int, int)
+T long add<long>(long, long)
+\end{lstlisting}
+      \begin{itemize}
+        \item Three uses, three functions. The mangled name encodes the argument: \texttt{IiE} = \texttt{<int>}, \texttt{IdE} = \texttt{<double>}, \texttt{IlE} = \texttt{<long>}.
+        \item Each lives in its own section \texttt{.text\$<mangled name>}: a COMDAT section, so the PE linker keeps one copy across object files. (On ELF \texttt{nm} shows them as weak, \texttt{W}.)
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Code bloat and \texttt{extern template}}
+  \begin{itemize}
+    \item \textbf{Bloat:} a large function template used with $k$ argument sets produces $k$ bodies; a class template, one per member function \emph{actually used} (members are instantiated lazily).
+    \item Costs: compile time (each TU re-instantiates), object size, link time, and instruction-cache pressure at run time.
+    \item \textbf{Remedies:}
+      \begin{itemize}
+        \item hoist type-independent code into a non-template base or helper (e.g.\ a \texttt{void*}-based core, as \texttt{qsort} does, with a thin typed wrapper);
+        \item \texttt{extern template class small\_vector<int, 8>;} in users plus one \texttt{template class small\_vector<int, 8>;} in a single \texttt{.cpp}: one instantiation for the whole program.
+      \end{itemize}
+    \item \textbf{Measure:} \texttt{nm -C x.o | grep -c "small\_vector<"} and \texttt{size x.o} at \texttt{-O0} and \texttt{-O2} (lab 13, task 6).
   \end{itemize}
 \end{frame}
 
@@ -71,14 +298,12 @@
 \begin{lstlisting}[language=C++]
 template <typename T>
 concept Addable = requires(T a, T b) { { a + b } -> std::convertible_to<T>; };
-
 template <Addable T>
 T sum(const std::vector<T>& v) {
     T acc{};
     for (const T& x : v) acc = acc + x;
     return acc;
 }
-
 template <typename T>
 void put(std::ostream& os, const T& x) {
     if constexpr (std::is_trivially_copyable_v<T>)
@@ -89,8 +314,52 @@ void put(std::ostream& os, const T& x) {
 \end{lstlisting}
   \footnotesize
   \begin{itemize}
-    \item \texttt{sum(std::vector<std::mutex>\{\})} fails at the call with ``constraints not satisfied'', not deep inside the body. Before C++20 the same effect needed SFINAE (\texttt{std::enable\_if}).
-    \item \texttt{nm -C a.o | grep sum} shows each instantiation as its own weak symbol (\texttt{W}).
+    \item \texttt{sum(std::vector<std::mutex>\{\})} fails at the call with ``constraints not satisfied'', not deep inside the body.
+    \item \texttt{if constexpr} discards the branch not taken: \texttt{x.serialize} need not exist for trivially copyable \texttt{T}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{What a constraint error looks like (real g++ 15.2 output)}
+\begin{lstlisting}[language=C++]
+template <std::integral T>
+constexpr T gcd(T a, T b) { while (b) { a %= b; std::swap(a, b); } return a; }
+static_assert(gcd(12, 18) == 6);
+double bad = gcd(1.5, 2.5);
+\end{lstlisting}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+cpt.cpp:6:17: error: no matching function for call to 'gcd(double, double)'
+cpt.cpp:6:17: note: there is 1 candidate
+cpt.cpp:4:13: note: candidate 1: 'template<class T>  requires  integral<T> constexpr T gcd(T, T)'
+cpt.cpp:4:13: note: template argument deduction/substitution failed:
+cpt.cpp:4:13: note: constraints not satisfied
+.../include/c++/15.2.0/concepts:109:24: note: the expression 'is_integral_v<_Tp> [with _Tp = double]' evaluated to 'false'
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item Six lines, all about the call. Without the constraint, \texttt{a \%= b} on \texttt{double} fails inside the body, and in deeper templates the message can run for pages.
+    \item The \texttt{static\_assert} line is checked at compile time: \texttt{gcd} is \texttt{constexpr}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Before C++20: SFINAE and tag dispatch}
+\begin{lstlisting}[language=C++]
+// SFINAE: an invalid type in the signature removes the candidate silently
+template <class T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
+T gcd_old(T a, T b);
+// C++20 equivalent (rule-file self-check 7)
+template <std::integral T> T gcd_new(T a, T b);
+
+// Tag dispatch: pick an overload by iterator category, at compile time
+template <class It> void adv(It& it, int n, std::random_access_iterator_tag) { it += n; }
+template <class It> void adv(It& it, int n, std::input_iterator_tag) { while (n--) ++it; }
+template <class It> void adv(It& it, int n) {
+    adv(it, n, typename std::iterator_traits<It>::iterator_category{});
+}
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item SFINAE = ``substitution failure is not an error'': if substituting \texttt{T} makes the declaration ill-formed, the overload is dropped instead of reported.
+    \item Tag dispatch is how \texttt{std::advance} is $O(1)$ for \texttt{vector} and $O(n)$ for \texttt{list}. Today: \texttt{if constexpr (std::random\_access\_iterator<It>)}.
   \end{itemize}
 \end{frame}
 
@@ -99,22 +368,102 @@ void put(std::ostream& os, const T& x) {
 int base = 10;
 std::vector<int> v{1, 2, 3};
 auto f = [base, &v](int x) { return x + base + (int)v.size(); };
-
 // Roughly what the compiler generates:
 struct __closure {
     int base;                    // captured by value: a copy, made now
     std::vector<int>& v;         // captured by reference: stored as an address
     int operator()(int x) const { return x + base + (int)v.size(); }
 };
-// sizeof(f): typically 16 on x86-64 (int, padding, pointer)
 \end{lstlisting}
   \footnotesize
   \begin{itemize}
-    \item Every lambda has its own unique type. \texttt{std::sort(v.begin(), v.end(), [](int a, int b)\{ return a < b; \})} instantiates \texttt{sort} for that type, so the comparison can be inlined.
-    \item \texttt{qsort} calls its comparator through a function pointer on every comparison; the compiler usually cannot inline across it. Measure the difference; do not quote one.
-    \item \texttt{std::function} erases the type: it may heap-allocate large closures and calls indirectly.
+    \item Observed here: \texttt{sizeof(f) = 16} (an \texttt{int}, 4 bytes padding, a pointer) and \texttt{f(1) = 14}.
+    \item Every lambda has its own unique type. \texttt{operator()} is \texttt{const} unless the lambda is \texttt{mutable}.
+    \item A captureless lambda converts to a plain function pointer: it has no state.
   \end{itemize}
 \end{frame}
+
+\begin{frame}[fragile]{Template parameter vs.\ \texttt{std::function} (real g++ 15.2 \texttt{-O2})}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\tiny]
+#include <functional>
+template <class F> int apply_t(F f, int x)
+  { return f(x); }
+int apply_f(const std::function<int(int)>& f,
+            int x) { return f(x); }
+int via_template(int n, int x) {
+  return apply_t([n](int v) { return v + n; }, x);
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+_Z7apply_fRKSt8functionIFiiEEi:
+  sub  rsp, 56
+  mov  DWORD PTR 44[rsp], edx
+  cmp  QWORD PTR 16[rcx], 0      ; empty?
+  je   .L5
+  lea  rdx, 44[rsp]
+  call [QWORD PTR 24[rcx]]       ; indirect call
+  add  rsp, 56
+  ret
+  call _ZSt25__throw_bad_function_callv
+_Z12via_templateii:
+  lea  eax, [rcx+rdx]            ; the whole lambda
+  ret
+\end{lstlisting}
+      \footnotesize Directives and local labels removed.
+    \end{column}
+  \end{columns}
+  \vspace{1mm}
+  \footnotesize
+  \begin{itemize}
+    \item Through a template, the lambda is inlined: one \texttt{lea}. Through \texttt{std::function}: an emptiness check and an indirect call --- and storing a large closure allocates (list L13, Q10).
+    \item Use \texttt{std::function} when you must store callables of different types; otherwise take \texttt{F} as a template parameter (or \texttt{auto}).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Variadic templates and perfect forwarding}
+\begin{lstlisting}[language=C++]
+template <class T, class... Args>
+T* construct_at_end(T* end, Args&&... args) {
+    return ::new (static_cast<void*>(end)) T(std::forward<Args>(args)...);
+}
+template <class T, class... Args>
+std::unique_ptr<T> my_make_unique(Args&&... args) {
+    return std::unique_ptr<T>(new T(std::forward<Args>(args)...));
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item \texttt{Args\&\&... args}: a pack of forwarding references; \texttt{args...} expands it.
+    \item \texttt{std::forward<Args>(a)} is a cast: it yields an rvalue if \texttt{a} was bound to an rvalue, an lvalue otherwise. So \texttt{emplace\_back(std::string("x"))} moves and \texttt{emplace\_back(s)} copies (EMC++ Items 24--25).
+    \item \texttt{emplace\_back} builds the element in place from constructor arguments: placement \texttt{new} (Class 09) plus forwarding.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Policy-based design (MCD ch.~1) --- compiled here}
+\begin{lstlisting}[language=C++]
+struct NoCheck     { static void check(std::size_t, std::size_t) {} };
+struct BoundsCheck { static void check(std::size_t i, std::size_t n)
+                     { if (i >= n) { std::puts("index out of range"); std::exit(1); } } };
+template <class T, std::size_t N, class CheckPolicy = NoCheck>
+struct Array {
+    T a[N];
+    T& operator[](std::size_t i) { CheckPolicy::check(i, N); return a[i]; }
+};
+Array<int, 4> fast{};                 // no check
+Array<int, 4, BoundsCheck> safe{};    // check, inlined, no virtual call
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item Observed: \texttt{sizeof} is 16 for both (policies are stateless); \texttt{safe[4] = 3} printed \texttt{index out of range} and exited with status 1.
+    \item Behaviour is chosen at compile time by a template argument: no vtable, no per-call dispatch. The standard library uses the same idea for allocators, hashers and comparators.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ CONTAINERS
+\section{Container layouts}
 
 \begin{frame}{\texttt{std::vector}: three pointers and a contiguous buffer}
   \centering
@@ -122,7 +471,7 @@ struct __closure {
     \node[draw, fill=accent!20, minimum width=14mm, minimum height=5mm] (b) at (0,0) {begin};
     \node[draw, fill=accent!20, minimum width=14mm, minimum height=5mm, below=0pt of b] (e) {end};
     \node[draw, fill=accent!20, minimum width=14mm, minimum height=5mm, below=0pt of e] (c) {cap\_end};
-    \node[above=1mm of b] {stack: 24 B};
+    \node[above=1mm of b] {object: 24 B};
     \foreach \i in {0,...,5} { \node[cell, fill=ok!20, minimum width=9mm] (x\i) at (3+0.9*\i,1.0) {e\i}; }
     \foreach \i in {6,7} { \node[cell, fill=gray!10, minimum width=9mm] (x\i) at (3+0.9*\i,1.0) {}; }
     \node[above=1mm of x3] {heap buffer};
@@ -133,13 +482,13 @@ struct __closure {
   \vspace{2mm}
   \begin{itemize}
     \footnotesize
-    \item \texttt{size() = end - begin}, \texttt{capacity() = cap\_end - begin}. Elements are contiguous: \texttt{v.data()} is a C array.
-    \item Traversal is a linear scan: one cache miss per 64-byte line at most, and the hardware prefetcher sees the pattern (Class 08).
-    \item Insert or erase in the middle moves every later element: $O(n)$ moves, but they are sequential moves.
+    \item \texttt{size() = end - begin}, \texttt{capacity() = cap\_end - begin}. Observed: \texttt{sizeof(std::vector<int>) = 24} (libstdc++, x86-64).
+    \item Elements are contiguous: \texttt{v.data()} is a C array. Traversal is a linear scan the prefetcher recognizes (Class 08).
+    \item Insert or erase in the middle moves every later element: $O(n)$ moves, but sequential ones.
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Growth: why \texttt{push\_back} is amortized $O(1)$}
+\begin{frame}{Growth: what happens on a full buffer}
   \centering
   \begin{tikzpicture}[font=\scriptsize]
     \foreach \i in {0,...,3} { \node[cell, fill=ok!20] at (0.6*\i,0) {}; }
@@ -151,14 +500,36 @@ struct __closure {
     \draw[arr] (0.9,-0.3) -- (0.9,-0.8);
     \node[anchor=west] at (2.4,-0.55) {allocate $2\times$, move 4 elements, free the old buffer};
   \end{tikzpicture}
+  \vspace{2mm}
+  \begin{enumerate}
+    \item Allocate a new buffer of capacity $g \cdot \text{cap}$ ($g > 1$ is implementation-defined).
+    \item Construct the new element in the new buffer (so \texttt{v.push\_back(v[0])} still reads valid memory).
+    \item Move (or copy, see below) the old elements over; destroy the originals; free the old buffer.
+  \end{enumerate}
+  \footnotesize Observed capacities for 1000 \texttt{push\_back}s on libstdc++: \texttt{1 2 4 8 16 32 64 128 256 512 1024} --- $g = 2$.
+\end{frame}
+
+\begin{frame}{Proposition: \texttt{push\_back} is amortized $O(1)$}
+  \textbf{Proposition.} With geometric growth by a factor $g > 1$ from capacity 1, $n$ consecutive \texttt{push\_back}s on an empty vector perform at most $(n-1)\,\dfrac{g}{g-1}$ element moves in reallocations, i.e.\ $O(1)$ amortized per call.
+  \vspace{2mm}
+
+  \textbf{Derivation.}
+  \begin{enumerate}
+    \item A reallocation happens when size $=$ capacity $= c$; it moves $c$ elements.
+    \item The last one happens before push number $n$, so its $c_{\text{last}} \le n - 1$.
+    \item Capacities shrink by $g$ going backwards: total $\le c_{\text{last}}\bigl(1 + \tfrac1g + \tfrac1{g^2} + \cdots\bigr) = c_{\text{last}}\,\dfrac{g}{g-1} \le (n-1)\,\dfrac{g}{g-1}$.
+    \item For $g = 2$: fewer than $2n$ moves for $n$ pushes.
+  \end{enumerate}
   \vspace{1mm}
+  \textbf{Contrast.} Growing by a constant $+k$ moves $k + 2k + \cdots \approx n^2/(2k)$ elements: $\Theta(n)$ amortized per push.
+\end{frame}
+
+\begin{frame}{Growth needs \texttt{noexcept} moves}
   \begin{itemize}
-    \footnotesize
-    \item On a full buffer, allocate capacity $g \cdot \text{cap}$, move the elements over, free the old buffer. The factor $g > 1$ is implementation-defined (libstdc++ uses 2).
-    \item Moves over $n$ pushes: $\displaystyle \frac{n}{g} + \frac{n}{g^2} + \cdots \le \frac{n}{g-1}$, so $\le n$ for $g = 2$: $O(1)$ amortized per push.
-    \item Growing by a constant $+k$ instead costs $\Theta(n^2/k)$ moves in total.
-    \item \texttt{reserve(n)} removes every reallocation when you know $n$.
-    \item Reallocation \emph{moves} elements only if the move constructor is \texttt{noexcept}; otherwise it \emph{copies}, to keep the strong exception guarantee (\texttt{std::move\_if\_noexcept}, Class 04).
+    \item \texttt{push\_back} promises the \textbf{strong guarantee}: if it throws, the vector is unchanged (Class 04).
+    \item If a move constructor can throw, moving half the elements and then failing would leave the old buffer gutted. So the vector \emph{copies} instead, unless the move is \texttt{noexcept}: \texttt{std::move\_if\_noexcept}.
+    \item A class with a move constructor that is not declared \texttt{noexcept} silently gets copied on every growth.
+    \item Rule: declare move operations \texttt{noexcept} when they cannot throw (EMC++ Item 14). The lab's \texttt{small\_vector} must use \texttt{noexcept(std::is\_nothrow\_move\_constructible\_v<T>)} --- see the lab section.
   \end{itemize}
 \end{frame}
 
@@ -168,7 +539,6 @@ std::vector<int> v{1, 2, 3};
 int& first = v[0];
 for (auto it = v.begin(); it != v.end(); ++it)
     if (*it == 2) v.push_back(4);   // UB if it reallocates: `it` and `first` dangle
-
 std::erase_if(v, [](int x) { return x % 2 == 0; });   // C++20: no hand-written loop
 \end{lstlisting}
   \footnotesize
@@ -184,8 +554,17 @@ std::erase_if(v, [](int x) { return x % 2 == 0; });   // C++20: no hand-written 
     \bottomrule
   \end{tabular}
   \vspace{1mm}
-
   \raggedright The rule follows from the layout: anything that moves elements in memory invalidates what pointed at them.
+\end{frame}
+
+\begin{frame}{Deriving the invalidation rules from the layouts}
+  \begin{itemize}
+    \item \textbf{\texttt{vector}:} a reallocation moves every element to a new buffer $\Rightarrow$ all iterators, pointers, references die. Without reallocation, an insert shifts the elements after the point $\Rightarrow$ those die.
+    \item \textbf{\texttt{list}/\texttt{map}:} elements are separate nodes that never move; insert only relinks pointers $\Rightarrow$ nothing dies; erase frees one node $\Rightarrow$ only its iterators die.
+    \item \textbf{\texttt{unordered\_map}:} a rehash builds a new bucket array but keeps the nodes $\Rightarrow$ references to elements survive; iterators (which walk buckets) do not.
+    \item \textbf{\texttt{deque}:} pushing at an end may reallocate the \emph{map of blocks}, never the blocks $\Rightarrow$ references survive, iterators (which point into the map) die.
+  \end{itemize}
+  \keyidea{Do not memorize the table; redraw the layout and ask ``did this element's address change?''}
 \end{frame}
 
 \begin{frame}{Node-based containers: \texttt{list} and \texttt{map}}
@@ -203,7 +582,6 @@ std::erase_if(v, [](int x) { return x % 2 == 0; });   // C++20: no hand-written 
             child[missing] };
       \end{tikzpicture}
       \vspace{2mm}
-
       \begin{tikzpicture}[font=\scriptsize]
         \node[draw, fill=accent!20, minimum width=9mm] (c) at (0,0) {color};
         \node[draw, fill=accent!20, minimum width=9mm, right=0pt of c] (p) {parent};
@@ -216,9 +594,9 @@ std::erase_if(v, [](int x) { return x % 2 == 0; });   // C++20: no hand-written 
     \begin{column}{0.48\textwidth}
       \footnotesize
       \begin{itemize}
-        \item \texttt{std::map}/\texttt{set} are red-black trees in the major implementations. Each element is a separately allocated node: three pointers and a color before the key and value (32 bytes of header in libstdc++ on x86-64), plus the allocator's own header and rounding.
-        \item Lookup is $O(\log n)$ \emph{dependent} loads: the next address is unknown until the current node arrives. Each level can be a cache miss.
-        \item \texttt{std::list}: two pointers per node; traversal is a pointer chase the prefetcher cannot predict.
+        \item \texttt{std::map}/\texttt{set} are red-black trees in the major implementations. Each element is a separately allocated node: colour and three pointers (32 bytes in libstdc++ on x86-64) before the value.
+        \item Lookup is $O(\log n)$ \emph{dependent} loads: the next address is unknown until the current node arrives.
+        \item \texttt{std::list}: two pointers per node; traversal is a pointer chase.
         \item In exchange: stable addresses, $O(1)$ splice, no invalidation on insert.
       \end{itemize}
     \end{column}
@@ -241,8 +619,8 @@ std::erase_if(v, [](int x) { return x % 2 == 0; });   // C++20: no hand-written 
       \end{tikzpicture}
       \footnotesize
       \begin{itemize}
-        \item Separate chaining: a bucket array plus one allocated node per element. Average $O(1)$: hash, one bucket load, then a short chain.
-        \item When \texttt{size()/bucket\_count()} exceeds \texttt{max\_load\_factor()} (default 1.0) it rehashes: new bucket array, every node relinked.
+        \item Separate chaining: a bucket array plus one node per element. Average $O(1)$: hash, one bucket load, a short chain.
+        \item When \texttt{size()/bucket\_count()} exceeds \texttt{max\_load\_factor()} (default 1.0) it rehashes.
       \end{itemize}
     \end{column}
     \begin{column}{0.48\textwidth}
@@ -258,7 +636,7 @@ std::erase_if(v, [](int x) { return x % 2 == 0; });   // C++20: no hand-written 
       \footnotesize
       \begin{itemize}
         \item \texttt{deque}: fixed-size blocks plus an array of block pointers. $O(1)$ push at both ends; elements never move once placed.
-        \item Indexing is two loads (block pointer, then element); traversal is contiguous within a block.
+        \item Indexing is two loads (block pointer, then element). Observed: \texttt{sizeof(std::deque<int>) = 80}.
       \end{itemize}
     \end{column}
   \end{columns}
@@ -273,17 +651,30 @@ std::erase_if(v, [](int x) { return x % 2 == 0; });   // C++20: no hand-written 
     \midrule
     \texttt{vector} & $O(n)$; $O(\log n)$ sorted & $O(n)$ moves & sequential & spare capacity only \\
     \texttt{deque} & $O(n)$ & $O(n)$ moves & sequential per block & block-map share \\
-    \texttt{list} & $O(n)$ & $O(1)$ given iterator & pointer chase & 2 pointers, header \\
+    \texttt{list} & $O(n)$ & $O(1)$ given iterator & pointer chase & 2 pointers, alloc header \\
     \texttt{map} & $O(\log n)$ & $O(\log n)$ & pointer chase & node + alloc header \\
     \texttt{unordered\_map} & $O(1)$ avg & $O(1)$ avg & pointer chase & next ptr, bucket, header \\
     \bottomrule
   \end{tabular}
   \vspace{3mm}
   \begin{itemize}
-    \item Big-O counts operations; the machine charges for cache misses. A linear search over a small sorted \texttt{vector} can beat a \texttt{map} lookup because it touches few lines and the prefetcher helps.
-    \item Where the crossover lies depends on element size, $n$ and the machine: that is the benchmark the syllabus suggests (\texttt{vector} vs.\ \texttt{list} traversal), not a fact to memorize.
+    \item Big-O counts operations; the machine charges for cache misses and allocations. A linear search over a small \texttt{vector} can beat a \texttt{map} lookup.
+    \item Where the crossover lies depends on element size, $n$ and the machine: benchmark it (worked example 4), do not memorize it.
   \end{itemize}
 \end{frame}
+
+\begin{frame}{\texttt{vector<bool>} is not a container of \texttt{bool}}
+  \begin{itemize}
+    \item The standard specializes \texttt{vector<bool>} to pack bits: 8 elements per byte.
+    \item \texttt{v[i]} cannot return \texttt{bool\&} (a bit has no address): it returns a proxy object, \texttt{std::vector<bool>::reference}.
+    \item So \texttt{bool* p = \&v[0];} does not compile, \texttt{auto x = v[0];} is a proxy (not a copy of a \texttt{bool}), and the type does not meet the container requirements (Sutter, \emph{More Exceptional C++} Item 6; list L13, Q6).
+    \item Observed: \texttt{sizeof(std::vector<bool>) = 40} here, vs.\ 24 for \texttt{vector<int>} (it stores bit offsets too).
+    \item Need real \texttt{bool}s: \texttt{std::vector<char>} or \texttt{std::deque<bool>}; need a fixed bit set: \texttt{std::bitset<N>}.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ SMART POINTERS
+\section{Smart pointers}
 
 \begin{frame}{Smart pointers: where the counts live}
   \centering
@@ -305,9 +696,27 @@ std::erase_if(v, [](int x) { return x % 2 == 0; });   // C++20: no hand-written 
   \end{tikzpicture}
   \vspace{2mm}
   \begin{itemize}
-    \item \texttt{unique\_ptr<T>} with the default deleter is one pointer: no counts, no overhead over a raw pointer in practice. \texttt{shared\_ptr<T>} is two pointers.
+    \item \texttt{unique\_ptr<T>} with the default deleter is one pointer. \texttt{shared\_ptr<T>} is two pointers.
     \item Copying a \texttt{shared\_ptr} increments the strong count \emph{atomically}: a locked read-modify-write on x86 (Class 15). Pass by \texttt{const\&} when you do not need a new owner.
     \item With \texttt{make\_shared}, the object's memory is freed only when the \emph{weak} count also drops to 0.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The \texttt{shared\_ptr} lifecycle as a state machine}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[box, fill=ok!15, minimum width=26mm] (a) at (0,0) {alive\\ strong $\ge 1$};
+    \node[box, fill=warn!15, minimum width=26mm] (b) at (5,0) {expired\\ strong $= 0$, weak $\ge 1$};
+    \node[box, fill=gray!15, minimum width=26mm] (c) at (10,0) {control block freed\\ strong $=$ weak $= 0$};
+    \draw[arr] (a) -- node[above, align=center, font=\tiny]{last \texttt{shared\_ptr}\\dies} node[below, font=\tiny]{\texttt{\textasciitilde T()} runs} (b);
+    \draw[arr] (b) -- node[above, align=center, font=\tiny]{last \texttt{weak\_ptr}\\dies} (c);
+    \draw[arr] (a.south) to[bend right=18] node[below, font=\tiny]{no weak refs: both at once} (c.south);
+    \node[above=1mm of a, font=\tiny] {copy / reset: strong $\pm 1$ atomically};
+  \end{tikzpicture}
+  \vspace{4mm}
+  \begin{itemize}
+    \item \texttt{weak\_ptr::lock()} atomically checks ``strong $> 0$'' and, if so, increments it: never resurrects an expired object.
+    \item With \texttt{make\_shared}, the \texttt{T} storage lives in the control block: freed at the \emph{third} state, not the second.
   \end{itemize}
 \end{frame}
 
@@ -329,94 +738,529 @@ public:
     T* operator->() const { return p_; }
 };
 \end{lstlisting}
-  \footnotesize Not thread-safe: two threads copying the same pointer race on \texttt{strong} (a data race is UB; Class 14). \texttt{std::shared\_ptr} uses atomic counts. If \texttt{new Ctrl} throws, \texttt{p} leaks --- the standard version deletes it.
+  \footnotesize Simplified. Not thread-safe: two threads copying the same pointer race on \texttt{strong} (a data race is UB; Class 14). \texttt{std::shared\_ptr} uses atomic counts. If \texttt{new Ctrl} throws, \texttt{p} leaks --- the standard version deletes it.
 \end{frame}
 
-\begin{frame}{Where the bytes live: check with \texttt{sizeof}}
+\begin{frame}{Where the bytes live: check with \texttt{sizeof} (observed)}
   \centering
-  \footnotesize
+  \scriptsize
   \begin{tabular}{@{}lll@{}}
     \toprule
-    Type & \texttt{sizeof}$^{*}$ & Heap use \\
+    Type & \texttt{sizeof} & Heap use \\
     \midrule
     \texttt{std::vector<T>} & 24 & one buffer of \texttt{capacity()} elements \\
-    \texttt{std::string} & 32 & none up to 15 chars (small-string opt.), then a buffer \\
-    \texttt{std::unique\_ptr<T>} & 8 & the object \\
-    \texttt{std::shared\_ptr<T>} & 16 & object + control block (1 or 2 allocations) \\
-    \texttt{std::function<R(A)>} & 32 & none for small closures, else one allocation \\
-    lambda capturing an \texttt{int} & 4 & none \\
+    \texttt{std::string} & 32 & none up to 15 chars (empty capacity = 15), then a buffer \\
+    \texttt{std::unique\_ptr<int>} & 8 & the object \\
+    \texttt{std::unique\_ptr<int, void(*)(int*)>} & 16 & the object; the deleter pointer is stored \\
+    \texttt{std::shared\_ptr<int>}, \texttt{weak\_ptr<int>} & 16 & object + control block (1 or 2 allocations) \\
+    \texttt{std::function<int(int)>} & 32 & none for small closures, else one allocation \\
+    closure \texttt{[n]}, \texttt{[\&n]}, \texttt{[]} & 4, 8, 1 & none \\
     \bottomrule
   \end{tabular}
   \vspace{3mm}
   \begin{itemize}
-    \item $^{*}$libstdc++ on x86-64. These are implementation choices, not standard guarantees (libc++ and MSVC differ). Verify on your toolchain with \texttt{static\_assert(sizeof(...) == ...)} or Compiler Explorer.
-    \item A \texttt{vector<std::string>} of short strings is one allocation; a \texttt{vector<std::string>} of long strings is $n + 1$.
+    \item libstdc++ (g++ 15.2) on x86-64 Windows, printed by programs in the scratch folder and \texttt{Listas/check/L13/q10\_smart\_lambda.cpp}.
+    \item Implementation choices, not standard guarantees (libc++ and MSVC differ). Pin them in your code with \texttt{static\_assert} if you rely on them.
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Pitfalls}
+% ============================================================ WORKED EXAMPLES
+\section{Worked examples}
+
+\begin{frame}[fragile]{Worked example 1: inserting through an invalidated iterator --- problem}
+  \footnotesize\textbf{Source:} Stroustrup, TC++PL 3e, \S16.5 Exercise 15, p.~460, referring to \S16.3.6, p.~454 (list L13, Q7); no answer in the book.
+  \vspace{1mm}
+
+  ``15. (1.5) Outline the possible behavior of \texttt{duplicate\_elements()} from \S16.3.6 for a \texttt{vector<string>} with the three elements \texttt{don't do this}.''
+  \vspace{1mm}
+
+  From \S16.3.6: ``[\ldots] beware of using the iterator that was used to indicate where an insertion took place; \texttt{insert()} makes its first argument invalid. For example:
+\begin{lstlisting}[language=C++]
+void duplicate_elements(vector<string>& f)
+{
+    for(vector<string>::iterator p = f.begin(); p!=f.end(); ++p) f.insert(p,*p);// No!
+}
+\end{lstlisting}
+  Just think of it (\S16.5[15]). A \texttt{vector} implementation would move all elements -- or at least all elements after \texttt{p} -- to make room for the new element.''
+\end{frame}
+
+\begin{frame}{Worked example 1: method and steps}
+  \textbf{Method.} Apply the invalidation rule, then follow both layouts the vector can be in.
+  \begin{enumerate}
+    \item \texttt{insert(p, x)} invalidates every iterator if it reallocates, else every iterator at or after \texttt{p}. Either way \texttt{p} is invalid after the call: \texttt{++p} is undefined behaviour from the first iteration.
+    \item \textbf{No spare capacity} (an initializer list gives capacity 3; observed \texttt{size=3 capacity=3}): the first insert reallocates; \texttt{p} points into the freed buffer; \texttt{++p}, \texttt{*p} read freed memory: crash, garbage or heap corruption.
+    \item \textbf{Spare capacity:} no reallocation; the copy goes to position 0 and the original shifts to 1; \texttt{++p} lands on the \emph{original} \texttt{"don't"} and duplicates it again --- forever, until a reallocation makes \texttt{p} dangle.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 1: observed, fixed, interpreted}
+  \footnotesize Built with libstdc++'s debug mode (\texttt{g++ -std=c++20 -O0 -D\_GLIBCXX\_DEBUG}; safe iterators), the book's loop stops at once:
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+size=3 capacity=3
+.../include/c++/15.2.0/debug/safe_iterator.h:392:
+Error: attempt to increment a singular iterator.
+\end{lstlisting}
+  Fix: use the iterator \texttt{insert} returns (it points to the inserted copy), step over both copies:
+\begin{lstlisting}[language=C++]
+void duplicate_elements_ok(vector<string>& f) {
+    for (auto p = f.begin(); p != f.end(); p += 2)
+        p = f.insert(p, *p);
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item It printed \texttt{don't don't do do this this} (list L13, Q7).
+    \item Still $O(n^2)$: each insert shifts the tail. Building a new vector in one pass is $O(n)$.
+    \item \textbf{Interpretation:} the same source line is a crash or an infinite loop depending on \texttt{capacity()} --- undefined behaviour has no single ``wrong answer''.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2: what \texttt{remove()} removes --- problem}
+  \footnotesize\textbf{Source:} Sutter, \emph{More Exceptional C++}, Item 2 (list L13, Q5); solution in the book.
+  \vspace{1mm}
+
+  ``1. What does the \texttt{std::remove()} algorithm do? Be specific. 2. Write code that eliminates all values equal to 3 from a \texttt{std::vector<int>}. 3. A programmer working on your team wrote the following alternative pieces of code to remove the \emph{n}-th element of a container.'' Method 1: a special-purpose \texttt{remove\_nth(first, last, n)}. Method 2:
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\tiny]
+// Method 2: Write a function object which returns
+// true the nth time it's applied, and use
+// that as a predicate for remove_if.
+class FlagNth
+{
+public:
+  FlagNth( size_t n ) : current_(0), n_(n) { }
+  template<typename T>
+  bool operator()( const T& ) { return ++current_ == n_; }
+private:
+  size_t       current_;
+  const size_t n_;
+};
+// Example invocation
+... remove_if( v.begin(), v.end(), FlagNth(3) ) ...
+\end{lstlisting}
+  ``a. Implement the missing part of Method 1. b. Which method is better? Why?''
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2: steps and observed output}
+  \begin{enumerate}
+    \item \texttt{remove} sees only an iterator range, so it cannot change the size. It moves the kept elements to the front, in order, and returns the new logical end.
+    \item Erase--remove idiom: \texttt{v.erase(std::remove(v.begin(), v.end(), 3), v.end());} --- or C++20 \texttt{std::erase(v, 3);}.
+    \item Method 2 is \emph{wrong}: algorithms may copy their predicate, and \texttt{FlagNth}'s counter lives in each copy. libstdc++'s \texttt{remove\_if} first runs \texttt{find\_if} with a copy, then continues with the original, whose count restarts.
+  \end{enumerate}
+  \footnotesize Observed (\texttt{Listas/check/L13/q5\_remove.cpp}, g++ 15.2):
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+remove(...,3) returned index 6
+after remove, before erase: 1 2 1 2 1 2 1 2 3  (size 9)
+after erase: 1 2 1 2 1 2  (size 6)
+remove_nth(.., 2): 10 20 40 50 60 70 80 90  (size 8)
+remove_if(.., FlagNth(3)): 10 20 40 50 70 80 90  (size 7)
+\end{lstlisting}
+  \textbf{Answer/interpretation.} Method 1. Predicates must be pure functions of their arguments (Sutter Item 3): here two elements (30 and 60) disappeared.
+\end{frame}
+
+\begin{frame}{Worked example 3: space overhead of the containers --- problem and method}
+  \textbf{Source:} Stroustrup, TC++PL 3e, \S17.8 Exercise 22, p.~505 (list L13, Q9); no answer in the book.
+  \vspace{2mm}
+
+  ``22. (2.5) Determine the space overhead of each of the standard containers on your implementation.''
+  \vspace{2mm}
+
+  \textbf{Method.}
+  \begin{enumerate}
+    \item Overhead $=$ \texttt{sizeof(container)} $+$ heap bytes beyond the payload, for $N = 1000$ \texttt{int}s.
+    \item Give each container a counting allocator: add bytes and blocks on \texttt{allocate}, subtract on \texttt{deallocate}; what remains is the live footprint.
+    \item Predict each node size by hand from the layouts, then compare.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 3: results (observed, libstdc++, g++ 15.2)}
+  \centering\footnotesize
+  \begin{tabular}{@{}lrrrrl@{}}
+    \toprule
+    container & sizeof & heap (B) & blocks & B/element & where the bytes go\\
+    \midrule
+    \texttt{vector<int>} & 24 & 4\,096 & 1 & 4.12 & capacity 1024\\
+    \texttt{vector<int>} + \texttt{reserve} & 24 & 4\,000 & 1 & 4.02 & exact capacity\\
+    \texttt{deque<int>} & 80 & 4\,240 & 9 & 4.32 & 8 blocks of 512\,B + map\\
+    \texttt{list<int>} & 24 & 24\,000 & 1000 & 24.02 & next, prev, int (+4 pad)\\
+    \texttt{forward\_list<int>} & 8 & 16\,000 & 1000 & 16.01 & next, int (+4 pad)\\
+    \texttt{set<int>} & 48 & 40\,000 & 1000 & 40.05 & colour, 3 pointers, int\\
+    \texttt{map<int,int>} & 48 & 40\,000 & 1000 & 40.05 & same node, 8-byte pair\\
+    \texttt{unordered\_set<int>} & 56 & 24\,872 & 1001 & 24.93 & 16\,B nodes + 1109 buckets\\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+
+  \raggedright\footnotesize
+  \begin{itemize}
+    \item Hand check: list node $8+8+4 \to 24$; tree node $8+3\cdot 8 + 4 \to 40$; hash node $8 + 4 \to 16$, buckets $8872/8 = 1109$.
+    \item \textbf{Interpretation:} node-based containers cost 4--10$\times$ the payload, plus the allocator's own header per block (not counted here), plus scattering.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Worked example 4: when $O(N^2)$ beats $O(N)$}
+  \footnotesize\textbf{Source:} Stroustrup, TC++PL 3e, \S18.13 Exercise 1, p.~547 (list L13, Q8). ``1. (2) Learn \emph{O()} notation. Give a realistic example in which an \emph{O(N*N)} algorithm is faster than an \emph{O(N)} algorithm for some \texttt{N>10}.''
+  \vspace{2mm}
+
+  \normalsize
+  \begin{enumerate}
+    \item \textbf{Model:} $T_2(N) \approx c_2 N^2$, $T_1(N) \approx c_1 N + c_0$. The quadratic one wins for $N < N^\ast \approx c_1/c_2$ (ignoring $c_0$).
+    \item \textbf{Example:} ``does this array of $N$ distinct \texttt{int}s contain a duplicate?'' Quadratic: compare all $N(N-1)/2$ pairs in place ($c_2$: one compare in L1). Linear: insert into \texttt{unordered\_set} ($c_1$: an allocation, a hash, a pointer chase per element).
+    \item \textbf{Measure} both (median of 9 trials, two runs, \texttt{q8\_n2\_vs\_n.cpp}).
+  \end{enumerate}
+  \vspace{1mm}
+  \footnotesize\textbf{Result on this machine (list L13, Q8):} the pairwise scan was faster for every $N \le 512$ and slower from $N = 1024$, in both runs. The absolute times vary run to run --- reproduce them, do not quote them.
+\end{frame}
+
+\begin{frame}{Worked example 5: smart pointers and closures --- problem}
+  \footnotesize\textbf{Origin:} original exercise (list L13, Q10) built on \texttt{rules/13} (\emph{Smart pointers}, \emph{Lambdas}); the books on disk have no exercise on C++11 smart pointers or lambdas.
+  \vspace{2mm}
+
+  \normalsize
+  \begin{enumerate}
+    \item[(b)] How many heap allocations do \texttt{std::shared\_ptr<int> a(new int(42));} and \texttt{auto b = std::make\_shared<int>(42);} perform, and why?
+    \item[(c)] A \texttt{std::weak\_ptr<Big>} outlives the last \texttt{shared\_ptr} to an object created with \texttt{make\_shared<Big>()} (\texttt{Big} holds a 4\,KiB array). When does \texttt{\textasciitilde Big()} run, and when is the 4\,KiB returned to the heap?
+    \item[(e)] Does \texttt{std::function<int(int)>} allocate when it stores \texttt{[n](int x)\{ return x + n; \}}? A closure capturing a \texttt{std::array<long long,4>}?
+  \end{enumerate}
+  \vspace{1mm}
+  ``Verify every answer with a program that replaces the global \texttt{operator new} to count allocations.''
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 5: answers, verified}
   \footnotesize
+  \begin{itemize}
+    \item (b) \texttt{shared\_ptr(new int)}: 2 --- the \texttt{int}, then the control block. \texttt{make\_shared}: 1 --- both side by side.
+    \item (c) \texttt{\textasciitilde Big()} at the last \texttt{shared\_ptr}; the 4\,KiB only at the last \texttt{weak\_ptr} (it shares the control block's allocation).
+    \item (e) libstdc++'s \texttt{std::function} stores small trivially copyable callables (up to 16 bytes) in place: no allocation for \texttt{[n]}; the 32-byte closure is heap-allocated.
+  \end{itemize}
+  Observed (\texttt{q10\_smart\_lambda.cpp}, built with \texttt{-fno-assume-sane-operators-new-delete}):
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+shared_ptr<int>(new int): allocations=2 deallocations=2
+make_shared<int>:         allocations=1 deallocations=1
+make_shared<Big> with a weak_ptr that outlives it:
+  ~Big() runs (new=1 delete=0 so far)
+  after last shared_ptr: expired=1, deallocations=0
+  after weak_ptr reset:  deallocations=1
+std::function holding [n]:              allocations=0
+std::function holding [array<long long,4>]:  allocations=1
+\end{lstlisting}
+  Without that flag, g++ 15 assumes a replaced \texttt{operator new} touches no global state, caches the counter, and reported 1 allocation for case (b) --- a measurement artefact (list L13, Q10).
+\end{frame}
+
+% ============================================================ LAB DESIGN
+\section{The lab: \texttt{small\_vector<T, N>}}
+
+\begin{frame}{Lab 13 design: a small-buffer optimization}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[draw, fill=accent!20, minimum width=12mm, minimum height=6mm] (p) at (0,0) {data};
+    \node[draw, fill=accent!20, minimum width=12mm, minimum height=6mm, right=0pt of p] (s) {size};
+    \node[draw, fill=accent!20, minimum width=12mm, minimum height=6mm, right=0pt of s] (c) {cap};
+    \foreach \i in {0,...,3} { \node[draw, fill=ok!20, minimum width=8mm, minimum height=6mm] (b\i) at (4.0+0.8*\i,0) {}; }
+    \foreach \i in {4,...,7} { \node[draw, fill=gray!10, minimum width=8mm, minimum height=6mm] (b\i) at (4.0+0.8*\i,0) {}; }
+    \node[draw, thick, dashed, fit=(p)(b7), inner sep=2pt, label={[font=\scriptsize]above:{one \texttt{small\_vector<T, 8>} object (inline buffer inside it)}}] {};
+    \draw[arr, ok!60!black] (p.south) to[out=-60, in=-120] node[below]{$\text{size} \le N$: \texttt{data} points into the object} (b0.south);
+    \foreach \i in {0,...,9} { \node[draw, fill=warn!15, minimum width=6mm, minimum height=5mm] (h\i) at (0.6*\i,-2.4) {}; }
+    \node[anchor=west] at (h9.east) {heap buffer};
+    \draw[arr, warn, dashed] (p.west) to[out=200, in=160] node[left]{$\text{size} > N$} (h0.west);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item Up to $N$ elements live \emph{inside} the object: no allocation. Beyond $N$, switch to a heap buffer; return to inline storage when the heap buffer is released.
+    \item Origin: an original lab (no public graded lab exists for this unit; \texttt{Labs/lab-13-cpp-templates-stl/README.md}), continuing Lab 04's \texttt{Vec<T>}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Lab 13 design: what SBO does to moves and invalidation}
+  \begin{itemize}
+    \item \textbf{Heap mode:} moving steals the pointer --- no allocation, no element moves, cannot throw.
+    \item \textbf{Inline mode:} the elements are inside the source object; they must be moved one by one into the destination's buffer. That can throw if \texttt{T}'s move can throw:
+\\ {\footnotesize\texttt{small\_vector(small\_vector\&\&)} \texttt{noexcept(std::is\_nothrow\_move\_constructible\_v<T>)}}
+    \item \texttt{std::vector}'s move constructor can be unconditionally \texttt{noexcept}: it always just steals the buffer.
+    \item \textbf{Invalidation differs:} after moving a \texttt{std::vector}, iterators into the source stay valid and point into the destination; for an inline \texttt{small\_vector} they do not.
+    \item \textbf{Constraints (C++20):} \texttt{N > 0}, \texttt{std::destructible<T>}, \texttt{std::move\_constructible<T>} on the class; \texttt{requires std::copy\_constructible<T>} on the copy operations.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Lab 13: starter state (real output, g++ 15.2 \texttt{-O2 -g})}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+PASS  differential vs std::vector, std::string, N=4
+PASS  differential vs std::vector, int, N=8
+PASS  differential vs std::vector, std::string, N=1
+PASS  strong guarantee of push_back for every throw position (N=4)
+PASS  move-only element type (unique_ptr) works
+FAIL  concepts: small_vector<unique_ptr<int>,2> is not copy_constructible
+FAIL  SBO: 8 push_backs into small_vector<int,8> allocate 0 times
+FAIL  SBO: the 9th push_back into small_vector<int,8> allocates exactly once
+PASS  no leaks: operator new calls == operator delete calls
+3 check(s) failed
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item Exit status 3: by design, the three failures are your targets (README, ``Starter state'').
+    \item The differential test runs 200\,000 random operations against \texttt{std::vector} with fixed seeds: a model-based test --- the standard container is the oracle.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Lab 13: allocation counts of the starter (real output)}
+  \centering\footnotesize
+  \texttt{operator new} calls to \texttt{push\_back} $n$ \texttt{int}s (\texttt{lab13\_bench}, starter = heap-only):
+  \vspace{1mm}
+
+  \begin{tabular}{@{}rrrrr@{}}
+    \toprule
+    $n$ & \texttt{small\_vector<int,8>} & \texttt{vector} & \texttt{deque} & \texttt{list} \\
+    \midrule
+    1 & 1 & 1 & 2 & 1 \\
+    8 & 4 & 4 & 2 & 8 \\
+    9 & 5 & 5 & 2 & 9 \\
+    100 & 8 & 8 & 2 & 100 \\
+    10\,000 & 15 & 15 & 84 & 10\,000 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+
+  \raggedright
+  \begin{itemize}
+    \item \texttt{vector}: capacities $1, 2, 4, \ldots$ $\Rightarrow$ $\lceil \log_2 n \rceil + 1$ allocations ($n = 100$: 8). \texttt{list}: one per node. \texttt{deque}: a block map (regrown now and then) plus one 512-byte block per 128 \texttt{int}s.
+    \item Target after SBO: 0 for $n \le 8$, and the growth formula for $n > 8$ (lab task 5). Throughput numbers: measure them; they vary between runs.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Lab 13: tasks and measurable targets}
+  \footnotesize
+  \begin{enumerate}
+    \item \textbf{SBO} (\texttt{TODO(1)}): inline up to $N$, heap beyond; every operation correct in both modes and across the transition.
+    \item \textbf{Moves}: steal in heap mode, element-wise in inline mode; justify the conditional \texttt{noexcept}.
+    \item \textbf{Concepts} (\texttt{TODO(2)}): constrain the class and the copy operations; split the by-value \texttt{operator=}; paste the compiler errors for \texttt{small\_vector<int, 0>} and for copying a \texttt{small\_vector<std::unique\_ptr<int>, 4>}.
+    \item \textbf{Exception safety and invalidation} (\texttt{TODO(3)}, \texttt{TODO(4)}): strong guarantee and aliasing safety in both modes; fill the invalidation table; one test per row that differs from \texttt{std::vector}.
+    \item \textbf{Measure}: \texttt{sizeof}, allocation counts, \texttt{push\_back} throughput (median of 9, ratio to \texttt{vector}).
+    \item \textbf{Bloat}: symbols and \texttt{.text} size at \texttt{-O0}/\texttt{-O2}, with and without \texttt{extern template}.
+  \end{enumerate}
+  Targets: \texttt{lab13\_test} all PASS (exit 0); 0 allocations for $n \le 8$; on Linux ASan/UBSan report 0 errors.
+\end{frame}
+
+% ============================================================ EMPIRICAL
+\section{Measuring}
+
+\begin{frame}[fragile]{Counting allocations: replace the global \texttt{operator new}}
+\begin{lstlisting}[language=C++]
+#include <atomic>
+#include <cstdlib>
+#include <new>
+inline std::atomic<long> g_new{0}, g_delete{0};
+void* operator new(std::size_t n) {
+    ++g_new;
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc{};
+}
+void operator delete(void* p) noexcept { ++g_delete; std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { ++g_delete; std::free(p); }
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item Simplified from the lab's \texttt{alloc\_count.hpp}: every container is counted the same way, whatever its allocator.
+    \item \textbf{Threat (observed here):} g++ may delete \texttt{new}/\texttt{delete} pairs (\texttt{-fallocation-dce}) and, from g++ 15, assumes a replaced \texttt{operator new} touches no global state, so counter reads move across the calls. The lab passes \texttt{-fno-allocation-dce -fno-assume-sane-operators-new-delete}; without them \texttt{vector} reported 0 allocations for 10\,000 \texttt{push\_back}s.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Benchmarking containers}
+  \begin{itemize}
+    \item \textbf{What:} time per element for \texttt{push\_back}, traversal, lookup; vary $n$ and element size (8, 64, 256 bytes in the lab).
+    \item \textbf{How:} \texttt{std::chrono::steady\_clock}; warm up; median of 9 runs; report the spread and the \emph{ratio} to \texttt{std::vector}; keep the result alive (\texttt{volatile} sink) so the optimizer cannot delete the work.
+    \item \textbf{State} CPU, compiler, flags, date. Release build (\texttt{-O2}), quiet machine.
+    \item \textbf{Explain} with counters: cache misses and branch misses (\texttt{perf stat} on Linux, Class 16); allocations (above).
+  \end{itemize}
+  \pitfall{Threats: timing a debug build; $n$ so small the timer resolution dominates; a benchmark whose result is never used (dead-code elimination); comparing runs on a laptop that changes clock frequency. This deck quotes no times.}
+\end{frame}
+
+\begin{frame}{Testing generic code}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{Differential (model-based) testing:} drive your container and \texttt{std::vector} with the same random operations; compare after each step (lab 13's \texttt{test\_small\_vector.cpp}).
+    \item \textbf{Exception-safety testing:} an element type that throws on the $k$-th copy/move, for every $k$; check the container is unchanged after each throw.
+    \item \textbf{Compile-time tests:} \texttt{static\_assert(!std::copy\_constructible<} \texttt{small\_vector<std::unique\_ptr<int>, 2>>)}; a concept test passes or fails at build time.
+    \item \textbf{Debug containers:} \texttt{-D\_GLIBCXX\_DEBUG} gives checked iterators in libstdc++ --- it works on this machine (worked example 1).
+    \item \textbf{Sanitizers:} ASan finds use of a dangling iterator into a freed buffer; run on Linux/WSL2. Here, \texttt{-fsanitize=address} does not link (no \texttt{libasan} in mingw64 g++ 15.2).
+  \end{itemize}
+\end{frame}
+
+% ============================================================ PITFALLS
+\section{Pitfalls}
+
+\begin{frame}{Pitfalls: templates}
+  \begin{itemize}
+    \item \textbf{Definitions in a \texttt{.cpp}:} other TUs see only the declaration, nothing is instantiated for them, and the link fails with undefined references. Put the definition in the header (or instantiate explicitly).
+    \item \textbf{Template bloat:} many argument sets $\times$ large bodies. Hoist type-independent code; use \texttt{extern template}.
+    \item \textbf{Unconstrained templates:} errors deep inside the body; add a concept.
+    \item \textbf{Forwarding twice:} \texttt{std::forward<T>(x)} may move from \texttt{x}; using \texttt{x} again reads a moved-from object.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls: containers}
   \begin{itemize}
     \item \textbf{Holding iterators, pointers or references across a growth} of a \texttt{vector} or a rehash of an \texttt{unordered\_map}.
     \item \textbf{Move constructors not marked \texttt{noexcept}:} \texttt{vector} growth silently copies instead.
-    \item \textbf{Defaulting to \texttt{list} or \texttt{map}} for ``fast insertion'' without measuring; the pointer chase usually dominates.
-    \item \textbf{\texttt{shared\_ptr} by value everywhere:} every copy is an atomic increment and decrement.
-    \item \textbf{Capturing by reference in a lambda that outlives the scope} (stored in a \texttt{std::function}, passed to a thread): a dangling reference.
-    \item \textbf{Template bloat:} instantiating a large template for many types multiplies code size and i-cache pressure. Hoist type-independent code into a non-template base.
+    \item \textbf{Defaulting to \texttt{list} or \texttt{map}} for ``fast insertion'' while traversing to find the insertion point; the pointer chase usually dominates.
     \item \textbf{\texttt{operator[]} on a \texttt{map} to look up:} it inserts a default value when the key is missing; use \texttt{find} or \texttt{contains}.
+    \item \textbf{\texttt{vector<bool>}} treated as a container of \texttt{bool}.
+    \item \textbf{\texttt{remove} without \texttt{erase}:} the size does not change.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls: ownership and closures}
+  \begin{itemize}
+    \item \textbf{\texttt{shared\_ptr} by value everywhere:} every copy is an atomic increment and decrement; ownership becomes unclear.
+    \item \textbf{Two \texttt{shared\_ptr}s from one raw pointer:} two control blocks, double delete. Use \texttt{make\_shared} or copy the first \texttt{shared\_ptr}.
+    \item \textbf{Cycles of \texttt{shared\_ptr}:} counts never reach 0 --- a leak. Break one edge with \texttt{weak\_ptr}.
+    \item \textbf{Capturing by reference in a lambda that outlives the scope} (stored in a \texttt{std::function}, passed to a thread): a dangling reference.
+    \item \textbf{Stateful predicates} passed to algorithms (worked example 2).
   \end{itemize}
   \pitfall{The STL's complexity guarantees are about operation counts. They say nothing about cache misses or allocations, which often decide real speed.}
 \end{frame}
 
+% ============================================================ IN-CLASS EXERCISES
+\section{In-class exercises}
+
+\begin{frame}{Exercise 1}
+  A \texttt{vector<int>} grows by doubling from capacity 1. You \texttt{push\_back} 1000 elements.
+  \begin{enumerate}
+    \item[(a)] How many reallocations happen, and what is the final capacity?
+    \item[(b)] How many element moves do they perform in total? Check against the bound $(n-1)\,g/(g-1)$.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Exercise 1 --- answer}
+  \begin{enumerate}
+    \item[(a)] Capacities $1, 2, 4, \ldots, 1024$: one first allocation plus 10 reallocations (to $2, 4, \ldots, 1024$); final capacity 1024 --- the sequence printed on this machine.
+    \item[(b)] Moves $= 1 + 2 + 4 + \cdots + 512 = 1023 \le 999 \cdot 2 = 1998$.
+  \end{enumerate}
+  \vspace{2mm}
+  Note the tempting bound $n/(g-1) = 1000$ is \emph{false} here: the last reallocation moves 512 elements, more than $n/g = 500$. Always check a bound against a concrete case.
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 2}
+  Write the closure class the compiler generates for
+\begin{lstlisting}[language=C++]
+int n = 5;
+auto add_n = [n](int x) { return x + n; };
+\end{lstlisting}
+  What is \texttt{sizeof(add\_n)}? Can \texttt{add\_n} convert to \texttt{int(*)(int)}? What changes with \texttt{[\&n]}?
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 2 --- answer}
+\begin{lstlisting}[language=C++]
+class __lambda_n {
+    int n;                                           // captured by copy
+public:
+    explicit __lambda_n(int n_) : n(n_) {}
+    int operator()(int x) const { return x + n; }    // const unless 'mutable'
+};
+\end{lstlisting}
+  \begin{itemize}
+    \item \texttt{sizeof} = 4 (one \texttt{int}); with \texttt{[\&n]} = 8 (an address); captureless = 1 --- all observed (list L13, Q10).
+    \item No conversion to a function pointer: the closure has state. Only a captureless lambda converts.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Exercise 3}
+  For each, which of \texttt{vector}, \texttt{list}, \texttt{map}, \texttt{unordered\_map} keeps a pointer \texttt{p = \&c[k]} (or \texttt{\&*it}) valid?
+  \begin{enumerate}
+    \item[(a)] Inserting 1000 new elements.
+    \item[(b)] Erasing a \emph{different} element.
+  \end{enumerate}
+  Justify each answer from the layout, not from memory.
+\end{frame}
+
+\begin{frame}{Exercise 3 --- answer}
+  \begin{enumerate}
+    \item[(a)] \texttt{list}, \texttt{map}, \texttt{unordered\_map}: nodes never move (a rehash relinks nodes, it does not move them). \texttt{vector}: invalid if a reallocation happens, or if the insertions are before \texttt{p}.
+    \item[(b)] \texttt{list}, \texttt{map}, \texttt{unordered\_map}: only the erased node is freed. \texttt{vector}: valid only if the erased element is \emph{after} \texttt{p} (elements after the point shift down).
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 4}
+  Rewrite with a C++20 concept, and say what the caller sees for \texttt{twice(std::string("a"))} in each version:
+\begin{lstlisting}[language=C++]
+template <class T, std::enable_if_t<std::is_arithmetic_v<T>, int> = 0>
+T twice(T x) { return x + x; }
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 4 --- answer}
+\begin{lstlisting}[language=C++]
+template <class T>
+concept Arithmetic = std::is_arithmetic_v<T>;
+
+template <Arithmetic T>
+T twice(T x) { return x + x; }
+\end{lstlisting}
+  \begin{itemize}
+    \item Both versions remove the candidate for \texttt{std::string}: ``no matching function''.
+    \item With \texttt{enable\_if}, the note talks about a failed substitution in \texttt{enable\_if\_t}; with the concept it says ``constraints not satisfied'' and names \texttt{Arithmetic<std::string>} --- as in the \texttt{gcd} output earlier.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ CLOSING
+\section{Wrap-up}
+
 \begin{frame}{Lab brief}
-  \labbox{\footnotesize
-    \textbf{Lab 13 --- \texttt{small\_vector<T, N>} --- original lab (no public graded lab exists).}
+  \labbox{
+    \textbf{Lab 13 --- \texttt{Labs/lab-13-cpp-templates-stl/}} (original lab: \texttt{small\_vector<T, N>})
     \begin{itemize}
-      \item \textbf{Build:} add a small-buffer optimisation to the starter (heap-only) \texttt{small\_vector}: $\le N$ elements inline, heap beyond; keep RAII, move semantics, the strong guarantee and aliasing-safe \texttt{v.push\_back(v[0])}.
-      \item \textbf{Constrain} it with concepts (\texttt{N > 0}, \texttt{std::move\_constructible<T>}, copy only if \texttt{std::copy\_constructible<T>}); write down its iterator-invalidation rules and where they differ from \texttt{std::vector}.
-      \item \textbf{Test:} randomized differential test vs \texttt{std::vector}; strong guarantee at every throw position.
-      \item \textbf{Measure:} \texttt{sizeof}, \texttt{operator new} calls (counting allocator), \texttt{push\_back} ns/element vs \texttt{vector}/\texttt{deque}/\texttt{list} for 8--256-byte elements; template bloat with \texttt{nm -C | grep -c}, \texttt{size}, \texttt{extern template}.
-      \item \textbf{Target:} all \texttt{lab13\_test} checks pass; 0 allocations for $n \le N$. Windows (MinGW g++ 15) or Linux. \texttt{Labs/lab-13-cpp-templates-stl/}
+      \item Add a small-buffer optimization, C++20 constraints, strong exception safety and an invalidation table to the starter's heap-only \texttt{small\_vector}.
+      \item Builds with the course CMake on Windows (MSYS2 g++ 15) or Linux: targets \texttt{lab13\_test}, \texttt{lab13\_bench}.
+      \item Measure \texttt{sizeof}, allocation counts, \texttt{push\_back} throughput vs.\ \texttt{vector}/\texttt{deque}/\texttt{list}, and template bloat with and without \texttt{extern template}.
     \end{itemize}
+    Measurable output: \texttt{lab13\_test} all PASS (exit 0); 0 allocations for $n \le 8$; medians of 9 with spread; ASan/UBSan clean on Linux. Deliverable: \texttt{small\_vector.hpp}, extended tests, \texttt{RESULTS.md}.
   }
 \end{frame}
 
 \begin{frame}{Readings}
   \footnotesize
   \begin{itemize}
-    \reading{Columbia W4995 (Spring 2026) lectures 10--17, slides and lecture code}{\url{https://c2cxx.github.io/www/2026-1/}}
-    \reading{Stroustrup, \emph{A Tour of C++} 2e ch.~6 \emph{Templates}, 7 \emph{Concepts and Generic Programming}, 8--13 (library, containers, algorithms, utilities)}{main}
-    \reading{Meyers, \emph{Effective Modern C++} ch.~1--4 (type deduction, \texttt{auto}, modern C++, smart pointers), ch.~6 (lambdas)}{idioms}
-    \reading{Meyers, \emph{More Effective C++} items 28--29 (smart pointers, reference counting)}{internals}
-    \reading{Alexandrescu, \emph{Modern C++ Design} ch.~1 (policies), 2 (techniques), 3 (typelists), 7 (smart pointers)}{generic design}
-    \reading{Andrist \& Sehr, \emph{C++ High Performance} 2e ch.~4 \emph{Data Structures}, 5 \emph{Algorithms}, 6 \emph{Ranges and Views}, 8 (compile-time programming), 10 \emph{Proxy Objects and Lazy Evaluation}}{cost model}
+    \reading{Stroustrup, \emph{A Tour of C++} 2e ch.~6--13 (\emph{Templates}, \emph{Concepts and Generic Programming}, \ldots, \emph{Containers}, \emph{Algorithms}, \emph{Utilities})}{main}
+    \reading{Meyers, \emph{Effective Modern C++} ch.~1 \emph{Deducing Types}, 2 \emph{auto}, 3 \emph{Moving to Modern C++}, 4 \emph{Smart Pointers}, 6 \emph{Lambda Expressions}}{modern}
+    \reading{Meyers, \emph{More Effective C++} items 28--29}{smart pointers, refcounting}
+    \reading{Alexandrescu, \emph{Modern C++ Design} ch.~1 \emph{Policy-Based Class Design}, 2, 3, 7}{policies}
     \reading{Sutter, \emph{More Exceptional C++}, \emph{Generic Programming and the C++ Standard Library} (items 1--11)}{puzzles}
-    \reading{Stroustrup, \emph{The C++ Programming Language} 3e ch.~13, 16--19 (C++98: mechanics only)}{reference}
-    \reading{Sedgewick, \emph{Algorithms in C++} Parts 1--4}{implement and benchmark}
+    \reading{Andrist \& Sehr, \emph{C++ High Performance} 2e ch.~4, 5, 6, 8, 10}{cost}
+    \reading{Stroustrup, TC++PL 3e ch.~13, 16--19 (C++98)}{exercises}
+    \reading{Sedgewick, \emph{Algorithms in C++} Parts 1--4}{implement, benchmark}
+    \reading{cppreference container pages (\url{https://en.cppreference.com/w/cpp/container})}{invalidation}
   \end{itemize}
 \end{frame}
 
 \begin{frame}{Self-check questions}
   \begin{enumerate}
-    \item Two \texttt{.cpp} files both call \texttt{sum<int>}. How many copies are compiled, and how many end up in the executable?
-    \item What does a lambda capturing \texttt{[\&v, n]} store, and what is its likely \texttt{sizeof}?
-    \item Show that growth by $g = 1.5$ still gives amortized $O(1)$ \texttt{push\_back}. What is the bound on total moves?
-    \item Why does \texttt{vector} copy instead of move on growth when the move constructor may throw?
-    \item Which of \texttt{vector}, \texttt{list}, \texttt{map}, \texttt{unordered\_map} keep a reference to an element valid across an insert?
-    \item Count the allocations for \texttt{shared\_ptr<T>(new T)} and for \texttt{make\_shared<T>()}. When is the latter's memory released?
-    \item Predict which is faster to traverse for $10^6$ \texttt{int}s, \texttt{vector} or \texttt{list}, and explain with cache lines --- then measure.
+    \item Why must template definitions usually live in headers, and what does \texttt{extern template} change?
+    \item What is \texttt{sizeof(std::vector<int>)}, \texttt{sizeof(std::unique\_ptr<int>)} and \texttt{sizeof(std::shared\_ptr<int>)} on x86-64 with libstdc++, and why?
+    \item Which operations invalidate iterators of \texttt{vector}, \texttt{deque}, \texttt{list} and \texttt{unordered\_map}?
+    \item Why is \texttt{std::list} traversal slow even though each step is $O(1)$?
+    \item What does \texttt{make\_shared} save, and when does it keep memory alive longer than \texttt{shared\_ptr(new T)}?
+    \item Write the closure class the compiler generates for \texttt{[n](int x)\{ return x + n; \}}.
+    \item Rewrite an \texttt{enable\_if}-constrained function template with a C++20 concept.
   \end{enumerate}
 \end{frame}
 
 \begin{frame}{Summary}
   \begin{itemize}
-    \item Templates are instantiated per argument set: specialized, inlinable code at the price of size and build time.
-    \item Concepts state requirements at the interface; \texttt{if constexpr} drops branches at compile time.
-    \item A lambda is a struct with an \texttt{operator()}; its unique type is what lets \texttt{std::sort} inline the comparison.
-    \item \texttt{vector} is contiguous and grows geometrically; node containers trade cache behaviour for stable addresses.
-    \item Iterator invalidation is a consequence of layout: if elements move, pointers to them break.
-    \item Smart pointers have a memory and an atomic-operation cost; \texttt{make\_shared} co-locates object and counts.
+    \item A template is a recipe: each argument set is instantiated into separate code, merged by the linker; the cost is bloat and build time, the gain is inlining.
+    \item Concepts state requirements and move errors to the call; \texttt{if constexpr}, SFINAE and tag dispatch are the older tools.
+    \item Lambdas are closure classes; templates inline them, \texttt{std::function} erases and may allocate.
+    \item Container cost = layout: contiguous \texttt{vector}, blocked \texttt{deque}, node-based \texttt{list}/\texttt{map}/\texttt{unordered\_map}; invalidation follows from what moves.
+    \item \texttt{unique\_ptr} is free; \texttt{shared\_ptr} pays for a control block and atomic counts.
+    \item Measure allocations and time with care: the compiler can optimize your instruments away.
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Next class: concurrency I --- threads and synchronization}
+  \begin{itemize}
+    \item Threads share one address space: what a data race is, and why it is undefined behaviour in C11/C++11.
+    \item Mutexes, condition variables, semaphores; deadlock and how to avoid it.
+    \item \texttt{std::thread}/\texttt{std::jthread}, \texttt{std::mutex}, \texttt{std::lock\_guard}, \texttt{std::condition\_variable} --- RAII again.
+    \item Why \texttt{shared\_ptr}'s counts must be atomic.
+  \end{itemize}
+  \vspace{2mm}
+  \footnotesize Prepare: CS:APP 3e ch.~12 \emph{Concurrent Programming} (\S12.3--12.7), as listed in \texttt{rules/14\_concurrency.md}.
 \end{frame}
 
 \end{document}

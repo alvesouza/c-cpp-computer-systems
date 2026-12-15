@@ -1,0 +1,119 @@
+Class 04. C plus plus for C Programmers, part one: the Object Model, RAII and Move Semantics. File 3 of 6: Part six, the special members, copy, move and copy elision.
+
+Math is spoken, and code, assembly and compiler flags are described as the order of operations and never read; hexadecimal values are spelled in words. Every program output and assembly listing comes from this course's Windows x64 machine, g plus plus 15.2 from MSYS2 targeting MinGW-w64, in C plus plus 20, unless it is called typical Linux output, simplified, or quoted from a book. That toolchain has no sanitizer run-time, so address sanitizer reports are typical Linux output. No timings are quoted in this class.
+
+Part six. The special members, copy, move and copy elision.
+
+Six point one. Theorem 2: which special members the compiler declares.
+
+The deck gives a table with five rows, one for each thing you might declare, and four columns: the default constructor, the copy pair, meaning copy constructor and copy assignment, the move pair, and the destructor. Here it is row by row.
+
+Row one: you declare nothing. Then the default constructor, the copy pair, the move pair and the destructor are all implicit.
+
+Row two: you declare a constructor that is not special, for example one taking an int. Then the default constructor is not declared. The copy pair, the move pair and the destructor are implicit.
+
+Row three: you declare a destructor. Then the default constructor is implicit; the copy pair is implicit but deprecated; the move pair is not declared; and the destructor is yours.
+
+Row four: you declare the copy constructor or the copy assignment. Then the default constructor is not declared if you declared the copy constructor. The copy member you wrote is yours, and the other copy member is implicit but deprecated. The move pair is not declared. The destructor is implicit.
+
+Row five: you declare the move constructor or the move assignment. Then the default constructor is not declared if you declared the move constructor. The copy pair is deleted. The move member you wrote is yours, and the other move member is not declared. The destructor is implicit.
+
+Three consequences. First, "not declared" is not "deleted": if no move constructor is declared, an rvalue binds to the reference to const T, and the copy constructor runs. The code compiles and copies. Second, an implicit member is defined as deleted if some base or member cannot perform the operation; for example, a unique pointer member deletes the implicit copies. Third, implicit members are noexcept exactly when every base's and every member's corresponding operation is. These rules are as stated in list L04, question 3, step 1, and in the C plus plus Core Guidelines, C.21.
+
+Six point two. The rule of zero, three and five.
+
+The rule of zero: if the members manage themselves, such as a standard string, a standard vector or a unique pointer, declare none of the five. The compiler's versions are correct, and noexcept where possible.
+
+The rule of three, from C plus plus 98: if you write a destructor, you almost certainly own a raw resource and need the copy constructor and the copy assignment too.
+
+The rule of five: and the two moves as well, or the class silently copies where it could move, by theorem 2.
+
+A move-only owner writes the moves and deletes the copies; examples are the File class and unique pointer.
+
+Stroustrup, A Tour of C plus plus, second edition, section 5.1.1, page 67: "A good rule of thumb (sometimes called the rule of zero) is to either define all of the essential operations or none (using the default for all)."
+
+Six point three. MyString: owning a buffer, deep copy.
+
+A class MyString holds a char pointer called data and a size t called len. Its constructor takes a C string, defaulting to the empty string; it allocates an array of the string's length plus one, stores the length, and copies length plus one bytes, so the terminating zero comes along. Its destructor deletes the array. Its copy constructor, the deep copy, allocates a fresh array of the other object's length plus one, copies the length, and copies length plus one bytes from the other buffer.
+
+The deck draws both copies. In a shallow copy, the default, a's data and b's data both point at one heap buffer holding "hi" and its terminating zero: two owners, so a double delete. In a deep copy, each points at its own buffer holding "hi".
+
+Without the user-written copy constructor, initialising a MyString b from a copies the pointer, and both destructors free the same buffer: that is motivation two.
+
+Six point four. Copy assignment, the naive way: two bugs.
+
+The naive assignment operator takes a reference to const MyString o, and does four things in order. Step one: delete the current array. Step two: allocate a new array of o's length plus one, which may throw. Then copy o's bytes into it, set the length, and return a reference to this object.
+
+Bug one, self-assignment, a assigned to a. Step one frees o's buffer too, because o is this object. The copy then reads the new, uninitialised buffer. The string is lost.
+
+Bug two, an exception. If step two throws, data still holds the freed pointer; the destructor frees it again later: a double free. Not even the basic guarantee holds.
+
+The classic patch is a test that returns at once if this equals the address of o, plus allocating before freeing. It fixes both bugs, but the copy logic is now written twice. Both defects appear in list L04, question 10, which is worked example 4.
+
+Six point five. Copy assignment by copy-and-swap.
+
+Inside MyString, the assignment operator takes its parameter o by value, so o is a copy, and is marked noexcept. The body calls swap with o and returns a reference to this object. At the closing brace, o's destructor frees the old buffer. The swap member is also noexcept: it swaps the two data pointers with std swap, then the two lengths.
+
+Five facts. The copy happens while building the parameter, in the caller; if new throws there, this object has not been touched. The swap cannot throw: it exchanges two pointers and two sizes. Self-assignment works with no special test. The same operator also serves as move assignment: for an rvalue argument, the parameter is move-constructed instead of copied. The cost: one allocation even when the old buffer is big enough.
+
+Six point six. Theorem 3: copy-and-swap assignment gives the strong guarantee.
+
+The statement. If the copy constructor gives the basic guarantee, and the destructor and swap do not throw, then an assignment operator that takes T by value, swaps with it and returns this object gives the strong guarantee, and is correct for self-assignment.
+
+The proof, in five steps.
+
+Step one. The only operations performed are: construct o, by copy or by move; swap; destroy o.
+
+Step two, case one: constructing o throws. That happens before the function body, and this object is not an argument of that constructor, so this object is unchanged. The partly built o is cleaned up by the basic guarantee. The state is as before.
+
+Step three, case two: o is constructed. Swap and the destructor cannot throw, so the function completes: this object holds the new value and o holds the old one; then o's destructor releases the old value. Success.
+
+Step four. No other outcome exists: commit or rollback. That ends the proof.
+
+Step five, self-assignment. O is an independent copy of a, so swapping with it and destroying it leaves a with an equal value.
+
+Six point seven. Value categories and rvalue references.
+
+Five declarations. A MyString a is built from "x". An lvalue reference r1 binds to a. An rvalue reference r2 binds to a temporary MyString built from "y". An rvalue reference r3 initialised from a is an error, because a is an lvalue. An rvalue reference r4 initialised from std move of a is fine: that is an xvalue. And two overloads of a function take, one taking an rvalue reference to MyString, the other a reference to const MyString, are chosen by the argument's category.
+
+The definitions again, with these examples. An lvalue has identity; you can take its address: a, a dereferenced pointer, a vector element. A prvalue is a pure value that initialises an object: a temporary MyString of "y", a call f returning by value, 42. An xvalue is an object whose resources may be reused: the result of std move of a. An rvalue reference binds to rvalues, meaning prvalues and xvalues, and overload resolution sends "about to die" objects to the move overload.
+
+The trap: a named rvalue reference is itself an lvalue inside the function. Use std move of s again to pass it on.
+
+Six point eight. Std move is a cast: it compiles to nothing.
+
+A struct Big holds two long longs. A function as rvalue takes a reference to Big and returns std move of it. The deck also shows the standard library's move, in essence: a constexpr, noexcept function template that takes a forwarding reference t and returns a static cast of t to an rvalue reference of T with any reference removed.
+
+The real assembly of as rvalue is two instructions: move r d i into r a x, the same address back, and return.
+
+A reference is an address at the machine level. Std move takes an address and returns the same address: zero instructions of its own. What changes is the type of the expression, an rvalue reference to Big, so overload resolution picks the move constructor or the move assignment. The move constructor is where bytes are copied and the source is emptied, and only if one exists, by theorem 2. And std move on a const object yields an rvalue reference to const T, which binds to the copy constructor: the "move" silently copies.
+
+Six point nine. Move: steal the buffer, leave the source empty.
+
+MyString's move constructor is noexcept. It takes an rvalue reference o, initialises its data pointer and length from o's, then sets o's data to null and o's length to zero, because the source must stay destructible. A shorter form does the same with std exchange on each member, which returns the old value and stores the new one. Initialising b from std move of a then costs constant time, with no new.
+
+The deck draws it. Before: a holds the data pointer and length 5, pointing at a heap buffer holding "hello" and its zero; b is being built. After: a holds null and length 0; b holds the data pointer and length 5, pointing at the same heap buffer.
+
+The source is left valid: destructible and assignable. Delete of a null array pointer is a no-op, so the destructor needs no special case. The heap buffer never moves; only the 16 bytes of the handle are copied. That is why moving a standard vector of a million elements is constant time.
+
+Six point ten. The moved-from state.
+
+Stroustrup, A Tour of C plus plus, second edition, chapter 5, page 72: "After a move, a moved-from object should be in a state that allows a destructor to be run. Typically, we also allow assignment to a moved-from object."
+
+Standard library types are left "valid but unspecified": every operation without a precondition works, such as size, clear and assignment; you just do not know the value. Safe after a move: destroy it, assign to it, or call clear and reuse it. Not safe: read it as if it held the old value, or call an operation with a precondition, such as indexing element zero or front. We trap exactly that later, with the library's debug assertions. For your own classes, document the moved-from state; "empty" is the usual choice, and for MyString that is a null pointer and length 0.
+
+Six point eleven. Copy elision and returning by value.
+
+Three factory functions and a use. Make1 returns a temporary MyString built from "a": in C plus plus 17, no copy and no move, ever. Make2 builds a named local s from "b", appends an exclamation mark, and returns s: the named return value optimisation, NRVO, usually elides the copy; otherwise s is implicitly moved. Make3 builds s from "c" and returns std move of s, which blocks NRVO. And initialising a MyString x from make1 costs one constructor call.
+
+The rules. A prvalue initialising an object of the same type is that object, since C plus plus 17: the callee constructs directly in the caller's storage. No copy or move constructor is called, or even required to exist. NRVO is allowed, not required; when it does not happen, the local is treated as an rvalue and moved. And g plus plus, with all warnings on, warns on make3, really: moving a local object in a return statement prevents copy elision; that is the pessimizing-move warning.
+
+Six point twelve. The return slot in real assembly.
+
+A struct Str holds a char pointer p and a long long n. Its move constructor is noexcept: it copies p and n from the source, then sets the source's p to null and n to zero. Its destructor is declared, so it is non-trivial. A function steal takes a reference to Str s and returns a Str move-constructed from std move of s.
+
+The real assembly, in order. Load s's p from the address in r s i. Copy r d i into r a x, to return the slot's address. Store zero into s's p. Store the loaded p into the slot's p. Load s's n from 8 bytes past r s i. Store zero into s's n. Store n into the slot's n, 8 bytes past r d i. Return.
+
+What it shows. Steal has one declared parameter, yet it reads r s i: the caller passes the address of the return slot as a hidden first argument in r d i, and gets it back in r a x. The move constructor runs directly in the caller's object: no temporary, no second move. That is guaranteed elision at the machine level. A type with a non-trivial destructor or copy or move constructor is always returned this way under the Itanium C plus plus ABI, even if it is only 16 bytes.
+
+You should be able to read theorem 2 row by row, especially that a user-declared destructor removes the moves and a user-declared move deletes the copies; state the rule of zero, three and five; name the two bugs of the naive assignment; prove theorem 3 in its five steps; explain why std move compiles to nothing; write a move constructor that leaves its source empty; say what is safe on a moved-from object; and explain guaranteed elision, NRVO, the pessimizing move, and the hidden return-slot pointer in r d i.

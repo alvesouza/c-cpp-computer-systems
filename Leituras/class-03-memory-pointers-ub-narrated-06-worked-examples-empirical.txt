@@ -1,0 +1,329 @@
+Class 03. Objects in Memory, Pointers and Undefined Behaviour. File 6 of 7: Parts nine and ten: the worked examples from list L03, and the empirical side.
+
+This is one file of the deep listening version of class 03, built from the final class 03 deck, the unit rules file and list L03. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Hexadecimal values are spelled digit by digit after the word hex, and memory layouts are spoken as byte offset, then what is there. Every program output and listing comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, in C 17 mode, where long is 4 bytes; AddressSanitizer, UBSan, MemorySanitizer and Valgrind reports are typical Linux output or quoted from a book. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part nine. Worked examples from list L03.
+
+This part covers the deck's five worked examples, each with problem, method, steps, answer and interpretation. Three are CS APP practice problems, reproduced in list L03; two are original exercises. After them come two list L03 questions the deck does not show, which make good foundational practice: question 2, a cyclic shift through pointers, and question 10, the debugger and Valgrind homework from Operating Systems: Three Easy Pieces. Each worked example is posed as a question with a pause cue before the answer.
+
+Nine point one. Worked example 1: array dimensions from assembly.
+
+The source: CS APP practice problem 3.38, section 3.8.3, pages 295 to 296, with the solution on page 377; list L03, question 5.
+
+The problem. Two global arrays of long are declared with constant dimensions M and N, defined with the preprocessor: P has M rows of N, and Q has N rows of M. A function sum-element takes long indices i and j and returns P of i of j plus Q of j of i. gcc generated eight instructions, which the book numbers as lines 2 to 9, with i in r d i and j in r s i. Described in order. Line 2: a load-effective-address puts 8 i into r d x. Line 3: subtract i from r d x. Line 4: add j to r d x. Line 5: a load-effective-address puts j plus 4 j into r a x. Line 6: add r a x into r d i. Line 7: load into r a x the 8-byte value at Q plus r d i times 8. Line 8: add the 8-byte value at P plus r d x times 8. Line 9: return. The question: determine M and N.
+
+The method, from the deck: annotate each register as a formula in i and j, and match the two load addresses against Equation 3.1 with L equal to 8.
+
+Pause here and answer before you go on.
+
+The steps. Lines 2 to 4: r d x is 8 i, then 8 i minus i, which is 7 i, then 7 i plus j. Lines 5 and 6: r a x is j plus 4 j, which is 5 j, and r d i becomes i plus 5 j. Line 7 loads from Q plus 8 times, 5 j plus i; line 8 adds the value at P plus 8 times, 7 i plus j. Now Equation 3.1 for P, which has rows of N: P of i of j is at P plus 8 times, N i plus j. Matching 7 i plus j gives N equal to 7. For Q, which has rows of M: Q of j of i is at Q plus 8 times, M j plus i. Matching 5 j plus i gives M equal to 5.
+
+The answer: M is 5 and N is 7, which agrees with the book and the list.
+
+The deck then recompiled the function with these values, using long long, on gcc 15.2. The result performs the same index arithmetic, 7 i plus j and 5 j plus i, each scaled by 8, only scheduled differently: it computes 8 i, then 5 j, subtracts i, adds i, and so on. One more difference: the Windows executable format addresses globals relative to the instruction pointer, so gcc first loads the address of Q, and of P, into a register with a load-effective-address relative to r i p, rather than using the book's form with the array's address as a constant displacement.
+
+The interpretation, from the deck: the row length is baked into the code as a constant; the number of rows never appears, so no bound can be checked.
+
+An extra check, not from the book, computed by the script. Take i equal to 1 and j equal to 4. P of 1 of 4 has flat index 7 times 1 plus 4, which is 11, so 88 bytes from P. Q of 4 of 1 has flat index 5 times 4 plus 1, 21, so 168 bytes from Q. And the script confirmed that among all pairs of dimensions up to 49, only M equal to 5 and N equal to 7 match both index formulas. Both arrays hold 35 longs, 280 bytes each; the shapes differ, the sizes do not.
+
+Discussion. Why does the method work? Because Equation 3.1 has a single unknown per array, the row length, and it appears as the coefficient of the row index. The compiler's job was to multiply by the row length cheaply; reversing it means reading off the coefficient. What if the row length were a power of two, say 8? Then you would see a shift or a scale factor instead of the lea-and-subtract trick. Where is this used later? Class 05 teaches the full art of annotating assembly; class 16 reads compiler output to check that a loop was vectorised.
+
+Nine point two. Worked example 2: a nested structure.
+
+The source: CS APP practice problem 3.41, section 3.9.1, page 304, solution on page 379; list L03, question 6. The deck notes that the list corrects the on-disk Global Edition.
+
+The problem uses the structure test from Part five: a short pointer p; an inner structure s of two shorts x and y; and a pointer to test, next. The procedure st-init has three assignments with their right-hand sides omitted: to s dot y, to p, and to next. Part A asks for the offsets of p, s dot x, s dot y and next. Part B asks how many bytes the structure requires. Part C gives the assembly of st-init and asks you to fill in the missing expressions. The printed assembly, as lines 2 to 7, with st in r d i. Line 2: a 4-byte move from st plus 8 into e a x. Line 3: a 4-byte move of e a x to st plus 10. Line 4: a load-effective-address of st plus 10 into r a x. Line 5: an 8-byte store of r a x at st plus 0. Line 6: an 8-byte store of r d i at st plus 12, as printed in the Global Edition. Line 7: return.
+
+The method: apply Theorem 2 member by member, with the rule of section 3.9.3, "any primitive object of K bytes must have an address that is a multiple of K".
+
+Pause here and answer before you go on.
+
+The steps. p is a pointer: offset 0, 8 bytes. The inner structure holds two shorts, so its size is 4 and its alignment 2; it starts at 8. So s dot x is at 8 and s dot y at 10. The inner structure ends at 12. next is an 8-byte pointer, so its offset is 12 rounded up to a multiple of 8, which is 16: 4 bytes of padding. The size is 16 plus 8, 24, a multiple of the alignment, 8. As an enumeration: offsets 0 to 7, p; 8 and 9, s dot x; 10 and 11, s dot y; 12 to 15, padding; 16 to 23, next.
+
+For the assembly: line 2 reads offset 8, which is s dot x; line 3 stores at 10, s dot y; line 4 forms the address of s dot y; line 5 stores it at offset 0, p; line 6 stores st itself into next.
+
+The answer, as corrected in list L03. A: p at 0, s dot x at 8, s dot y at 10, next at 16. B: 24 bytes. C: s dot y gets s dot x; p gets the address of s dot y; next gets st.
+
+The erratum. The on-disk Global Edition prints line 6 with offset 12, and its solution gives next at 12 and a total of 20 bytes. Both contradict the book's own section 3.9.3 rule. An 8-byte pointer at offset 12 is misaligned, since 12 divided by 8 leaves 4. And 20 is not a multiple of 8, since 20 divided by 8 also leaves 4, so an array of two such structures would misalign the second one's pointers. The check: gcc 15.2 printed p at 0, s dot x at 8, s dot y at 10, next at 16, size 24, alignment 8; and its st-init stores next with an 8-byte move to st plus 16, the real output shown in Part five.
+
+One more difference the deck points out: gcc copies the short with a 2-byte zero-extending load and a 2-byte store; the book's listing uses a 4-byte move pair, which copies both s dot y's destination and the 2 bytes after it. The C body is the same either way.
+
+The interpretation: a field access is just base plus offset, so whoever computes the offsets wrong, a book, a hand-written parser, a mismatched header, reads the wrong bytes without any error.
+
+Nine point three. Worked example 3: reordering fields.
+
+The source: CS APP practice problem 3.45, section 3.9.3, pages 311 to 312, solution on pages 381 to 382; list L03, question 8. The list corrects the on-disk solution to parts A and B.
+
+The problem. A structure rec has eight members in this order: an int pointer a; a float b; a char c; a short d; a long e; a double f; an int g; and a char pointer h. Part A: give the byte offsets of all the fields. Part B: the total size. Part C: rearrange the fields to minimise wasted space, then give the offsets and total size of the rearranged structure.
+
+The method, from the deck: for A and B, Theorem 2, member by member, with long as 8 bytes, as on x86-64 Linux; the deck compiles with long long. For C, Theorem 3: sort by decreasing alignment, then compare with the lower bound, the sum of the sizes rounded up to a multiple of 8.
+
+Pause here and answer before you go on.
+
+The steps, as the deck gives them. a at 0, 8 bytes, ends at 8. b at 8, 4 bytes, ends at 12. c at 12, 1 byte, ends at 13. d needs a multiple of 2: 14, 2 bytes, ends at 16. e at 16. f at 24. g at 32, 4 bytes, ends at 36. h needs a multiple of 8: 40, ends at 48. The size is 48, a multiple of 8. The waste is 1 byte, at offset 13, plus 4 bytes, offsets 36 to 39: 5 bytes. The fields sum to 43 bytes.
+
+The sorted version: a, h, f and e, all alignment 8, at 0, 8, 16 and 24; b and g, alignment 4, at 32 and 36; d, alignment 2, at 40; c, alignment 1, at 42. The data ends at 43, padded to 48.
+
+The real output of the list's check program, with long long for long, agrees: rec has a at 0, b 8, c 12, d 14, e 16, f 24, g 32, h 40, size 48, alignment 8; the sorted rec-two has a at 0, h 8, f 16, e 24, b 32, g 36, d 40, c 42, size 48, alignment 8.
+
+The answer. A: 0, 8, 12, 14, 16, 24, 32, 40. B: 48 bytes. C: the order a, h, f, e, b, g, d, c, at 0, 8, 16, 24, 32, 36, 40, 42, and 48 bytes, with 5 bytes of tail padding.
+
+The erratum. The on-disk Global Edition solution gives d at 16, e at 24, f at 32, g at 40, h at 48, and 56 bytes. It aligns the 2-byte short to 4, contrary to section 3.9.3. Its part C agrees with the deck's. The narration's script checked the diagnosis: run Theorem 2 with the short's alignment set to 4 and every one of the book's wrong numbers comes out exactly, d at 16 through h at 48 and a size of 56.
+
+The interpretation, from Theorem 3: 48 is the minimum, since 43 bytes of fields round up to 48. Reordering moved all the waste to the tail but could not shrink the structure. Reordering pays when it removes internal holes, as for S becoming T in Part five, 24 bytes to 16.
+
+Nine point four. Worked example 4: strict aliasing, measured.
+
+The source: list L03, question 9, an original exercise built on the rules file and Gustedt, Modern C, section 12.6, Effective types.
+
+The program. A function set-and-read, marked never to be inlined, takes an int pointer ip and a float pointer fp. It stores 1 through ip, stores 2.0 through fp, and returns the int through ip. main declares an int x equal to 0, calls set-and-read with the address of x and the same address cast to a float pointer, and prints the result.
+
+Four questions. (a) Which rule does the call in main break, and what is the consequence? (b) Predict the output at optimisation level zero and at level two with gcc on x86-64, where float is IEEE binary32, and explain each. (c) What does the no-strict-aliasing option change? (d) Write a function float-bits that returns the bit pattern of a float with defined behaviour in C, and say what it compiles to.
+
+Pause here and answer before you go on.
+
+The real runs, in Git Bash. At level zero: set-and-read gives 1073741824, which is hex four followed by seven zeros. At level two: 1. At level two with no-strict-aliasing: 1073741824 again.
+
+The answers. (a) x has effective type int; the store of 2.0 accesses it through a float lvalue: U B, C 17 section 6.5, paragraph 7. The compiler may assume a float store never changes an int. (b) At level zero, each statement goes to memory, and the reload returns the bits of 2.0, hex four and seven zeros, which is 1073741824, as Part zero computed. At level two, the stored 1 is forwarded to the return, the same code as alias in Part seven. No warning with all and extra warnings. (c) The option makes gcc assume any pointers may alias, so the reload is back. The program is still not valid C; the flag only makes this compiler's behaviour predictable. (d) memcpy the float into a 32-bit unsigned variable, sizing the copy from the destination. It compiles to one move from x m m zero to e a x, the frame "type punning done right" of Part seven.
+
+Discussion. Why does the level-zero result look "right"? Because level zero performs every access literally, so the abstract machine's order shows through. But "right" here means the program's U B happened to be invisible. What if the second store had been a char store through an unsigned char pointer? Then it would be a character-type access, allowed by the fourth case of the aliasing rule, and gcc would have to reload at every level.
+
+Nine point five. Worked example 5: five bugs, five families.
+
+The source, as the deck labels it: an original exercise of the previous list version, built on the rules file and CS APP section 9.11, pages 906 to 911. As said in the "how to listen" part, the current list's question 10 is a different exercise, so this one is narrated from the deck.
+
+Five one-line functions. (a) read-past declares an int array buf of 8 initialised to zeros and returns buf of n; the bad call has n equal to 8. (b) dangling declares a local int equal to 5 and returns its address. (c) twice allocates 16 bytes, frees them, and frees them again. (d) uninit declares an int x, sets it to 1 if c is non-zero, and returns x; the bad call has c equal to 0. (e) bump returns v plus 1; the bad call has v equal to the largest int.
+
+Four questions. (1) Name the class of bug, spatial, temporal, uninitialised read or arithmetic, for (a) to (e). (2) For each, name the tool that reports it at run time: ASan, UBSan, MSan or Valgrind's memcheck; more than one may apply. (3) Which does gcc already flag at compile time with all and extra warnings at optimisation level two? (4) Why may (d) print 1 even though x was never written on that path?
+
+Pause here and answer before you go on.
+
+The answers, from the deck's table, bug by bug, with what was observed here at level two.
+
+(a) buf of 8: spatial, a stack out-of-bounds read. Reported by ASan, and by UBSan's bounds check. Observed: the plain build printed 0; the trap build's trap fired.
+
+(b) the address of a local: temporal, a use after return. Reported by ASan with its detect-stack-use-after-return option. Observed: a null pointer was returned, and a warning was printed.
+
+(c) free twice: temporal, a double free. Reported by ASan and Valgrind. Observed: the program ran on, and a warning was printed.
+
+(d) x unset: an uninitialised read. Reported by MSan, clang only, and by Valgrind, if the value affects a branch or the output. Observed: it printed 1.
+
+(e) the largest int plus 1: arithmetic, signed overflow. Reported by UBSan. Observed: the plain build printed minus 2147483648; the trap fired.
+
+Question 3, real: gcc warned with return-local-addr for (b) and use-after-free for (c), and said nothing for (a), (d) and (e). Two more points from the deck: Valgrind does not see (a) or (b), and UBSan tracks no memory state, so it misses (b) to (d). Question 4: the only value ever stored in x is 1, so the optimiser merges the paths, as in catalogue three. And "trap fired" means that the build with the undefined-behaviour sanitizer in trap-on-error mode ended (a) and (e) with the Windows exception code hex c zero zero zero zero zero one d, the illegal-instruction code. ASan, MSan and Valgrind are Linux tools and were not run here.
+
+Nine point six. Two more questions from list L03.
+
+List L03, question 2: a cyclic shift through pointers. The source is Gustedt, Modern C, section 11.1.1, exercise 1, printed page 171, with no answer in the book. Write a function that receives pointers to three objects and shifts their values cyclically. The exercise is attached to the book's double-swap example, which saves the first double in a temporary, copies the second into the first, and copies the temporary into the second.
+
+Pause here and answer before you go on.
+
+The list's answer, as steps. The function, double-rotate, takes three double pointers p 0, p 1 and p 2. Like double-swap it receives addresses, so it can change the caller's objects; a function taking three double values would only change its own copies. It saves star p 0 in a temporary, copies star p 1 into star p 0, copies star p 2 into star p 1, and copies the temporary into star p 2. The list's check: with a, b, c equal to 1, 2, 3, the call printed 2, 3, 1. And because every read happens before the write that could overwrite it, the function is correct even when two pointers alias: calling it with the address of a twice and the address of c, on a equal to 2 and c equal to 1, gave a equal to 1 and c equal to 2, asserted by the list's check program. This is a small lesson in the aliasing of Part seven: same-type pointers may overlap, and correct code either tolerates it, as here, or forbids it with restrict.
+
+List L03, question 10: the debugger and Valgrind homework. The source is Operating Systems: Three Easy Pieces, version 1.10, chapter 14, Interlude: Memory API, homework questions 1, 2, 3, 5 and 6, chapter page 11; the book gives no answers. This narration does not read the homework's statements; in short, it asks you to write five tiny buggy programs and run them plainly, under the debugger, and under Valgrind. Here are the list's observed answers.
+
+The null program, which sets an int pointer to null and dereferences it, printed its pointer as all zeros and then died with exit code hex c zero zero zero zero zero zero five, an access violation on Windows; on Linux it would be a segmentation fault. Page 0 is never mapped, so the load faults in the memory-management unit, and the operating system kills the process. In C terms the dereference is U B, and the crash is what the hardware happens to do.
+
+Under gdb, built with debug information at level zero, the debugger reported the segmentation fault signal in main at line 8 of the file, showed that line, the dereference, and printed the local p as hex zero. Without debug information you get only an address inside main.
+
+Under Valgrind, not run here because it needs Linux, memcheck would report an invalid read of size 4 at main, line 8, with the note that address zero is not on the stack, not allocated and not recently freed, and then the process terminating with the segmentation fault signal.
+
+The program that allocates an array of 100 ints and writes element 100 printed both its lines and exited normally: it appears to work. It is not correct: valid indices are 0 to 99, so the store writes 4 bytes past the block, which ends at byte 400, a heap-buffer overflow. memcheck would report an invalid write of size 4, at an address 0 bytes after a block of size 400; ASan would report a heap-buffer-overflow.
+
+The program that frees the array and then prints one element drew a compile-time warning from gcc, "pointer data used after free". It ran and printed 42 for element 42: the freed memory still held the old value. That is luck, not correctness. memcheck would report an invalid read of size 4, at an address 168 bytes inside a freed block of size 400, and 168 is 42 times 4, as the script confirms; ASan would report a heap-use-after-free.
+
+The list's lesson, which is the class's lesson: the absence of a crash says nothing about the absence of U B.
+
+Nine point seven. Think-aloud checks for Part nine.
+
+First check. In worked example 1, suppose line 2 had computed 4 i instead of 8 i, and everything else stayed the same. What would N be? Pause here and answer before you go on.
+
+r d x would be 4 i minus i plus j, which is 3 i plus j, so N would be 3. The coefficient of i in P's index is the row length of P.
+
+Second check. In worked example 3, a student moves c to the front and leaves the rest in declared order. What is the size? Pause here and answer before you go on.
+
+c at 0; a needs a multiple of 8, so a at 8; b at 16; d needs 2, so 20, ending at 22; e needs 8, so 24; f at 32; g at 40, ending at 44; h needs 8, so 48, ending at 56. Size 56. A careless reorder can make things worse than the original 48.
+
+Third check. Which of worked example 5's bugs would a run under Valgrind miss, and why? Pause here and answer before you go on.
+
+(a) and (b), the stack read past buf and the returned local, because Valgrind tracks heap blocks and initialisation, not the boundaries of stack arrays or frames. It also cannot see (e), signed overflow, which is not a memory error at all.
+
+You should be able to: recover array dimensions from scaled index arithmetic; lay out a nested structure and explain the two errata in the Global Edition; reorder fields and prove the result is minimal; predict the outputs of the aliasing program at three settings and give the defined alternative; classify five standard bugs and pair each with its tools; and read the outcomes of the OSTEP homework programs.
+
+Part ten. The empirical side: how do we find memory U B?
+
+This part covers the deck's empirical section: the six approaches, how AddressSanitizer works and how to read its reports, a quoted LeakSanitizer report, UBSan, MemorySanitizer and Valgrind, the catch-and-miss matrix, the trap-mode results on this machine, an observed false negative, hardening, warnings, gcc's analyzer, fuzzing, a toy fuzzer run here, and a testing protocol. This is where the fifth foundation, how results are measured and tested, carries the class.
+
+Ten point one. Six approaches, and the threat to each.
+
+The deck's table, spoken approach by approach, with how it works and its main threat.
+
+Compiler warnings: the all-warnings and extra-warnings sets, the array-bounds warning, the use-after-free warning. Threat: they see only patterns visible after optimisation.
+
+Static analysis: gcc's analyzer option and the clang static analyzer explore paths without running the program. Threat: false positives, and paths the analyzer gives up on.
+
+Run-time instrumentation: ASan, UBSan, MSan and TSan, inserted by the compiler. Threat: they check only the paths the tests execute.
+
+Binary instrumentation: Valgrind's memcheck, with no recompilation. Threat: it is slow, and blind to stack and global arrays.
+
+Hardening: the strong stack protector, and fortify-source at level 2. Threat: they detect late, at return or inside the C library, and not every write.
+
+Fuzzing: random or mutated inputs, with a sanitizer as the oracle. Threat: coverage, and the oracle's blind spots.
+
+And a quotation from Seacord, Effective C, chapter 11: dynamic analysis "has a low false-positive rate, so if one of these tools flags a problem, fix it!", but "it requires sufficient code coverage".
+
+The five foundations of this part, said once before the details. The formal setup: a program, a set of test inputs, and a detector that observes executions or reasons about code. The condition for a finding: the detector's check fails on some execution, or some path. The assumptions and what each buys: that the tests reach the buggy path, which buys detection by dynamic tools; that the detector checks this bug kind, which buys a meaningful "no report"; that the build matches what ships, which buys relevance. The formal statement of a result: "tool T, on build B, on inputs I, reported, or did not report, bug class C at location L". The empirical threats, which are the threats to identification in this setting: unreached paths, unchecked bug kinds, and optimisation levels that change which U B is visible. Every frame below is an instance of that statement.
+
+Ten point two. How AddressSanitizer works.
+
+The deck's picture shows application memory as a row of cells, each cell 8 bytes: four red cells of redzone, five green cells holding a 40-byte object, three more red cells of redzone. Below one green cell, an arrow points to a single shadow byte holding zero zero.
+
+The deck's notes. Every 8 bytes of application memory map to 1 shadow byte, at the address computed as the application address shifted right by 3, plus a fixed offset. Shadow value 0 means all 8 bytes are addressable. A value k from 1 to 7 means the first k bytes are addressable. A negative value means poisoned: a redzone, freed memory, and so on. The compiler instruments each load and store with a shadow check; malloc adds redzones around each block; free poisons the block and puts it in quarantine, so it is not reused at once. The cost is more memory and more run time. The deck's instruction: measure it on your lab code, never ship it.
+
+An illustration, not from the book, computed by the narration's script. Take application address hex one zero zero zero. Shifted right by 3, that is divided by 8, it is hex two zero zero, which is 512: the shadow byte for those 8 bytes sits at 512 plus the fixed offset. A 40-byte object, aligned to 8, covers exactly 5 shadow bytes, all zero. An int array of 10 is 40 bytes; its element 10 would start at byte 40, which belongs to the sixth shadow byte, a redzone, so reading it fails the check at once. Now a 13-byte object: the first 8 bytes get a shadow byte of zero; the remaining 5 bytes get a shadow byte of 5, meaning "the first 5 of these 8 are addressable"; any access to bytes 13, 14 or 15 fails. And the shadow alone costs one byte per 8, that is 12.5 per cent of the application's memory, before the redzones and the quarantine, which cost more.
+
+Self-check question 11 asks you to explain the shadow value 4: it means that, of the 8 bytes this shadow byte covers, the first 4 are addressable and the last 4 are not. That is the shadow of the tail of an object whose size leaves a remainder of 4 when divided by 8, such as an int array of 3, 12 bytes.
+
+Ten point three. Reading an ASan report.
+
+The deck's program, compiled for Linux with debug information at optimisation level one and the address sanitizer. It allocates 10 ints, reads element 10 into s, past the end, frees the block, then stores s into element 0, after free.
+
+The deck describes what the first bad access produces: the run aborts with a report in four parts. One, a header naming the bug class: an AddressSanitizer error, heap-buffer-overflow. Two, the access: a read of size 4, the address, and the stack trace, with file and line numbers when built with debug information. Three, where the address sits: just past a 40-byte region, and the stack that allocated the region. Four, a shadow-memory dump around the address, with a legend. Fix line 5 and rerun, and the next report is heap-use-after-free, with three stacks: the access, the free and the malloc.
+
+The deck labels this as the report structure produced on Linux, not generated here.
+
+How to read it, in practice: start from the header to know the class; go to the first frame of the access stack that is in your own code; then read the allocation stack, and for a use after free the free stack, to see the object's history. Those three stacks are exactly the "distance in time and space" of motivation three, collapsed into one report.
+
+Ten point four. A real report, quoted: LeakSanitizer.
+
+The deck quotes a report from Seacord, Effective C, chapter 11, listing 11-14, pages 219 to 220, run on Ubuntu Linux, abridged. It says: LeakSanitizer detected memory leaks. Direct leak of 31 bytes in 1 object, allocated from: frame 0, the sanitizer's interceptor for malloc inside its library; frame 1, a function print-error, in the file print-utils dot c, line 12; frame 2, a test body in the test framework's main file, line 49; and more frames after that.
+
+The deck's notes. LeakSanitizer is part of ASan: at exit it reports heap blocks no longer reachable from any pointer, with the stack that allocated them. Read from the top: frame 1 is the first frame in your code, line 12 of print-utils, the malloc in print-error whose result is never freed. The rest of the trace is the Google Test framework and can be ignored.
+
+Ten point five. UBSan, MSan and Valgrind.
+
+The deck's UBSan program sets an int x to the largest int and adds 1 to it, a signed overflow; then sets k to 33 and returns 1 shifted left by k, a shift too large. Built with the undefined-behaviour sanitizer, it prints, and by default keeps running: at line 5, column 11, "runtime error: signed integer overflow: 2147483647 plus 1 cannot be represented in type int", and a second error, "shift exponent 33 is too large". Typical Linux output, not generated here.
+
+The deck's notes on three tools. UBSan: cheap checks at each risky operation; the no-sanitize-recover option makes it abort at the first error. MSan, clang only: it tracks initialisation bit by bit, and reports use-of-uninitialized-value where a branch or a call depends on an uninitialised value; every linked library must be instrumented too. Valgrind's memcheck: no recompilation; it runs the binary on a synthetic CPU; it reports messages such as "Invalid read of size 4", "Conditional jump or move depends on uninitialised value", and leaks. It is much slower than ASan, and misses stack and global overflows.
+
+Why does Valgrind miss stack and global overflows? Because it works on the compiled binary, where a local array is just a range inside the stack frame. It knows which heap blocks malloc returned, because it intercepts malloc, but nothing in the binary tells it where buf of 8 ends and the next local begins. ASan inserts redzones between stack objects at compile time, which is why it can.
+
+Why does MSan report only at a branch or a call, not at the read itself? Because copying uninitialised bytes is common and harmless, for example copying a structure with padding. MSan propagates "uninitialised" through copies and arithmetic, and complains only when the value decides something. Valgrind follows the same policy, which is why list L03's homework and worked example 5 say "if it affects a branch or the output".
+
+Ten point six. What each tool catches, and misses.
+
+The deck's matrix has ten bugs and five tools: ASan, UBSan, MSan, Valgrind, and gcc's analyzer as observed on this machine. Spoken bug by bug.
+
+Heap out-of-bounds: ASan yes; UBSan partly, through its object-size check; MSan no; Valgrind yes; the analyzer no, because the index is known only at run time.
+
+Stack or global out-of-bounds: ASan yes; UBSan through its bounds check, for arrays; MSan no; Valgrind no; the analyzer no, again because of the run-time index.
+
+Use after free: ASan yes; UBSan no; MSan no; Valgrind yes; the analyzer yes, within one function.
+
+Double free: ASan yes; UBSan no; MSan no; Valgrind yes; the analyzer yes.
+
+Use after return: ASan with an option; UBSan, MSan and Valgrind no; the analyzer gives a warning.
+
+Uninitialised read: ASan no; UBSan no; MSan yes; Valgrind yes, if the value is used; the analyzer yes.
+
+Null dereference: ASan gives a segmentation-fault report; UBSan's null check; MSan no; Valgrind yes, as a crash; the analyzer yes.
+
+Misaligned access: only UBSan's alignment check; the other four no.
+
+Aliasing violation: no for all five. The analyzer was silent on the question 9 program.
+
+Leak: ASan through LeakSanitizer; UBSan no; MSan no; Valgrind yes; the analyzer yes.
+
+The deck's notes. The analyzer column is observed on this machine; the other columns follow the tools' documentation and the list. No column is all "yes": combine tools, and never read "no report" as "no bug".
+
+Ten point seven. On this toolchain: trap-mode sanitizers.
+
+The deck's real table, for the program ub-demo, compares the plain build at optimisation level two with the trap build, made with the undefined-behaviour sanitizer and the option that turns each check into a trap. Case by case.
+
+Stack out-of-bounds, buf of 8: plain printed 0; trap trapped.
+
+Heap out-of-bounds, element 8 of a calloc of 8 ints: plain printed 0; trap trapped.
+
+Null dereference: plain printed 5; trap trapped.
+
+Misaligned int read: plain printed hex zero five zero four zero three zero two; trap trapped.
+
+Use after free: plain printed garbage; trap printed garbage too.
+
+Double free: plain printed "returned"; trap printed "returned".
+
+Uninitialised read: plain printed 1; trap printed 1.
+
+"Trap" means the process died with Illegal instruction, from the u d 2 instruction.
+
+The deck's notes. Trap mode needs no run-time library, so it works on MinGW. A failed check runs u d 2: no message, no line number; rerun under gdb to find it. The heap case was caught by the object-size check, part of the default set, because the compiler knew the calloc size; the bounds check alone missed it, observed. And temporal and uninitialised bugs are out of UBSan's reach: it tracks no memory state.
+
+Ten point eight. A false negative, observed: sizes the compiler cannot see.
+
+The deck's program, dyn-heap. A function make, never inlined, returns a calloc of m ints. A function peek, never inlined, takes an int pointer h and an int n and returns h of n. main calls peek on make of m, with m and n from the command line, and prints the result. Built with the trap-mode undefined-behaviour sanitizer at level two. The real runs: with m equal to 8 and n equal to 8, one element past the end, it printed 0, silently. With n equal to 100000, Segmentation fault.
+
+The deck's notes. It is the same bug as the heap case before, one element past the end, but now the allocation and the access are in different functions. peek sees only a pointer: there is no size to check against. The run is silent at n equal to 8, and crashes only when n is far enough to leave mapped memory. ASan would catch both, because its redzones travel with the block at run time, not with the type. The lesson: a sanitizer's silence is evidence about the checks it inserted, not about the program.
+
+An illustration, not from the book, of "far enough". With m equal to 8, the block is 32 bytes. n equal to 8 reads bytes 32 to 35, just past the block, still inside the heap's mapped pages. n equal to 100000 reads 400000 bytes past the start, about 390 kibibytes, far beyond the block; in this run that address was not mapped, so the load faulted. Where exactly the boundary falls depends on the heap's layout, which is why only a tool tied to the block, like ASan, gives a reliable answer.
+
+Ten point nine. Hardening: the stack protector and fortify-source.
+
+Two functions in ub-demo. smash copies a string with strcpy into a char array buf of 8, then prints it. fortify copies n bytes with memcpy from its argument into a char array buf of 8, then prints it. The real runs, in Git Bash. The plain build, given a 26-character string for smash, died with Segmentation fault. The stack-protector build said "stack smashing detected, terminated". The plain build, given n equal to 20 for fortify, died with Segmentation fault. The fortify build, at level two with fortify-source 2, said "buffer overflow detected, terminated". The exit status was 127 for both checks.
+
+The deck's notes. The stack protector places a random value, the canary, below the return address, and checks it before returning, calling a failure routine if it changed. It detects the overflow at return, after the damage; class 06 covers it. Fortify replaces memcpy with a checking variant that receives the destination size, here 8, whenever the compiler knows it; the check runs inside the library. Both are cheap enough to ship and are on by default in many Linux distributions. They are mitigations, not bug finders: they see only some writes.
+
+Why "after the damage"? Because the canary is checked only at the function's end. Everything the overflow overwrote between buf and the canary, other locals, saved registers, has already been corrupted, and code that ran before the return may have used it.
+
+Ten point ten. Compile-time warnings: useful and incomplete.
+
+The deck's file ab has three functions over the same global int table of 4: exists, from catalogue one; get-five, which returns table of 5; and sum, which adds table of 0 through table of 4 with a loop "i at most 4". gcc 15.2 at level two with all and extra warnings printed two warnings: at line 4, "iteration 4 invokes undefined behavior", from the aggressive-loop-optimizations warning, for sum; and at line 3, "array subscript 5 is above array bounds of int array of 4", from the array-bounds warning, for get-five.
+
+The deck's notes. get-five and sum are flagged. exists, the same out-of-bounds read, folded to "return 1", produced no warning: a false negative. Many of these warnings run after optimisation, so the results depend on the optimisation level and on inlining; compile warnings-clean at the level you ship. Also on by default or in the all-warnings set, all observed in this class: return-local-addr, use-after-free, sizeof-array-argument, stringop-overflow and stringop-truncation.
+
+Why no warning for exists? A plausible reading, consistent with the deck's remark that warnings run after optimisation: by the time the warning pass looked, the loop in exists had already been replaced by "return 1", so there was no access left to warn about. In sum the loop survives, so the warning fires. Same bug, different fate.
+
+Ten point eleven. Static analysis: gcc's analyzer, run here.
+
+The deck shows real output of gcc 15.2 with the analyzer on a file called anz, abridged. Six findings, by line: line 4, use after free of p, weakness number CWE-416; line 5, double free of p, CWE-415; line 6, leak of x, CWE-401; line 7, dereference of a possibly-null p, CWE-690; line 8, use of an uninitialised value x, CWE-457; line 10, a stack-based buffer overflow, CWE-121. Then the full path for the double free, as numbered notes: one, allocated here; two, first free here; three, following the true branch, when c is non-zero; five, second free here. Note four is omitted.
+
+The deck's notes. The analyzer walks execution paths symbolically and explains each finding as a numbered path: allocation, first free, branch, second free. It found every bug in anz, including an unchecked malloc and a 9-byte memset into a char array of 8. Its misses, observed: on ub-demo it was silent about the run-time-index out-of-bounds reads, the misaligned read, the strcpy and the memcpy overflows; on dyn-heap it found nothing.
+
+Ten point twelve. Fuzzing with sanitizers.
+
+The deck's diagram is a loop: a corpus of inputs; mutate or generate a new input; run the instrumented target; ask the oracle whether a sanitizer or a trap fired. If yes, save the crashing input and report. And from the run back to the corpus: if the input reached new coverage, keep it.
+
+The deck's notes. A fuzzer only generates inputs; the sanitizer decides that something went wrong. Without one, a silent out-of-bounds write is not a crash and is not found. Coverage-guided fuzzers, such as libFuzzer, built with clang's fuzzer and address sanitizers, and A F L plus plus, keep inputs that reach new code. They are not available with this MinGW gcc. Threats: shallow coverage, caused by checksums and magic numbers that random inputs rarely satisfy; and the oracle's own false negatives, from the previous frames.
+
+Ten point thirteen. A toy fuzzer, run here.
+
+The deck's target, parse, takes a byte buffer in and its length n. In order: it declares a char array buf of 16. If n is less than 1 it returns minus 1. It reads a length byte, len, from in of 0. If len is greater than the size of buf, or greater than n minus 1, it returns minus 1; the deck's comment marks this as off by one. Otherwise it copies len bytes from in, starting at index 1, into buf; then it stores a null terminator at buf of len; and it returns the string length of buf. The trap: when len is exactly 16, the check passes, because 16 is not greater than 16, the copy fills buf completely, and the terminator goes to buf of 16, one past the end.
+
+The driver generates inputs of 0 to 39 bytes with a xorshift-64 random generator, runs 1 million of them, and a handler for the illegal-instruction signal prints the run number. The real results, in Git Bash. The plain build at level two: no crash in 1000000 runs. The stack-protector build: no crash in 1000000 runs. The trap build with the bounds check: signal 4 at run 41, on an input of 32 bytes whose length byte was 16.
+
+The deck's notes. Random inputs reached len equal to 16 in 41 runs; only the bounds check noticed. The one-byte overflow did not trip the stack protector in this build.
+
+Discussion. Why did the stack protector miss it? The canary sits below the return address, but the compiler is free to place other locals, or padding, between buf and the canary; a one-byte overflow can land there and never touch the canary. Why did the bounds check catch it? Because buf has a known size, 16, and the store to element 16 is checked against it inline. The fix is "len greater than or equal to the size of buf", leaving room for the terminator; or a buffer one byte larger.
+
+Ten point fourteen. A testing protocol for memory bugs.
+
+The deck's protocol has two halves. On Linux or WSL2, the full set: build with gcc at C 17, debug information, optimisation level one, frame pointers kept, the address and undefined sanitizers together, and no recovery, so the first error aborts; build a second binary with clang and the memory sanitizer; build a third, plain binary with debug information at level one, and run it under Valgrind with full leak checking. On MinGW, this machine, what works: a level-two build with the undefined sanitizer in trap mode; a level-two build with the strong stack protector and fortify-source 2; and a compile-only run of the analyzer.
+
+The deck's notes. Run the whole test suite under each build, in continuous integration, every day: sanitizers report only the paths the tests reach. Test at level zero and at level two: optimisation changes which U B becomes visible, as uninit, exists and alias showed. One tool per build: ASan, MSan and TSan are mutually exclusive, and do not run an ASan binary under Valgrind. And lab 03's measurable target is exactly this: a table of bugs against tools, predicted versus observed.
+
+The measurement rule from the course, said here because the deck says "measure it" about ASan's cost: when you measure the slowdown or memory growth of a sanitizer build, report it as a ratio against the plain build of the same program, in the same run, on a named machine. A raw time from one build alone means nothing.
+
+Ten point fifteen. Think-aloud checks for Part ten.
+
+First check. An object of 20 bytes sits at an address that is a multiple of 8. What are its shadow bytes? Pause here and answer before you go on.
+
+Two shadow bytes of zero for the first 16 bytes, then one shadow byte of 4 for the last 4 bytes, because 20 is 2 times 8 plus 4. Then redzone shadow, negative.
+
+Second check. Why did dyn-heap's trap build stay silent at n equal to 8, while ub-demo's heap case trapped? Pause here and answer before you go on.
+
+In ub-demo the calloc and the access were visible together, so the object-size check knew the block was 32 bytes. In dyn-heap, make and peek are separate, never-inlined functions; inside peek there is only a pointer, no size, so no check could be inserted. ASan would catch both, because it marks the block's redzone at run time.
+
+Third check. A program passes its test suite under ASan and UBSan with zero reports. What can you conclude? Pause here and answer before you go on.
+
+That on the executed paths, with those inputs, at that optimisation level, there was no bug of the kinds those two tools check: no spatial or temporal heap, stack or global error, no leak, no arithmetic or alignment U B. You cannot conclude anything about unexecuted paths, uninitialised reads, which need MSan or Valgrind, aliasing violations, which no tool checks, or data races, which need TSan.
+
+You should be able to: list the six detection approaches with the threat to each; explain ASan's shadow memory, redzones and quarantine, and compute shadow bytes; read the parts of an ASan and a LeakSanitizer report; recite the catch-and-miss matrix; explain trap mode and its limits on this machine; explain dyn-heap's false negative; contrast the stack protector and fortify with real bug finders; explain why exists drew no warning; describe a coverage-guided fuzzing loop and the toy fuzzer's result; and state the testing protocol and the ratio rule for measuring a tool's cost.

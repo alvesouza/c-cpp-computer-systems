@@ -1,371 +1,981 @@
-Class 09. Dynamic memory allocation: writing a malloc. A narrated version for listening.
+Class 09. Dynamic Memory Allocation: Writing a malloc. A narrated listening version.
+
+C and C plus plus through Computer Systems.
 
 How to listen.
 
-This is the listening version of class 09 of the course C and C plus plus through Computer Systems. It carries the same content as the class rules file and the slide deck: every mechanism, every number, every worked example. Nothing is shown; everything is said.
+This is the listening version of class 09. It is built from the final class 09 deck, every one of its ninety frames, start to end, and from the unit rules file for this class, the malloc rules file. Nothing is shown. Everything is said.
 
-The narration has eight parts in the body, and then the support parts. Part one places the heap in the address space. Part two states the allocator's constraints, its two goals, and fragmentation. Part three lays out a block: header, payload, padding and footer. Part four is the implicit free list, first fit and splitting. Part five is coalescing with boundary tags, the four cases. Part six covers explicit free lists, segregated fits, and the cost model. Part seven is the debugging allocator from Harvard CS 61, Problem Set 1. Part eight is the C plus plus view: operator new as an allocator hook.
+The body has twelve parts, one per section of the deck, in deck order. Part one, motivation. Part two, the formal setup: the contract, the heap, the constraints, the two goals, and fragmentation. Part three, the core mechanism: block formats, the implicit free list, placement, splitting and coalescing. Part four, the CS APP allocator in code. Part five, better free-block organizations: explicit lists, segregated lists, buddy systems and a cost model. Part six, garbage collection and the classic heap bugs. Part seven, six worked examples. Part eight, the C plus plus view. Part nine, measuring an allocator. Part ten, pitfalls and misconceptions. Part eleven, four in-class exercises. Part twelve, the wrap-up: the lab, the readings, the summary and the next class.
 
-After the body come the pitfalls, a spoken fact sheet, the implementation routines described in words, the reading route and exercises, a self-test with pauses, a glossary, and the whole topic in five lines.
+After the body come seven support parts: the pitfalls in one pass, a spoken formula and fact sheet, the implementation routines, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines.
 
-Code is never read aloud. When the deck shows code, you will hear the routine, its inputs, the order of its steps, and the trap that breaks it. Hexadecimal values are spelled in words. Sizes are in bytes unless said otherwise. The sources give book sections, not printed page numbers, so the reading route names sections only.
+The full narration runs about two hours at normal speed. It also comes as thirteen separate files: one for each of the twelve body parts, the first one including this opening, and a thirteenth with all the support parts.
+
+Math is spoken. A formula is dictated the way you would say it at a board, and then explained.
+
+Code and assembly are never read. When the deck shows code, you hear what the routine takes, its steps in order, what each group of instructions does, and the one trap that breaks it. Hexadecimal values are spelled in words: "hex three one" means the hexadecimal number three-one, which is 49 in decimal. Sizes are in bytes unless said otherwise.
+
+Some names you will hear often. CS APP is the main textbook, Computer Systems: A Programmer's Perspective, third edition, by Bryant and O'Hallaron. K and R is Kernighan and Ritchie, The C Programming Language, second edition. TLPI is Kerrisk, The Linux Programming Interface. List L09 is this course's exercise list for the class, and its questions are cited by number.
+
+Three scope rules hold throughout. First, every observed number in this class was produced on this course's machine, a Windows machine with the MSYS2 mingw64 toolchain and GCC 15.2, usually at optimisation level two, and it is said with that label. Second, the deck quotes no throughput numbers at all: speed depends on the processor, the cache sizes, the compiler flags and the trace, so the lab measures it, as a ratio against the implicit-list baseline on the same machine and the same traces. Third, the course keeps sanitizers on in debug builds; on this machine only the undefined-behaviour sanitizer in trap mode builds, so the address sanitizer, the leak sanitizer and Valgrind run on Linux or WSL2, as the lab setup says.
 
 Where this sits. The previous class, class 08, was the memory hierarchy and caches: why layout and locality decide speed. This class is the heap: what malloc and free actually do with bytes, headers and lists. The next class, class 10, is the kernel and virtual memory: where the heap's pages come from.
 
-The model courses are three. Harvard CS 61, Unit 1, Data representation, covers dynamic allocation with CS:APP section 9.9, and its Problem Set 1, called Malloc, is a debugging allocator. CMU 15-213 has the Dynamic Memory Allocation lectures, covering CS:APP sections 9.9 to 9.12, and the Malloc Lab. MIT 6.172 has lecture 11, Storage Allocation, and lecture 12, Parallel Storage Allocation.
+The model courses are three. Harvard CS 61, Unit 1, covers dynamic allocation with CS APP section 9.9, and its Problem Set 1, called Malloc, is a debugging allocator. CMU 15-213 has the Dynamic Memory Allocation lectures, covering CS APP sections 9.9 to 9.12, and the Malloc Lab. MIT 6.172 has lecture 11, Storage Allocation, and lecture 12, Parallel Storage Allocation.
 
-The learning goals. By the end of this class you can do seven things. One, draw the heap of a running process and say where brk and sbrk memory and mmap memory sit. Two, state an allocator's constraints and its two goals: throughput and peak utilization. Three, lay out a block with header, payload, padding and footer, and compute its size for a request. Four, implement an implicit free list with first fit, splitting and boundary-tag coalescing. Five, explain explicit and segregated free lists and their cost per operation. Six, build a debugging allocator that catches double, wild and out-of-bounds frees. Seven, connect it all to C plus plus: operator new, placement new, and small-object pools.
+The learning goals. By the end of this class you can do seven things. One, draw the heap of a running process and say where brk and sbrk memory and mmap memory sit. Two, state an allocator's constraints and its two goals, throughput and peak utilization. Three, lay out a block with header, payload, padding and footer, and compute its size for a request. Four, implement an implicit free list with first fit, splitting and boundary-tag coalescing. Five, explain explicit and segregated free lists and their cost per operation. Six, build a debugging allocator that catches double, wild and out-of-bounds frees. Seven, connect it to C plus plus: operator new, placement new, array cookies and pools.
 
-Part one. Why a heap, and where it sits in the address space.
+Part one. Motivation.
 
-Start with why a heap exists at all. The stack handles lifetimes that nest with calls. But many objects outlive the function that made them, or have sizes known only at run time. Those need the heap.
+Why a heap at all? The stack handles lifetimes that nest with calls: a function's locals are born when it is called and die when it returns. Many objects do not fit that pattern. They outlive the function that made them, or they have sizes known only at run time.
 
-The contract of malloc. A call to malloc with a size n returns a pointer to at least n bytes, aligned for any object type. That alignment is the alignment of the type max align t, which is 16 bytes on x86-64 Linux with glibc. If it cannot satisfy the request, malloc returns the null pointer.
+The call malloc of n returns a pointer to at least n bytes, aligned for any object type. That alignment is the alignment of the type max align t, which is 16 bytes on x86-64.
 
-The contract of free. A call to free with a pointer p gives the block back. Calling free on the null pointer is a no-op, and that is legal. Freeing anything that malloc did not return, or freeing the same block twice, is undefined behaviour.
+The call free of p gives the block back. And here is the detail that shapes the whole class: the caller does not pass the size. So the allocator must find the size of the block from the pointer p alone.
 
-Now the detail that shapes everything else: the caller does not pass the size to free. So the allocator must find the block size from the pointer p alone. That is why blocks carry headers.
+The kernel hands out memory in pages. The allocator carves those pages into small blocks and recycles them.
 
-The kernel hands out memory in pages. The allocator carves pages into small blocks and recycles them.
+The key idea of the opening frame: an allocator is a data structure stored inside the memory it manages. Every byte of bookkeeping competes with user data, and every pointer chase is a possible cache miss.
 
-The key idea of the class: an allocator is a data structure stored inside the memory it manages. Every byte of bookkeeping competes with user data, and every pointer chase is a possible cache miss.
+A concrete problem: lifetimes that do not nest. The deck shows a binary search tree insert in C. The node type holds an integer key and two child pointers, left and right. The routine insert takes the current subtree root and a key, and returns the new root. If the root is null, it calls malloc for one node, taking the size from the node itself rather than from a type name, aborts the program if malloc returned null, fills in the key and two null children, and returns the new node. That node outlives the call that made it. Otherwise it compares the key with the root's key, recurses into the left subtree if the key is smaller and into the right subtree if not, stores the returned subtree root back into the child pointer, and returns the root.
 
-Now picture the address space of a process, from low addresses to high. At the bottom, the text segment, the code. Above it, the data and bss segments, the initialized and zero-initialized globals. Above those, the heap, which grows upward. Higher up, the mmap region, holding shared libraries and big blocks. Above that, the user stack, which grows downward. And at the very top, kernel memory.
+Two observations. Each node is created deep in a recursion and lives until the whole tree is torn down, possibly in another function and in another order. And the number of nodes depends on the input: no static array size is right, and no stack frame lives long enough. That is the job of the heap.
 
-The heap starts right after the bss segment. Its top is called the program break. The call sbrk with an increment moves the break by that increment and returns the old break.
+What the allocator must decide, on every call. The request stream is arbitrary: sizes from 1 byte to gigabytes; frees in any order, at any time later; millions of calls per second in real programs. And each call must answer now. For malloc: which free bytes, whether to split them, whether to ask the kernel for more. For free: how big is this block, whether to merge it with its neighbours, and where to keep it.
 
-glibc serves large requests differently: with a private mmap mapping instead of growing the heap. The threshold for that is the setting called M mmap threshold. It defaults to 128 kibibytes, and it adapts at run time; the manual page for mallopt describes it.
+The deck draws three layers stacked top to bottom. On top, the program. In the middle, the allocator, which runs in user space. At the bottom, the kernel, which deals in pages. The program sends malloc and free down to the allocator and gets a pointer back. The allocator sends sbrk or mmap down to the kernel and gets pages back.
 
-Both brk and mmap are system calls: a trap into the kernel, the subject of class 10. A system call is expensive, so an allocator asks rarely and in big chunks.
+Key idea: the allocator sits between a program that wants bytes and a kernel that sells pages. Its job is to make page-granular memory look byte-granular, fast and without waste.
 
-Freed memory usually stays mapped in the process. Only the top of the heap, or a block that was mmapped on its own, can go back to the kernel.
+When it goes wrong, it goes very wrong. The heap holds user data and the allocator's own metadata side by side, so a stray write can corrupt both. CS APP section 9.11 lists the classic heap bugs: dereferencing bad pointers, reading uninitialised memory, overflowing buffers, off-by-one errors, referencing freed blocks, freeing twice, and leaking. Seacord, in Secure Coding in C and C plus plus, chapter 4, treats these as security bugs: corrupted free-list pointers can turn a heap overflow or a double free into an arbitrary write. And the failure usually shows up later, inside a different malloc call, far from the real bug.
 
-Checklist for part one. You should be able to say why the stack is not enough. You should be able to state malloc's contract: at least n bytes, 16-byte aligned on x86-64, or null. You should be able to state free's contract: null is a no-op, a foreign pointer or a second free is undefined behaviour. You should be able to explain why the allocator needs to recover the size from the pointer alone. And you should be able to draw the address space and say where the break is, and when glibc uses mmap instead: for large requests, above a threshold that defaults to 128 kibibytes and adapts.
+The pitfall on that frame: understanding the allocator's data structure is what lets you read a crash inside malloc as "someone corrupted a header" instead of "malloc is broken".
 
-Part two. Constraints, goals, and fragmentation.
+Checklist for part one. You should be able to say why some objects need the heap and not the stack. You should be able to state what malloc of n promises, including the 16-byte alignment on x86-64. You should be able to explain why free must recover the size from the pointer alone. And you should be able to say why a heap bug usually surfaces far from where it was made.
 
-CS:APP section 9.9.3 lists the constraints an allocator works under. Five of them. First, it must handle any sequence of malloc and free calls. Second, it must answer each request immediately: no reordering and no batching. Third, it must store its metadata in the heap itself. Fourth, it must align every block. Fifth, it must never move an allocated block, because the program holds pointers into it.
+Part two. Formal setup.
 
-Then two goals that pull against each other.
+Two point one, the contract, from the C 17 standard library header for general utilities. There are four calls, and each makes a promise.
 
-The first goal is throughput: requests completed per unit of time. You want each request to cost constant time, or logarithmic time, not time proportional to the number of blocks.
+First, malloc of n: a pointer to at least n bytes, suitably aligned for any object type, with indeterminate contents; or null on failure.
 
-The second goal is peak utilization. Define P sub k as the sum of the live payloads after request k, and H sub k as the heap size after request k. Then peak utilization U sub k is equal to the maximum of P sub i over all i up to k, divided by H sub k. In words: the largest amount of live data the program ever held, divided by how big the heap had to grow. The Malloc Lab score combines both goals.
+Second, calloc of k and n: like malloc of k times n, but zero-filled; and it must fail if k times n overflows.
 
-The warning on this slide: raising utilization, with best fit and tight packing, usually costs search time. Raising throughput, with bins and no splitting, usually wastes space. Every design is a point on this trade-off.
+Third, realloc of p and n: a block of n bytes holding the old contents up to the minimum of the old and the new size. It may move the block. On failure it returns null, and the old block is untouched.
 
-Fragmentation is what lowers utilization, and it comes in two kinds.
+Fourth, free of p: p must come from one of the calls above and must not have been freed yet. Free of null does nothing.
 
-Internal fragmentation is when a block is bigger than the request. It comes from headers, footers, alignment padding, and the minimum block size. Picture one block: a header, then the payload the user asked for, then padding. The header and the padding are internal fragmentation. It is easy to measure.
+Anything else, such as freeing twice, freeing a stack address, or freeing the middle of a block, is undefined behaviour. The allocator may assume the contract holds. A debugging allocator checks it.
 
-External fragmentation is when there is enough free memory in total, but no single free block is large enough. The deck's picture: a used block, a free block of 32 bytes, a used block, another free block of 32 bytes, a used block. That is 64 bytes free in total, yet a request for 48 bytes fails, because no single free block holds 48. External fragmentation depends on the future request sequence, which the allocator cannot know. Allocators fight it with placement policy and with coalescing.
+Two point two, the heap in the address space. The deck draws the Linux layout from CS APP Figure 9.33, from low addresses to high. At the bottom, the text segment, the code. Above it, the data and bss segments, the globals. Above those, the heap, growing upward; its top is marked brk, the program break. Then a gap. Then the mmap region, holding shared libraries and big blocks. Then the user stack, growing downward. And at the top, kernel memory.
 
-Checklist for part two. You should be able to list the five constraints. You should be able to dictate the peak utilization formula: the maximum aggregate payload so far, divided by the current heap size. You should be able to explain why throughput and utilization pull against each other. And you should be able to define internal and external fragmentation and give the 64 bytes free, 48-byte request fails example.
+Four facts go with the picture. One: the heap starts after the bss segment, and its top is the program break. Two: glibc serves large requests with a private mmap instead of growing the heap; the threshold, the parameter called M mmap threshold, defaults to 128 kibibytes and adapts, as the manual page for mallopt describes. Three: both brk and mmap are system calls, a trap into the kernel, which class 10 covers, so an allocator asks rarely and in big chunks. Four: freed memory usually stays mapped in the process; only the top of the heap, or a block that was mapped on its own with mmap, can go back to the kernel.
 
-Part three. Block format: header, payload, footer.
+Two point three, growing the heap with brk and sbrk. These two calls come from the POSIX header for Unix standard functions, so they exist on Linux and not on MinGW. The call brk takes the desired end of the data segment, sets the break there, and returns zero on success or minus one on failure. The call sbrk takes a signed increment, moves the break by that much, and returns the old break.
 
-A block in this design has four pieces, in address order. A header of 8 bytes. Then the payload. Then padding. Then a footer of 8 bytes, which is a copy of the header. The pointer the user receives, called bp for block pointer, points at the start of the payload, and it is 16-byte aligned. The whole block size, from the start of the header to the end of the footer, is a multiple of 16.
+So sbrk of zero returns the current break, and sbrk of 4096 adds a page's worth and returns the start of the new region. That is from TLPI chapter 7.
 
-Here is the trick that makes the header cheap. Because every block size is a multiple of 16, the low four bits of the size are always zero. So those bits are free to carry flags. The design steals bit zero to mean allocated. The header word holds the size combined, by bitwise or, with the allocated bit. To read the size back, mask off the low four bits; to read the allocated bit, mask everything except bit zero.
+On failure sbrk returns minus one cast to a pointer, not null. K and R section 8.7 remarks that null would have been a better design.
 
-The adjusted size formula. For a request of n bytes, the adjusted size, asize, is equal to the maximum of 32 and the ceiling of n plus 16, divided by 16, times 16. In words: add 16 bytes for the header and footer, round up to the next multiple of 16, and never go below 32, the minimum block.
+CS APP's memory library, the file mem lib dot c, models all this with one big array and a function called mem sbrk, which refuses to shrink the heap. This class's allocator code uses that model, so it runs anywhere, including this course's Windows machine, where there is no sbrk.
 
-Two worked examples from the deck. A call to malloc of 1 byte gets a 32-byte block. One plus 16 is 17; rounded up to a multiple of 16 that is 32; and 32 is the minimum anyway. A call to malloc of 24 bytes gets a 48-byte block. Twenty-four plus 16 is 40; rounded up to a multiple of 16 that is 48. The block is 48 bytes for a 24-byte request, so 24 bytes are internal fragmentation.
+And a note on real systems: glibc's malloc also calls mmap directly for large requests, while the MinGW runtime used on this machine sits on the Windows heap instead. The ideas are the same; the system calls differ.
 
-The rules file adds the overflow guard. The rounding adds overhead to n, and for a huge n that addition can wrap around and produce a tiny size. So the routine that adjusts the size first checks whether n is larger than the maximum value of size t minus twice the word size minus the alignment. If it is, it returns zero, meaning failure. Only then does it add twice the word size plus the alignment minus one, and clear the low four bits to round down to a multiple of 16. Check before adding: that is the rule.
+Two point four, the five constraints on an allocator, from CS APP section 9.9.3.
 
-Checklist for part three. You should be able to draw the block: 8-byte header, payload, padding, 8-byte footer, user pointer at the payload, total a multiple of 16. You should be able to say why the low four bits of the size are free to hold flags. You should be able to compute asize for a request: malloc of 1 gives 32, malloc of 24 gives 48. And you should be able to explain the overflow guard and why it runs before the addition.
+Constraint one, arbitrary request sequences: any interleaving of malloc and free, with each free matching an earlier malloc.
 
-Part four. The implicit free list, first fit, and splitting.
+Constraint two, immediate responses: no reordering or buffering of requests.
 
-In an implicit free list, the heap is the list. There are no link pointers. The next block is found implicitly: the next block pointer is the current block pointer plus the current block's size.
+Constraint three, heap only: the metadata must live in the heap itself, with no unbounded side storage.
 
-The deck draws a small heap. Labels are size slash allocated, spoken here as size and flag. At the start, two 8-byte words marked allocated: the prologue. Then a 32-byte allocated block. Then a 48-byte free block. Then a 32-byte allocated block. Then a 64-byte free block. Then a final header of size zero, marked allocated: the epilogue.
+Constraint four, alignment: every returned block is aligned for any type, which is 16 bytes on x86-64.
 
-The prologue, which is allocated, and the epilogue, with size zero and allocated, remove the edge cases at both ends. No block ever has a missing neighbour, so coalescing never reads outside the heap. And the size-zero epilogue is how a search knows it has reached the end.
+Constraint five, no modification of allocated blocks: never move or compact a live block, because the program holds raw pointers into it.
 
-Search walks all blocks, allocated or free. So each malloc costs time proportional to the total number of blocks.
+Key idea: constraint five is what separates C from garbage-collected languages. Without moving blocks, the allocator cannot undo fragmentation after the fact. It must avoid it up front.
 
-Three placement policies. First fit searches from the start of the list and takes the first free block that is big enough. Next fit resumes where the last search stopped. Best fit takes the smallest block that fits, which needs a full scan.
+Two point five, goal one: throughput. Definition: throughput is the number of requests completed per unit of time. The deck's example: 500 malloc calls plus 500 free calls in 1 second is 1000 operations per second.
 
-The block macros. The deck shows a set of macros for x86-64 with 16-byte alignment. They are adapted from CS:APP section 9.9.12, which uses 4-byte words and 8-byte alignment. Here is what they do, in words. The word size is 8 bytes: the size of a header or footer. The double size is 16: the alignment and the minimum payload. Pack combines a size and an allocated bit with bitwise or. Get reads one word at an address; put writes one word at an address. Get size reads a word and clears its low four bits, by and-ing with the complement of hex F. Get alloc reads a word and keeps only bit zero. Header pointer, given a block pointer, steps back one word. Footer pointer, given a block pointer, adds the block's size, read from the header, and steps back 16 bytes. Next block pointer adds the current block's size. Previous block pointer steps back 16 bytes from the block pointer, which lands on the previous block's footer, reads that size, and subtracts it.
+You maximize it by making the worst-case cost of each operation small. For malloc, a cost linear in the number of free blocks is acceptable; linear in all blocks is a warning sign. For free, constant time is achievable, with the boundary tags of part three.
 
-That last one is the point. Previous block pointer reads the previous block's footer, which sits just below our header. Without footers you cannot walk backwards.
+The asymptotic count is only half the story. Every list step is a dependent load, so the constant factor is a count of cache misses, as class 08 showed.
 
-First fit, as a routine. Input: the adjusted size. Start at the first block after the prologue. Loop while the current header's size is greater than zero, which stops at the epilogue. At each block, if the block is not allocated and its size is at least the adjusted size, return it. Otherwise step to the next block. If the loop ends, return null, and the caller extends the heap with sbrk.
+Two point six, goal two: peak memory utilization. The definitions are from CS APP section 9.9.3. Take a sequence of requests, R zero, R one, and so on up to R n minus one.
 
-Place, the splitting routine. Inputs: a free block pointer and the adjusted size. Read the current size of the free block, call it csize. If csize minus asize is at least twice the double size, that is at least 32 bytes, the minimum block, then split: write the header and footer of the front part with asize and allocated; step to the next block; write the header and footer of the remainder with csize minus asize and free. Otherwise the remainder would be too small to be a block, so take it all: write header and footer with csize and allocated.
+The aggregate payload, P sub k, is the sum of the payloads of the blocks that are live after request R k.
 
-The trade-off: splitting saves space, but it leaves small slivers near the front of the list, and first fit then slows down as it walks past them.
+The heap size, H sub k, is the current size of the heap, assumed non-decreasing.
 
-Checklist for part four. You should be able to explain why the next pointer is implicit. You should be able to say what the prologue and epilogue do. You should be able to state the cost of a search: proportional to all blocks. You should be able to define first fit, next fit and best fit. You should be able to describe each block macro, and say why the previous block step needs the footer. And you should be able to state the split rule: split only if the remainder is at least 32 bytes.
+The peak utilization after k plus one requests is U sub k equals the maximum, over i less than or equal to k, of P sub i, divided by H sub k. In words: the largest payload the program ever held so far, divided by the heap the allocator needed to hold it.
 
-Part five. Coalescing with boundary tags: the four cases.
+U sub k is at most 1, and the ideal allocator reaches 1: at the peak, every heap byte is payload.
 
-When a block is freed, its neighbours may be free too. If they stay separate, external fragmentation grows. So free merges them. The footers, called boundary tags, make that constant time.
+Throughput and utilization conflict. A faster search usually wastes more space. The Malloc Lab score is a weighted combination of both.
 
-On free of a block pointer, read two words: the previous block's footer and the next block's header. Both are one load away. Four cases follow.
+Two point seven, internal fragmentation. The deck draws one block: a header, then the payload of the requested n bytes, marked "useful", then padding, then a footer. The whole span is the block size, s.
 
-Case one: the previous block is used and the next block is used. No merge. Just mark the block free.
+Definition: the internal fragmentation of a block is the block size minus the payload size, s minus n.
 
-Case two: the previous block is used and the next block is free. Merge with the next block.
+Its sources are the header and footer words, the alignment padding, a minimum block size, and a placement policy that hands out a block larger than asked without splitting it.
 
-Case three: the previous block is free and the next block is used. Merge with the previous block.
+Internal fragmentation depends only on past requests, so you can compute it exactly at any moment.
 
-Case four: both neighbours are free. Merge all three.
+Two point eight, external fragmentation. The deck draws five blocks in a row: used, free 32, used, free 32, used. There are 64 bytes free in total, yet a 48-byte block cannot be placed.
 
-Each case is constant time. Without footers, case three would need a scan from the start of the heap to find the previous block.
+Definition: external fragmentation is enough free memory in aggregate, but no single free block large enough for the request.
 
-The optimization: only free blocks need footers. Keep a previous-is-allocated bit in each header, in one of the spare low bits, and drop footers from allocated blocks. That gives the space back to payloads.
+It depends on the future request sequence, so it cannot be measured from the heap alone; it can only be judged against a workload.
 
-The coalesce routine, in order. Input: the block pointer of the block just freed. Step one: read the allocated bit of the previous block, from its footer, 16 bytes below the block pointer. Step two: read the allocated bit of the next block, from its header. Step three: read this block's size. Then the cases. If both neighbours are allocated, return the block pointer unchanged: case one. If the previous is allocated and the next is free, add the next block's size: case two. If the previous is free and the next is allocated, add the previous block's size and move the block pointer back to the previous block: case three. Otherwise, add both neighbours' sizes and move the block pointer back to the previous block: case four. Finally, write the header with the new size and free, then write the footer.
+Allocators fight it with placement policy, which decides which free block to use, and with coalescing, which merges neighbours. They cannot move live blocks.
 
-The trap is the order of those last two writes. The footer pointer is computed from the size in the header. So write the header first; then the footer pointer uses the new size and lands at the end of the merged block.
+Two point nine, five design questions, from CS APP section 9.9.5. One, free block organization: how do we keep track of free blocks? Two, placement: which free block do we pick for a new request? Three, splitting: what do we do with the remainder of that block? Four, coalescing: what do we do with a block that was just freed? Five, size lookup: how does free of p learn the size of the block at p?
 
-Checklist for part five. You should be able to name the four cases and what each merges. You should be able to say which words free reads: the previous footer and the next header. You should be able to explain which case needs the footer, case three, and what it would cost without one: a scan from the start of the heap. You should be able to describe the footer-dropping optimization. And you should be able to explain why the header is written before the footer.
+Key idea: every allocator in this class, the implicit list, the explicit list, segregated fits, buddy systems and pools, is a different set of answers to these five questions.
 
-Part six. Explicit free lists, segregated fits, and the cost model.
+Checklist for part two. You should be able to state the contract of malloc, calloc, realloc and free, including what realloc does on failure and what free of null does. You should be able to place the heap, the program break and the mmap region in the address space, and say when glibc uses mmap. You should be able to say what sbrk returns on success and on failure. You should be able to list the five constraints and say why constraint five matters. You should be able to define throughput and peak utilization U sub k and say why they conflict. You should be able to tell internal from external fragmentation and say which one is computable from the heap alone. And you should be able to name the five design questions.
 
-An explicit free list links only the free blocks. Each free block stores, in its payload, a pred pointer to the previous free block and a succ pointer to the next free block. A root pointer, the free list head, points at the first free block. The list order need not match address order: in the deck's picture, the root points to the middle free block, which points to the first free block, which points to the third.
+Part three. The core mechanism.
 
-Four consequences. First, pred and succ live in the payload of free blocks, so they cost no space for live data. But they raise the minimum block size: header, footer, and two 8-byte pointers make 32 bytes. Second, search costs time proportional to the free blocks, not all blocks: a big win when the heap is mostly full. Third, insertion policy. LIFO insertion, putting a freed block at the head, makes free constant time and gives good temporal locality. Address-ordered insertion makes free cost time proportional to the free blocks, but gives lower fragmentation, in studies cited by CS:APP section 9.9.13. Fourth, because list order no longer matches address order, the neighbours for coalescing still come from the boundary tags, not from the list.
+Three point one, the answer to question five: a header word. The deck draws a block as an 8-byte header, then the payload, then padding. The pointer returned to the user, called bp for block pointer, points at the start of the payload, just past the header.
 
-Segregated fits: one list per size class. Picture an array of list heads. In the deck, the classes are 32; 48 to 64; 65 to 128; 129 to 256; and 257 to infinity. Each head points to a short chain of free blocks of that class.
+The header sits just below the payload, so free of bp reads the word at bp minus 8.
 
-How it works. An array of free lists indexed by size class, often powers of two. Malloc goes to the class for asize and searches it; if that class is empty, it tries the next class up. First fit inside a class approximates best fit over the whole heap, at the cost of a short search.
+Block sizes are multiples of 16, so the four low bits of the size are always zero. Bit zero stores the allocated flag. Bits one to three are free for other flags.
 
-Two extreme variants. Simple segregated storage has one block size per class, with no splitting and no coalescing. It is constant time, but fragments more. The buddy system uses sizes that are powers of two; a block's buddy address is one exclusive-or away.
+So the header value is the size combined with the allocated bit by a bitwise or. Example: an allocated 48-byte block. Forty-eight is hex three zero; or-ing in the allocated bit gives hex three one, which is 49.
 
-Production allocators, glibc, jemalloc and tcmalloc, are variants of segregated fits, plus per-thread caches; that is MIT 6.172 lecture 12. The rules file adds that glibc uses bins plus per-thread caches, and that large requests use mmap directly.
+CS APP section 9.9.6 uses 4-byte headers and 8-byte alignment, which leaves three free bits. This class uses the x86-64 version.
 
-The cost model, spoken row by row. The deck compares five designs on four dimensions: malloc search, free, overhead per block, and fragmentation.
+Three point two, a proposition: the adjusted block size. Statement. With an 8-byte header, an 8-byte footer, 16-byte alignment, and a heap start that is 16-byte aligned, the smallest legal block for a request of n bytes, with n at least 1, is asize of n equals the maximum of 32 and 16 times the ceiling of n plus 16, divided by 16.
 
-First, implicit list with first fit. Search: proportional to all blocks. Free: constant. Overhead: header plus footer. Fragmentation: moderate.
+The derivation, in three steps.
 
-Second, implicit list with best fit. Search: proportional to all blocks, with a full scan. Free: constant. Overhead: header plus footer. Fragmentation: lower.
+Step one: the block must hold the header, the payload and the footer, so it needs at least n plus 16 bytes.
 
-Third, explicit list with LIFO. Search: proportional to the free blocks. Free: constant. Overhead: header plus footer, with a minimum block of 32 bytes. Fragmentation: moderate.
+Step two: block sizes are multiples of 16, so that the next block's payload is also 16-aligned. So round n plus 16 up to a multiple of 16. That is 16 times the ceiling of n plus 16 over 16.
 
-Fourth, segregated fits. Search: roughly one class. Free: constant. Overhead: header, plus footer if kept. Fragmentation: close to best fit.
+Step three: a free block must be able to hold its own header and footer and, for explicit lists, two pointers. That is 8 plus 8 plus 8 plus 8, which is 32. Hence the floor of 32.
 
-Fifth, simple segregated storage. Search: constant. Free: constant. Overhead: can be none. Fragmentation: high.
+The deck checks it with a script in the scratch folder: asize of 1 is 32, asize of 24 is 48, asize of 40 is 64, and asize of 100 is 128. Walk them. One plus 16 is 17, which rounds up to 32, and the floor is also 32. Twenty-four plus 16 is 40, which rounds up to 48. Forty plus 16 is 56, which rounds up to 64. One hundred plus 16 is 116, which rounds up to 128.
 
-Two cautions. The asymptotic count hides the machine cost. Each step of a list walk is a dependent load, so a cold walk pays one cache miss per node; that is class 08. And do not trust a table like this for numbers. Measure your allocator on the lab traces: throughput in operations per second, and utilization U sub k.
+Three point three, the implicit free list: the heap is the list. The deck draws a heap as a row of blocks, each labelled with its size and allocated bit. First a prologue, size 16, allocated. Then a 32-byte allocated block. Then a 48-byte free block. Then a 32-byte allocated block. Then a 64-byte free block. And last an epilogue, size zero, allocated. Arrows hop from each block to the next.
 
-Checklist for part six. You should be able to describe pred and succ and why they cost live data nothing. You should be able to derive the minimum block size of 32 bytes for an explicit list. You should be able to compare LIFO and address-ordered insertion. You should be able to explain why coalescing still uses boundary tags. You should be able to describe segregated fits, simple segregated storage, and the buddy system. And you should be able to walk the five rows of the cost model, and say why each list step can be a cache miss.
+The "next" pointer is implicit: next equals bp plus size. Nothing is stored for it; the size in the header is the link.
 
-Part seven. A debugging allocator, CS 61 Problem Set 1.
+The prologue, which is allocated, and the epilogue, which has size zero and is allocated, remove the edge cases at both ends.
 
-The layout of a debug block, in address order. First, metadata: size, magic number, file and line, 32 bytes. Then the payload of n bytes; the pointer returned to the user points here. Then the canary bytes.
+Free and allocated blocks sit on the same chain, so a search touches every block.
 
-The rules file gives a richer metadata shape for the problem set: size, the file name, the line number, a magic number checked on free to catch wild frees, and previous and next pointers that link the block into an active list, used for the leak report and the double-free check. The layout rule: metadata, then payload of size bytes, then canary bytes; a boundary write shows up as a changed canary.
+The cost is order of the total number of blocks per malloc. Simple, and slow on big heaps.
 
-What it does. It wraps a base allocator and records every allocation, so it can answer: how many bytes are live? Which blocks leaked, and where were they allocated?
+Three point four, placement policies, from CS APP section 9.9.7. Compare three policies on their rule and their behaviour.
 
-It detects three errors. A wild free: the pointer is not inside the heap, or is not the start of a live block. A double free: the block is already marked free. A boundary write: the canary bytes after the payload were changed.
+First fit. The rule: scan from the start and take the first free block that fits. The behaviour: it leaves small splinters near the front, while larger blocks survive at the end.
 
-Robust detection keeps an out-of-band table of live blocks, for example a standard map keyed by address. An in-band magic number alone can be faked by a stray write.
+Next fit. The rule: resume the scan where the last one stopped. The behaviour: faster scans, but studies cited by CS APP find worse utilization than first fit.
 
-Checking a free, as a routine. The metadata structure holds a size, a 64-bit magic, a file name, and a line number. A static assertion checks that the size of the metadata is a multiple of 16, so the payload stays 16-aligned. Two magic values: LIVE is hex four C, four nine, five six, four five, which spells the letters L I V E in ASCII; FREED is hex four six, five two, four five, four five, which spells F R E E. The canary is eight bytes: hex D E, A D, B E, E F, and then D E, A D, B E, E F again.
+Best fit. The rule: examine every free block and take the smallest one that fits. The behaviour: the best utilization, at the price of an exhaustive search on simple lists.
 
-The debug free routine takes the pointer, the file name and the line number, and runs these steps in this order. Step one: if the pointer is null, return; freeing null is legal. Step two: if the pointer is not inside the heap, or is not a live block according to the out-of-band lookup, stop with an invalid free error. Step three: only now, step back one metadata record from the pointer to find the metadata. Step four: if the magic equals FREED, stop with a double free error. Step five: compare the eight bytes just after the payload, at the pointer plus the recorded size, against the canary; if they differ, stop with a boundary write error. Step six: set the magic to FREED. Step seven: hand the metadata block to the base free.
+Two remarks. With a list sorted by increasing size, first fit returns the best fit; that is list L09, question 7, group 2, statement d. And segregated lists, later, give best-fit-like placement without a full scan.
 
-The helper routines, in heap, is live block, die, and base free, are yours to write.
+Three point five, splitting the chosen block. The deck shows three rows. Before: one free block of 96. After a split: an allocated 48 followed by a free 48. With no split: one allocated 96, carrying 48 bytes of internal fragmentation.
 
-The trap, and it is the whole point: the order matters. Never dereference the address one metadata record before the pointer until you know the pointer is a block you handed out. Reading metadata in front of a wild pointer reads memory you do not own. The rules file adds a related pitfall: detecting a double free by reading metadata in memory you already returned to the free list is unreliable, because that memory may already hold a new block.
+The rule: split when the remainder is at least the minimum block size, 32 here; otherwise hand out the whole block. Splitting improves utilization. Never splitting is faster and simpler, but wastes the remainder.
 
-This is a small version of what AddressSanitizer's allocator does.
+Three point six, when no block fits: get more heap. Four steps.
 
-Checklist for part seven. You should be able to draw the debug block: metadata, payload, canary. You should be able to define a wild free, a double free and a boundary write, and say how each is detected. You should be able to explain why an out-of-band table is more robust than an in-band magic number. You should be able to state the order of checks in debug free, and why the live-block check comes before any read of the metadata.
+Step one: first try to coalesce adjacent free blocks into a big enough one. This is only needed if coalescing is deferred.
 
-Part eight. The C plus plus view: operator new is an allocator hook.
+Step two: otherwise ask the kernel, with sbrk, or with mem sbrk in the CS APP model, for at least the larger of the adjusted size and the chunk size.
 
-In C plus plus, a new expression for type T with arguments does two things: it calls operator new with the size of T, which returns raw bytes, and then it runs the constructor. Placement new, given an address p, runs only the constructor, at p. So the language splits allocation from construction, and that is where pools plug in.
+Step three: turn the new memory into one free block. The old epilogue header becomes its header, and a new epilogue is written at the new end.
 
-The deck's example is a tree node, with an integer key and left and right child pointers, that has its own class-specific operator new and operator delete.
+Step four: coalesce it with the last block if that one was free, then place the request in it.
 
-Its operator new, in order: if the requested size is not the size of a node, for instance because a derived class is being allocated, or if the class free list is empty, fall back to the global operator new. Otherwise, pop the first slot off the free list and return it. That is constant time and needs no header.
+CS APP's extend heap routine rounds the request to keep alignment and asks for a chunk size of 4 kibibytes at a time, so that most malloc calls never reach the kernel.
 
-Its operator delete, in order: if the size is not the size of a node, hand the pointer to the global operator delete. Otherwise, reinterpret the memory as a slot, link it in front of the free list, and make it the new head.
+Three point seven, coalescing and the false-fragmentation problem. The deck draws: used, free 32, free 32, used. A 48-byte request fails, although 64 contiguous bytes are free.
 
-The free list is a static inline pointer to slot, where a slot is just a structure holding one next pointer. The deck marks the trap in a comment: it is not thread-safe.
+False fragmentation: adjacent free blocks that are not merged look like two small blocks.
 
-What this is: a per-class free list is simple segregated storage for one size. That is the idea behind Alexandrescu's Modern C plus plus Design, chapter 4, Small-Object Allocation. The standard pmr resources package the same idea.
+Immediate coalescing merges on every free. It is simple and, with boundary tags, constant time; but it can thrash when a block is repeatedly freed and reallocated.
 
-The rules file gives the standard arena example, from C plus plus 17. Declare a buffer of 1 shifted left by 16 bytes, that is 65,536 bytes. Build a standard pmr monotonic buffer resource over that buffer. Then construct a standard pmr vector of int that uses the resource. Every allocation bumps a pointer inside the buffer, and everything is freed at once when the resource goes away. Standard pool resources are the other standard arenas.
+Deferred coalescing merges only when a request fails, or periodically. Fast allocators often defer.
 
-And from the self-check: new of an array of n objects of type T stores something that new of a single T does not, and that is why delete and delete with brackets, the array form, must match. Mixing them, or mixing delete with malloc memory, or free with array new memory, is undefined behaviour.
+Three point eight, boundary tags, Knuth's idea: a footer copies the header. The deck draws a block as an 8-byte header, the payload, padding, and an 8-byte footer that holds the same value as the header. The pointer bp is 16-aligned, and the whole block size is a multiple of 16.
 
-Checklist for part eight. You should be able to state what a new expression does in two steps, and what placement new does. You should be able to describe the per-class operator new and delete as a free list of slots, and why it checks the size. You should be able to say what it saves, the header and the search, and what it gives up, thread safety and generality. And you should be able to describe the monotonic buffer resource arena.
+The footer is the last word of the block. So the word just below a block's header is the previous block's footer.
 
-Pitfalls.
+From bp we therefore reach both neighbours with one load each. The next block's header is at bp plus size minus 8. The previous block's footer is at bp minus 16: minus 8 to reach our own header, minus 8 more to reach the word below it.
 
-The error is forgetting alignment. Payloads must be 16-aligned on x86-64; a 24-byte header breaks every double or SSE store into the block. The rules file states it as returning blocks aligned to 8 instead of 16 bytes. The correction is to keep every header or metadata record a multiple of 16 bytes, or to pad it, and to check it with a static assertion.
+Three point nine, a proposition: coalescing in constant time. Statement. Take a heap where every block carries a header and a footer, bounded by an allocated prologue and an allocated epilogue, and where no two free blocks are adjacent before the call. Then free of bp restores the property "no two adjacent free blocks" with a constant number of memory accesses.
 
-The error is computing sizes in words in one place and bytes in another. The correction is to choose bytes everywhere, and convert only at the macros.
+The proof idea, in four steps.
 
-The error is a stale footer. After changing a header size, you must rewrite the footer, because the footer pointer reads the header to find the footer. The correction: write the header first, then compute the footer position from the new size and write the footer.
+One: only the blocks immediately before and after bp can become adjacent free blocks, because the invariant held everywhere else.
 
-The error is coalescing past the ends. Without a prologue and an epilogue, cases two and three read outside the heap. The correction is to put an allocated prologue at the start and a size-zero allocated epilogue at the end.
+Two: the previous block's allocated bit and size are in its footer, one word below bp's header; the next block's are in its header, one word past bp's end.
 
-The error is forgetting to coalesce on free, so external fragmentation explodes, or coalescing with an allocated neighbour. The correction is to check both neighbours' allocated bits on every free and merge only free ones.
+Three: there are four combinations of "is the previous block allocated" and "is the next block allocated". Each is handled by a constant number of reads and writes.
 
-The error is integer overflow in size plus overhead for huge requests. The correction is to check before adding, and fail the request.
+Four: the prologue and the epilogue are allocated, so a previous block and a next block always exist, and no boundary checks are needed.
 
-The error is a realloc that loses data when it moves the block, or leaks the old block on failure. The correction: copy the smaller of the old and new payload sizes into the new block before freeing the old one, and if the new allocation fails, leave the old block intact and return null.
+Three point ten, the four cases. The deck draws each as three blocks: the previous neighbour, the freed block in the middle, and the next neighbour.
 
-The error is free-list corruption. A use-after-free write lands on pred or succ, and the next malloc follows a garbage pointer, far from the real bug. The correction is a heap checker and sanitizers, so the corruption is caught near where it happens.
+Case one: previous used, next used. No merge.
 
-The error is mixing allocators: delete on malloc memory, free on array new memory. That is undefined behaviour. The correction is to release with the partner of whatever allocated: free for malloc, delete for new, delete with brackets for array new.
+Case two: previous used, next free. Merge with the next block.
 
-The error is measuring only throughput. A fast allocator that never reuses memory scores badly on utilization. The correction is to measure both.
+Case three: previous free, next used. Merge with the previous block.
 
-The error, in a debugging allocator, is detecting a double free by reading metadata in memory you already returned to the free list. The correction is an out-of-band table of live blocks, consulted before any metadata read.
+Case four: previous free, next free. Merge all three.
 
-The deck's standing advice: write a heap checker first, called mm checkheap. It checks four things: every block is aligned; every header equals its footer; no two adjacent blocks are both free; and every free block is on exactly one list. Run it after each operation while debugging.
+On free of bp you read the previous block's footer and the next block's header; both are one load away. Without footers, case three would need a scan from the start of the heap to find the previous block.
 
-Spoken fact sheet. Pause after each prompt, say the fact, then hear it.
+Three point eleven, cases one and two, step by step. Let s be the size of the freed block, and s p and s n the sizes of its previous and next neighbours.
 
-Fact one. The alignment malloc guarantees on x86-64 Linux. Answer: 16 bytes, the alignment of max align t.
+Case one, previous allocated and next allocated. Step one: write the header and footer of bp as s with the allocated bit zero. Step two: nothing to merge. The result is one free block of size s at bp.
 
-Fact two. The glibc mmap threshold. Answer: the M mmap threshold setting defaults to 128 kibibytes and adapts.
+Case two, previous allocated and next free. Step one: the new size, s prime, is s plus s n. Step two: write s prime with bit zero into bp's header. Step three: write the same value into the footer computed from the new header; that position lands exactly on the next block's old footer. Step four: the next block's old header is now dead bytes inside the merged block. The result starts at bp.
 
-Fact three. Peak utilization. Answer: U sub k is equal to the maximum, over i up to k, of P sub i, divided by H sub k; P is the aggregate live payload, H the heap size.
+Three point twelve, cases three and four, step by step.
 
-Fact four. The adjusted block size. Answer: asize is equal to the maximum of 32 and the ceiling of n plus 16 over 16, times 16.
+Case three, previous free and next allocated. Step one: s prime is s p plus s. Step two: write s prime with bit zero into the previous block's header and into bp's footer. Step three: the merged block starts at the previous block, so bp becomes the previous block's pointer.
 
-Fact five. Two examples. Answer: malloc of 1 gives a 32-byte block; malloc of 24 gives a 48-byte block, with 24 bytes of internal fragmentation.
+Case four, previous free and next free. Step one: s prime is s p plus s plus s n. Step two: write s prime with bit zero into the previous block's header and into the next block's footer. Step three: bp becomes the previous block's pointer. Two headers and two footers become dead bytes.
 
-Fact six. The next block. Answer: the block pointer plus the size in its header.
+Each case needs at most two reads of neighbour tags, two size reads, and two writes. Constant, as claimed. That closes the proof.
 
-Fact seven. The previous block. Answer: the block pointer minus the size read from the footer 16 bytes below the block pointer.
+Three point thirteen, an optimization: footers only in free blocks. The deck draws two block formats. An allocated block has a header whose low bits are zero, p and a, and then the payload, with no footer. A free block has a header and a footer, each with the low bits zero, one, zero: previous allocated, this one free.
 
-Fact eight. The split rule. Answer: split when the remainder, csize minus asize, is at least 32 bytes.
+Bit one of every header now means "the previous block is allocated"; call it the p bit.
 
-Fact nine. The four coalescing cases. Answer: used and used, no merge; used and free, merge next; free and used, merge previous; free and free, merge all three.
+Why this works: the footer was only ever read when the previous block was free, and free blocks still keep theirs.
 
-Fact ten. The minimum block in an explicit list with 16-byte alignment. Answer: 32 bytes: header, footer, pred and succ.
+The cost: every state change must update the next block's p bit. The benefit: 8 more payload bytes per allocated block. This is CS APP section 9.9.11 and list L09, question 5.
 
-Fact eleven. Search costs. Answer: implicit list, all blocks; explicit list, free blocks; segregated fits, about one class; simple segregated storage, constant.
+Three point fourteen, the CS APP heap invariant, Figure 9.42. The deck draws the start of the book's heap from left to right: a padding word, then the prologue header, size 8 allocated, then the prologue footer, size 8 allocated, then the regular blocks one to n, each with header and footer, and at the end the epilogue header, size zero allocated. A pointer named heap list p points between the prologue's header and its footer.
 
-Fact twelve. The debug magic values. Answer: LIVE is hex four C four nine five six four five; FREED is hex four six five two four five four five; the canary is D E A D B E E F, twice.
+The book's version uses 4-byte words, 8-byte alignment, a minimum block of 16 bytes, and a chunk size of 4 kibibytes.
 
-Implementation routines, described. Each one was walked through in its part; here is the order of operations and the trap, in one breath each.
+The padding word aligns the first payload. The prologue is an 8-byte allocated block with a header and a footer and nothing else. The epilogue is a size-zero allocated header.
 
-Routine one, adjust the size: check for overflow first, then add 16 for header and footer, round up to 16, enforce 32. Trap: adding before checking.
+Heap list p points between the prologue's header and footer, which makes it a block pointer for the prologue.
 
-Routine two, find fit: walk by block sizes from the first block to the size-zero epilogue, return the first free block that fits, else null so the caller calls sbrk. Trap: no epilogue, so the walk runs off the heap.
+Checklist for part three. You should be able to explain why the four low bits of a size can hold flags, and build a header value such as hex three one for an allocated 48-byte block. You should be able to derive asize of n in three steps and compute it for 1, 24, 40 and 100. You should be able to describe the implicit list, its prologue and epilogue, and its cost. You should be able to compare first, next and best fit. You should be able to state when to split, and what happens when no block fits. You should be able to state and prove the constant-time coalescing proposition, and walk all four cases with their reads and writes. And you should be able to explain the footer-elision optimization and its cost.
 
-Routine three, place: split only if the leftover is at least 32 bytes, writing header and footer for both parts; else take the whole block. Trap: a remainder too small to be a block.
+Part four. The CS APP allocator in code.
 
-Routine four, coalesce: read the previous footer and the next header, pick one of four cases, sum the sizes, move back if the previous block joins, write the header and then the footer. Trap: a stale footer.
+Four point one, constants and macros, CS APP Figure 9.43, quoted verbatim in the deck. Described in words, they are these.
 
-Routine five, the explicit list: on free, coalesce by boundary tags, unlink merged neighbours, insert at the head or in address order; on malloc, search only free blocks. Trap: a merged neighbour left on the list.
+The word size is 4 bytes, the size of a header or footer. The double-word size is 8 bytes. The chunk size is 2 to the 12, which is 4096 bytes, the amount by which the heap is extended.
 
-Routine six, debugging free: null check, out-of-band live check, then metadata, then magic, then canary, then mark freed and call the base free. Trap: reading metadata before the live check.
+A pack macro combines a size and an allocated bit with a bitwise or. A get macro reads a 4-byte unsigned word at an address, and a put macro writes one. A get-size macro reads a word and masks off its three low bits. A get-alloc macro reads a word and keeps only bit zero.
 
-Routine seven, the heap checker, mm checkheap: alignment, header equal to footer, no adjacent free blocks, each free block on exactly one list; run it after every operation while debugging.
+Then four address macros, all taking a block pointer. The header pointer is one word below bp. The footer pointer is bp plus the size read from the header, minus a double word. The next-block pointer is bp plus the size read from bp's own header. The previous-block pointer is bp minus the size read from the word two words below bp, which is the previous block's footer.
 
-Routine eight, the C plus plus pool: pop a slot when the size matches, fall back to the global operator otherwise; push the slot back on delete. Trap: not thread-safe, and the size check is mandatory.
+That last point is the one to keep: the previous-block macro reads the previous block's footer, which sits just below our header.
 
-Reading route and exercises.
+The x86-64 version in the rules file changes three things: the word size becomes the size of a size t, the alignment becomes 16 bytes, and the mask clears the four low bits instead of three.
 
-The main book is CS:APP, third edition: section 9.9, Dynamic Memory Allocation, subsections 9.9.1 through 9.9.14; section 9.10, Garbage Collection; and section 9.11, Common Memory-Related Bugs in C Programs. Read section 9.9.3 for the constraints, section 9.9.12 for the macros this deck adapts, and section 9.9.13 for explicit free lists and the insertion-policy studies.
+Four point two, mm init and extend heap, Figures 9.44 and 9.45.
 
-Then K and R, second edition, section 8.7, Example, A Storage Allocator: the classic first-fit allocator. Kerrisk, The Linux Programming Interface, chapter 7, Memory Allocation: brk and malloc internals. Alexandrescu, Modern C plus plus Design, chapter 4, Small-Object Allocation: pools. Meyers, Effective C plus plus, third edition, chapter 8, Customizing new and delete, items 49 to 52: the C plus plus hooks. Meyers, More Effective C plus plus, item 8: the forms of new. Guntheroth, Optimized C plus plus, chapter 6, Optimize Dynamically Allocated Variables, and chapter 13, Optimize Memory Management: cost. Andrist and Sehr, C plus plus High Performance, second edition, chapter 7, Memory Management: arenas and pmr. Seacord, Secure Coding in C and C plus plus, second edition, chapter 4, Dynamic Memory Management: heap bugs. And MIT 6.172, lecture 11, Storage Allocation, and lecture 12, Parallel Storage Allocation.
+The routine mm init takes nothing and returns zero on success or minus one on failure. Step one: ask mem sbrk for four words; if that fails, return minus one. Step two: write the four words. Word zero is the alignment padding, zero. Word one is the prologue header, size 8, allocated. Word two is the prologue footer, the same value. Word three is the epilogue header, size zero, allocated. Step three: advance heap list p by two words, so it sits between the prologue's header and footer. Step four: extend the heap by the chunk size, expressed in words; if that fails, return minus one. Otherwise return zero.
 
-The sources give no printed page numbers for these readings, so use the section and chapter titles to find them.
+The routine extend heap takes a number of words. Step one: if the number of words is odd, round it up to the next even number, so the size stays a multiple of 8; then multiply by the word size to get bytes. Step two: call mem sbrk for that many bytes; on failure, return null. Step three: write the free block's header and footer with that size and the allocated bit zero. Step four: write a new epilogue header, size zero and allocated, just after the new block. Step five: return the result of coalescing the new block, in case the block before it was free.
 
-The lab is Lab 09, in the folder Labs, lab 09 malloc. First, CS 61 Problem Set 1, Malloc: a debugging allocator with m61 malloc and m61 free, statistics, a leak report, and detection of double, invalid and boundary-write frees, in phases A, B and C. The problem set lives on the CS 61 2026 site, under Malloc. Then the CMU Malloc Lab: a performance allocator scored on utilization and throughput, with the self-study handout on the CS:APP third edition labs page. Optional: MIT 6.172 Project 3, and Stanford CS107 assignment 6, Heap Allocator. The CS 61 Sections 1 to 3, on allocation metadata, internal metadata, and allocator debugging, support the problem set.
+The point to notice: the new block's header is written exactly where the old epilogue was. The old epilogue becomes the new block's header.
 
-The measurable output: the problem set's test suite passing; and, for Malloc Lab, the driver's utilization and throughput figures for an implicit version and a segregated version, on the same machine.
+The deck's note on this machine: GCC warns at the cast of the returned pointer to long, because long is 4 bytes on Windows, the LLP64 data model. It still works, because minus one cast to a pointer truncates back to minus one. That is list L09, question 4.
 
-Self-test. Each question is followed by a pause. Stop the audio, answer aloud, then continue.
+Four point three, mm malloc, Figure 9.47. It takes a requested size and returns a block pointer or null. Step one: if the size is zero, return null. Step two: compute the adjusted size. If the size is at most a double word, 8 bytes, the adjusted size is the minimum block of 16. Otherwise it is 8 times the result of adding 8, plus 7 for rounding, to the size and dividing by 8 with integer division. Step three: search the list with find fit; if a block is found, place the request in it and return it. Step four: if nothing fits, compute the extension as the larger of the adjusted size and the chunk size, extend the heap by that many bytes expressed in words, return null if that fails, then place the request in the new block and return it.
 
-Question one. Why can free take only a pointer, while the allocator still knows the block size? Pause. The header sits just before the payload, and holds the size.
+The book's adjusted size is the 32-bit analogue of this class's proposition: 8 times the ceiling of size plus 8 over 8, with a floor of 16.
 
-Question two. With 8-byte headers and footers and 16-byte alignment, what block does malloc of 40 get, and how much is internal fragmentation? Pause. Work it with the asize formula: 40 plus 16, rounded up to a multiple of 16, then compare with the request.
+Four point four, find fit and place. These are CS APP Practice Problems 9.8 and 9.9, and list L09, question 4.
 
-Question three. Which coalescing case needs the footer, and what would it cost without one? Pause. Case three, merging with a free previous block; without a footer it needs a scan from the start of the heap.
+The routine find fit is first fit. It takes the adjusted size. It starts at heap list p and walks block to block with the next-block macro, stopping when it reaches a header of size zero, the epilogue. At each block it asks: is it free, and is its size at least the adjusted size? The first block that says yes is returned. If the walk reaches the epilogue, it returns null, and the caller extends the heap.
 
-Question four. Why does an explicit free list raise the minimum block size? Pause. A free block must hold the header, the footer and the pred and succ pointers, which makes 32 bytes.
+The routine place takes a block pointer and the adjusted size. Step one: read the current size of the block. Step two: if the current size minus the adjusted size is at least the minimum block of 16, split. Write the allocated header and footer with the adjusted size; move to the next block; write that remainder's header and footer, free, with the current size minus the adjusted size. Step three: otherwise take the whole block, and write the header and footer as allocated with the full current size.
 
-Question five. Give a request sequence where first fit leaves more external fragmentation than best fit. Pause. Think of a small request that first fit carves out of an early large block, when a later small block would have fit exactly.
+The trap: order matters. The allocated header must be written before stepping to the next block, because the next-block macro reads the size from that header.
 
-Question six. Why must a debugging allocator check that a pointer is a live block before reading its metadata? Pause. A wild pointer's metadata is memory you do not own, and an in-band magic can be faked.
+Four point five, mm free and coalesce, Figure 9.46.
 
-Question seven. What does a per-class operator new save, and what does it give up? Pause.
+The routine mm free takes a block pointer. It reads the size from the header, writes the header and footer with the allocated bit cleared, and calls coalesce.
 
-Question eight, from the rules file. Why can the low 4 bits of a block size hold flags? Pause.
+The routine coalesce takes a block pointer and returns the pointer of the merged block. It first reads three things: the previous block's allocated bit, from that block's footer; the next block's allocated bit, from that block's header; and its own size. Then the four cases. Case one, both neighbours allocated: return bp unchanged. Case two, only the next is free: add the next block's size, write the new header, then the footer computed from the new header. Case three, only the previous is free: add the previous block's size, write bp's footer and the previous block's header, and move bp to the previous block. Case four, both free: add both sizes, write the previous block's header and the next block's footer, and move bp to the previous block. Finally return bp.
 
-Question nine. Draw the four coalescing cases with boundary tags; how many memory reads does each need? Pause.
+Four point six, verifying it: a heap checker plus a random trace. The heap checker comes from the course's checked solution for list L09, the CS APP allocator file.
 
-Question ten. Explain why first fit with an address-ordered free list fragments less than LIFO. Pause.
+The routine mm check walks from the first block after the prologue until the epilogue. For each block it fails, returning minus one, if any of four things is wrong: the header differs from the footer; the size is not a multiple of 8; the size is below 16; or the block pointer is not 8-aligned. It also fails if this block and the previous one are both free, because that is a missed coalesce. Along the way it counts free blocks, and it returns the count.
 
-Question eleven. When does glibc's malloc use mmap instead of growing the heap, and why? Pause.
+The driver, the trace test program, runs 200,000 random calls to mm malloc and mm free on up to 512 live blocks. It fills each payload with a pattern, re-checks that pattern before freeing, and runs mm check every 97 operations.
 
-Question twelve. What does new of an array of n T store that new of one T does not, and why does delete versus delete with brackets matter? Pause.
+Observed on this course's machine, with GCC 15.2 at optimisation level two: 200,000 operations, all ok; peak payload 102,552 bytes; heap 118,800 bytes; so U is 0.863.
 
-Glossary.
+Checklist for part four. You should be able to say in words what each of the CS APP macros computes, and why the previous-block macro reads a footer. You should be able to walk mm init and extend heap and say why the old epilogue becomes a header. You should be able to compute the book's adjusted size, and walk mm malloc, find fit and place, including the order trap in place. You should be able to walk coalesce case by case. And you should be able to list the four checks of mm check plus the missed-coalesce check, and quote the observed utilization of 0.863.
 
-Heap: the region of memory, above the bss segment, from which malloc serves blocks.
+Part five. Better free-block organizations.
 
-Program break: the top of the heap, moved by brk and sbrk.
+Five point one, explicit free lists: link only the free blocks. The deck draws a row of six blocks alternating used and free. Each free block holds a header, then a pred pointer, then a succ pointer, short for predecessor and successor. A root called free list points to the middle free block; that one points back to the first free block; and the first points forward to the last. The list order does not follow the address order.
 
-sbrk: a system call wrapper that moves the break by an increment and returns the old break.
+Three points. First, pred and succ live in the payload of free blocks, so they cost no space for live data; but they raise the minimum block size. Second, the search is order of the number of free blocks, not of all blocks, which is a big win when the heap is mostly full. Third, since list order no longer matches address order, the neighbours for coalescing still come from the boundary tags.
 
-mmap: a system call that maps fresh pages; glibc uses it for large blocks.
+Five point two, insertion policy: LIFO or address order. LIFO means last in, first out: a freed block is pushed at the front. Compare the two in three dimensions.
 
-Payload: the bytes the user asked for.
+First, the cost of free. With LIFO, constant time. With address order, order of the number of free blocks, to find the slot.
 
-Header: the word before the payload holding the block size and the allocated bit.
+Second, placement with first fit. With LIFO, recently freed blocks are tried first, which gives temporal locality. With address order, the lowest addresses are tried first.
 
-Footer: a copy of the header at the end of a block; also called a boundary tag.
+Third, fragmentation. LIFO is worse, in studies cited by CS APP section 9.9.13. Address order approaches best fit.
 
-Boundary tag: the footer, which lets free find the previous block in constant time.
+During coalescing, a merged neighbour must first be removed from the list, and then the merged block inserted. With a doubly linked list those are two constant-time splices.
 
-Internal fragmentation: space inside a block beyond the request: headers, footers, padding, minimum size.
+A proposition: the minimum block of an explicit list. The minimum block is the maximum of m alloc and m free, where m free is header plus pred plus succ plus footer, rounded up to the alignment. On x86-64, 8 plus 8 plus 8 plus 8 is 32, rounded up to a multiple of 16 is 32 bytes.
+
+Five point three, explicit list code: insert and remove in constant time. The free block's payload is viewed as a small structure holding two pointers, pred and succ. A global root, the free list, starts null; this is a LIFO list.
+
+The routine list insert pushes a block at the front, in four steps. Set the block's pred to null. Set its succ to the current root. If the root was not null, set the old root's pred to the new block. Make the block the root.
+
+The routine list remove splices a block out, in two steps. If the block has a pred, set that pred's succ to the block's succ; otherwise the block was the root, so the root becomes the block's succ. Then, if the block has a succ, set that succ's pred to the block's pred.
+
+Verified on this machine with a small assert test: insert a, then b, then c; remove b, and the list reads c then a; remove c, and the list is just a, with its pred null. It builds clean with all warnings on, and all asserts pass.
+
+The trap: a use-after-free write into a freed block lands exactly on pred and succ. The next list remove then writes through garbage.
+
+Five point four, segregated free lists: one list per size class. The deck draws five size classes, each a head pointing to a short chain of free blocks. The class for 32 bytes has three blocks. The class from 48 to 64 has two. The class from 65 to 128 has one. The class from 129 to 256 has two. And the class from 257 to infinity has one.
+
+The allocator keeps an array of free lists indexed by size class, often powers of two; that is CS APP section 9.9.14. Malloc computes the class of the adjusted size and searches that list; if nothing fits, it tries the next class up. There are two families, simple segregated storage and segregated fits. Production allocators, glibc, jemalloc and tcmalloc, are variants of this, plus per-thread caches, as MIT 6.172 lecture 12 describes.
+
+Five point five, simple segregated storage. Each class holds blocks of one size only: the largest size of the class. For example, in the class from 17 to 32, all blocks are 32 bytes.
+
+Malloc pops the first block of the class list. If the list is empty, it gets a chunk of pages from the kernel, cuts it into equal blocks, and links them.
+
+Free pushes the block on its class list. No splitting, and no coalescing.
+
+Since a block's size follows from its address range, one size per chunk, blocks need no header and no footer, and the list is singly linked.
+
+The gains: constant-time malloc and free, and a minimum block of one pointer. The costs: internal fragmentation, because nothing is split; and external fragmentation that never heals, because nothing is coalesced. That is list L09, question 6, and worked example 5 below.
+
+Five point six, segregated fits. Four steps.
+
+Step one: each class's list holds free blocks of any size within the class.
+
+Step two: malloc of n finds the class of the adjusted size and runs first fit within it; if nothing fits, it searches the next larger class; if all fail, it extends the heap.
+
+Step three: split the chosen block, and insert the remainder into the list of its own class.
+
+Step four: free coalesces with the neighbours, using boundary tags, and inserts the result into its class.
+
+Key idea: first fit inside a size class approximates best fit over the whole heap, while a search touches only one short list. That is why CS APP calls segregated fits the choice of production allocators such as GNU malloc.
+
+Five point seven, buddy systems. The deck draws a block of 2 to the 6, which is 64. Below it, two halves of 32; the right one is labelled the buddy of the left one. Below the left 32, two halves of 16: one allocated, the other its buddy.
+
+Every block size is a power of two. To allocate 2 to the k, take the first free block of 2 to the j with j at least k, and halve it repeatedly; each unused half, its buddy, goes on the list for its size.
+
+To free, merge with the buddy while the buddy is free.
+
+A block's buddy address is one bit flip away. For a block at offset x with size 2 to the k, the buddy is at x exclusive-or 2 to the k. In words: flip bit k of the offset.
+
+Buddy systems give fast search and fast coalescing, but internal fragmentation of up to almost half the block. That is list L09, question 7, group 1, statement a.
+
+Five point eight, a cost model: what each design pays. The deck compares six designs in four dimensions: the cost of the malloc search, the cost of free, the overhead per block, and fragmentation. Walk them one design at a time.
+
+Implicit list with first fit: search order of all blocks; free constant; overhead a header plus a footer; fragmentation moderate.
+
+Implicit list with best fit: search order of all blocks, as a full scan; free constant; header plus footer; fragmentation lower.
+
+Explicit list with LIFO: search order of the free blocks; free constant; header plus footer, with a minimum block of 32 bytes; fragmentation moderate.
+
+Segregated fits: search roughly order of one class; free constant; a header, plus a footer where needed; fragmentation close to best fit.
+
+Simple segregated storage: search constant; free constant; overhead can be none; fragmentation high.
+
+Buddy: search and free both order of the logarithm of the heap size; overhead small; internal fragmentation up to 50 per cent.
+
+Two warnings go with the table. The asymptotic count hides the machine cost: each list step is a dependent load, so a cold walk pays one cache miss per node, as in class 08. And do not trust a table like this for numbers: measure your allocator on the lab traces.
+
+Five point nine, real allocators, described, not measured here.
+
+K and R section 8.7: a circular, address-ordered free list; first fit; coalescing with both neighbours on free; and a routine called more core that calls sbrk for at least a fixed number of units.
+
+glibc, as the rules file and TLPI chapter 7 describe: bins, which are segregated lists, plus per-thread caches; requests above the mmap threshold get their own mmap.
+
+Parallel allocators, MIT 6.172 lecture 12: per-thread heaps avoid a global lock. The trade-off is memory blowup when one thread frees what another allocated.
+
+This machine: MinGW programs call the C runtime's malloc on the Windows heap. Observed: four calls to malloc of 1 returned addresses congruent to zero modulo 16, 32 bytes apart; and the alignment of max align t is 16. Its internal format is not documented here, so do not infer it from the gap.
+
+Checklist for part five. You should be able to explain where an explicit list keeps its links and why the search becomes order of the free blocks. You should be able to compare LIFO and address-ordered insertion on the cost of free, placement and fragmentation. You should be able to derive the 32-byte minimum block of an explicit list on x86-64. You should be able to describe list insert and list remove step by step, and the use-after-free trap. You should be able to contrast simple segregated storage with segregated fits, and say why segregated fits approximate best fit. You should be able to compute a buddy's address with one bit flip. And you should be able to recite the cost model, with its two warnings.
+
+Part six. Garbage collection and the classic heap bugs.
+
+Six point one, garbage collection in one frame, CS APP section 9.10. The deck draws a box called roots, with arrows to two blocks; one of them points to a third block. Off to the side, two more blocks point at each other in a cycle, and nothing points into the pair. They are labelled unreachable.
+
+The heap is a directed graph: nodes are blocks, edges are pointers, and the roots are registers, the stack and the globals.
+
+Mark and sweep: mark every block reachable from a root, then sweep, which frees every unmarked block, cycles included.
+
+C does not tag words with types: an integer can look like a pointer. C collectors are therefore conservative: every reachable block is kept, and some garbage may be kept too.
+
+Six point two, the classic heap bugs, CS APP section 9.11, part one. The deck shows three short C fragments.
+
+The first allocates an array of n integers and then loops with the index running from zero up to and including n, setting each element to zero. The loop bound is off by one, so the last iteration writes element n, one past the end. In this class's design, that write lands on the next block's header, and the damage appears at the next free or malloc that reads it.
+
+The second allocates an array meant to hold n pointers to integers, but sizes it with the size of an integer instead of the size of a pointer. On x86-64 that is 4 versus 8 bytes, so the array is half as big as needed. The idiom of taking the size from the pointed-to object of the variable itself, rather than naming a type, prevents it.
+
+The third allocates n integers and immediately reads the first one. Malloc does not zero memory, so this reads uninitialised memory. Use calloc when you need zeros.
+
+Six point three, the classic heap bugs, part two. Three more fragments.
+
+The first frees a node and then writes its next field. That is a use after free: it writes into a free block. With an explicit list, the write overwrites pred and succ, and the allocator itself then follows the corrupted pointers.
+
+The second frees the same pointer twice. That is a double free: the block is on the free list twice, and two later mallocs can return the same address to two owners.
+
+The third is a function that allocates n integers into a local pointer and returns without freeing or returning it. That block is garbage: nothing can free it. Leaks grow the heap until the process dies. A leak report at exit, from a debugging allocator, or a leak checker finds them.
+
+Checklist for part six. You should be able to describe the heap as a graph with roots, and how mark and sweep frees cycles. You should be able to say why C collectors are conservative. And you should be able to name the six classic bugs of this part, the off-by-one, the wrong sizeof, the uninitialised read, the use after free, the double free and the leak, and say how each damages an allocator with headers and free lists.
+
+Part seven. Worked examples.
+
+Worked example 1: block sizes and headers. The source is CS APP third edition, Practice Problem 9.6, printed page 885, which is list L09, question 1; the answer is in the book, on page 919.
+
+The problem, as the deck quotes it: "Determine the block sizes and header values that would result from the following sequence of malloc requests. Assumptions: (1) The allocator maintains double-word alignment and uses an implicit free list with the block format from Figure 9.35. (2) Block sizes are rounded up to the nearest multiple of 8 bytes."
+
+The four requests are malloc of 2, malloc of 9, malloc of 15 and malloc of 20. For each, give the block size in decimal bytes and the header in hex.
+
+Figure 9.35 is a 4-byte header, with the size in bits 31 down to 3 and the allocated flag in bit zero, then the payload, then optional padding, and no footer.
+
+Pause here and answer before you go on.
+
+The method: the block size s is 8 times the ceiling of r plus 4, over 8, for a request of r bytes, because there is a 4-byte header and everything rounds up to 8. The header is s or-ed with 1.
+
+Malloc of 2: r plus 4 is 6, which rounds up to a block of 8. The header is 8 or 1, which is hex nine.
+
+Malloc of 9: r plus 4 is 13, which rounds up to 16. The header is hex one one, which is 17.
+
+Malloc of 15: r plus 4 is 19, which rounds up to 24. The header is hex one nine, which is 25.
+
+Malloc of 20: r plus 4 is 24, which is already a multiple of 8, so the block is 24. The header is again hex one nine.
+
+The interpretation. This agrees with the book, page 919. Malloc of 2 occupies an 8-byte block, so 6 of its 8 bytes are overhead. And malloc of 15 and malloc of 20 get the same block size: internal fragmentation is a step function of the request size r.
+
+Worked example 2: minimum block sizes. The sources are CS APP third edition, Practice Problem 9.7, printed page 888, with the answer on page 919; and Homework 9.16, page 915. These are list L09, questions 2 and 3.
+
+The problem, as the deck quotes it: "Determine the minimum block size for each of the following combinations of alignment requirements and block formats. Assumptions: Implicit free list, zero-size payloads are not allowed, and headers and footers are stored in 4-byte words." Homework 9.16 asks the same, with an explicit free list and 4-byte pred and succ pointers in each free block.
+
+The four combinations. One: single-word alignment, 4 bytes; allocated blocks with header and footer; free blocks with header and footer. Two: single-word alignment; allocated blocks with a header but no footer; free blocks with header and footer. Three: double-word alignment, 8 bytes; header and footer in allocated blocks; header and footer in free blocks. Four: double-word alignment; header but no footer in allocated blocks; header and footer in free blocks.
+
+Pause here and answer before you go on.
+
+The method, and its key step: the same bytes are an allocated block at one time and a free block at another. So the minimum block is the maximum of m alloc and m free, each rounded up to the alignment a.
+
+Step one, m alloc: the overhead plus a 1-byte payload. With header and footer, 4 plus 4 plus 1 is 9, rounded up to the alignment: 12 when a is 4, and 16 when a is 8. With a header only, 4 plus 1 is 5, rounded up: 8 for both alignments.
+
+Step two, m free for the implicit list: header plus footer, which is 8.
+
+Step three, m free for the explicit list: header plus pred plus succ plus footer, which is 16.
+
+The answer. For the implicit list, Practice Problem 9.7: combination one, 12; combination two, 8; combination three, 16; combination four, 8. For the explicit list, Homework 9.16: 16 in all four combinations.
+
+The interpretation. Practice Problem 9.7 agrees with the book, page 919. For Homework 9.16, the second edition's instructor's manual prints 20, 16, 24 and 16; list L09, question 3, explains why this class keeps 16: the pointers live inside the old payload. With explicit lists, the free block binds, so dropping the footer from allocated blocks no longer shrinks the minimum block. And on x86-64, with 8-byte words and pointers and 16-byte alignment, 8 plus 8 plus 8 plus 8 rounded up to 16 is 32 bytes.
+
+Worked example 3: first fit versus best fit. This is an original example, built on CS APP section 9.9.7, and it answers the deck's self-check about placement.
+
+The setup uses this class's x86-64 format: 8-byte header and footer, 16-byte alignment, minimum block 32. The heap holds, in address order: used, free 48, used, free 32, used. The program then calls malloc of 16 and then malloc of 32. Does each policy satisfy both requests without growing the heap?
+
+Pause here and answer before you go on.
+
+Step one, the adjusted sizes. Asize of 16 is the maximum of 32 and 16 times the ceiling of 32 over 16, which is 32. Asize of 32 is 16 times the ceiling of 48 over 16, which is 48.
+
+First fit. Malloc of 16 scans from the start, and the 48 block fits first. The remainder, 48 minus 32, is 16, which is less than 32, so there is no split and the whole 48 is handed out. Call it A. The only free block left is the 32. Then malloc of 32 needs 48: no fit, so first fit must extend the heap. The picture after first fit: used, A with 48 bytes of which 16 are wasted, used, free 32, used.
+
+Best fit. Malloc of 16 scans all free blocks, and the smallest that fits is the 32; call it A. Then malloc of 32 takes the 48; call it B. Both succeed. The picture after best fit: used, B in the 48, used, A in the 32, used.
+
+The answer. First fit grows the heap, and wastes 16 bytes inside A; best fit serves both requests from existing free memory. The deck simulated it in a short Python script in the scratch folder: first fit printed FAIL on the second request, and best fit printed ok for both.
+
+The interpretation. First fit spent the large block on a small request. Best fit paid for a full scan to keep the large block intact. But the opposite sequence exists too: best fit can leave many tiny unusable remainders. Neither policy dominates on every workload, which is why allocators are judged on traces.
+
+Worked example 4: a case-four coalesce, word by word. An original example, in the x86-64 format. Before free of C, the heap holds four blocks and the epilogue. Block A, 32 bytes, allocated. Block B, 32 bytes, free, with header hex two zero. Block C, 48 bytes, allocated, with header hex three one. Block D, 64 bytes, free, with header hex four zero. Then the epilogue, size zero, allocated.
+
+What happens on free of C? Pause here and answer before you go on.
+
+Step one: mm free of C writes hex three zero, which is 48 and free, into C's header and footer.
+
+Step two: coalesce reads the previous footer, which is B's, and finds free; it reads the next header, which is D's, and finds free. So this is case four.
+
+Step three: the new size is 32 plus 48 plus 64, which is 144, hex nine zero.
+
+Step four: write hex nine zero into B's header and into D's footer, and return the block pointer of B's payload.
+
+The result: block A, 32 allocated; then one free block B of 144 bytes, with header hex nine zero and footer hex nine zero; then the epilogue.
+
+The check. The heap checker's invariants now hold: B's header equals its footer, no two adjacent free blocks, sizes multiples of 16. C's old header and footer, and D's old header, are still in memory, but now they are just bytes inside B's payload. A program that kept a pointer to C and writes through it corrupts B. The accesses were two tag reads to classify, two size reads, and two writes: constant, as the proposition says.
+
+Worked example 5: breaking simple segregated storage. The source is CS APP third edition, Practice Problem 9.10, printed page 900, list L09, question 6; the answer is on page 921.
+
+The problem, as the deck quotes it: "Describe a reference pattern that results in severe external fragmentation in an allocator based on simple segregated storage."
+
+Pause here and answer before you go on.
+
+The method: find what simple segregated storage never does. It never splits, never coalesces, and never moves memory between classes.
+
+The steps. One: in phase k, for k equal to 1, 2, and so on, allocate many blocks of class k, then free all of them. Two: never request class k again. Three: each phase fills fresh chunks for its own class, and the chunks of earlier phases sit on lists nobody uses.
+
+The deck draws three class lists, each with five blocks. Class 1, freed and idle. Class 2, freed and idle. Class 3, phase three, live.
+
+The answer, which agrees with the book: allocate and free many blocks of one class, then of the next class, never returning to an earlier one.
+
+The interpretation. The peak live payload is one phase's worth, but the heap is the sum over all phases, so utilization falls like 1 divided by the number of phases. A request of a new class may need fresh pages even though almost the whole heap is free. Segregated fits avoid this by splitting, coalescing and moving blocks between classes.
+
+Worked example 6: a debugging allocator. This is an original exercise, list L09, question 11, on Harvard CS 61 Problem Set 1, built on the rules file and CS APP section 9.11.
+
+The problem. Write a debug malloc that takes a size, a file name and a line number, and a debug free that takes a pointer, a file name and a line number, both on top of the system malloc and free. They are used through two macros, MALLOC and FREE, that pass the current source file and line automatically. Four parts. Part a: design the metadata so that the payload stays 16-byte aligned. Part b: report invalid frees and double frees without crashing, and without reading memory already returned to the system allocator. Part c: detect a 1-byte write past the end of a payload. Part d: report leaks at exit.
+
+The deck draws the layout: a metadata block of 48 bytes holding the size, the file, the line, prev and next links, and padding; then the payload of the requested size; then an 8-byte canary. The pointer returned to the user points at the start of the payload.
+
+Pause here and answer before you go on.
+
+The method: membership, not magic. A "magic number" lives in the block itself. After a free, that memory belongs to the system allocator: it may be overwritten, which gives a false alarm, or left intact, which misses a double free; and reading it is already a use after free. For a wild pointer, the address 48 bytes below the pointer may not even be mapped.
+
+So decide before touching the metadata: is the metadata address, one metadata record below p, in the live list?
+
+If not, it is a double free when p is in the quarantine of recently freed pointers, and an invalid free otherwise. A pointer into the middle of a live block is not a list node, so it is invalid.
+
+The canary is 8 bytes of hex C five after the payload, checked on free. Leaks: walk the live list at exit.
+
+A note on the rules file. Its debugging-allocator sketch puts a magic field in the metadata, checked on free to catch wild frees. The deck replaces that with the membership test you just heard, and this narration follows the deck.
+
+The free path, from the course's checked debugging-allocator file. The routine debug free takes the pointer, the file and the line. Step one: if the pointer is null, return. Step two: compute the metadata address one record below the pointer. Step three: before reading anything there, ask whether that address is a node of the live list. If it is not, print the file and line followed by "double free of" or "invalid free of" and the pointer, choosing "double" if the pointer is in the quarantine, and return. Step four: check the eight canary bytes just past the payload, using the size from the metadata; at the first byte that differs, print a boundary-write report naming the pointer and the file and line where it was allocated. Step five: unlink the metadata from the doubly linked live list, updating the head if it was first. Step six: if the quarantine slot at the current position holds an older pointer, really free that oldest one now, through the system free. Step seven: store the new pointer in that slot and advance the position, wrapping around at the quarantine size.
+
+The observed output. The test allocates a with 10 bytes, b with 20 and c with 30; frees a; frees a again; frees the address of a stack variable x; frees b plus 4; writes the character X at index 20 of b, one past its end; frees b; and then runs the leak report. Observed on this machine, with paths shortened and addresses that vary from run to run, the program printed six lines.
+
+Line one: payload alignment modulo 16 is zero.
+
+Line two: at source line 93, double free of a heap address ending in two four seven zero.
+
+Line three: at source line 94, invalid free of a stack address beginning with four one eight eight.
+
+Line four: at source line 95, invalid free of a heap address ending in two four C four. That is b plus 4.
+
+Line five: at source line 97, boundary write past the heap address ending in two four C zero, which is b, allocated at source line 89.
+
+Line six: leak check, at source line 89, an allocated object at the address ending in two five two zero, with size 30. That is c.
+
+The interpretation. Every error is caught and none crashes. The stack address, starting with four one eight eight after its leading zeros, is far from the heap addresses, which start with two three three six zero.
+
+The limit: once the system allocator reuses a freed address, a late double free names a live block and cannot be detected. The quarantine, 64 entries, closes that window for the next 64 frees. That is the same idea as the address sanitizer's quarantine.
+
+Checklist for part seven. You should be able to compute block sizes and headers for Practice Problem 9.6. You should be able to derive the minimum block as the maximum of the allocated and the free requirement, and reproduce both columns of worked example 2. You should be able to show a sequence where first fit grows the heap and best fit does not. You should be able to carry out a case-four coalesce word by word, ending with hex nine zero. You should be able to describe the phase pattern that breaks simple segregated storage, and why utilization falls like one over the number of phases. And you should be able to design a debugging allocator that decides membership before reading metadata, with a canary, a quarantine and a leak report.
+
+Part eight. The C plus plus view.
+
+Eight point one, new equals allocate plus construct, with real output from g plus plus 15.2. The deck shows three small C plus plus functions and the assembly g plus plus produced at optimisation level two in Intel syntax, with directives removed and prologue and epilogue lines elided.
+
+The source. A node structure holds an integer key and left and right pointers. The function make takes a key and returns a new node built with that key and two null pointers. The function kill takes a node pointer and deletes it. The function build in takes a raw buffer and a key and constructs a node in the buffer with placement new.
+
+The assembly for make, in order: load 24, the size of the node, into the first argument register; call operator new, whose mangled name ends in w y, meaning operator new taking an unsigned long long; zero a vector register with a p-xor; store the key into the first 4 bytes of the returned block; and store 16 zero bytes at offset 8 with one unaligned vector store, a mov-ups, which sets left and right to null. Allocation first, then construction.
+
+The assembly for kill: test the pointer against itself; if it is null, jump straight to the return. Otherwise load 24 into the size argument and jump, as a tail call, to the sized operator delete, which takes a pointer and a size.
+
+The assembly for build in: no call at all. It stores the key and the zeroes directly into the caller's buffer. Placement new is construction without allocation.
+
+Two notes. Size t is unsigned long long on 64-bit Windows, hence the y in the mangled name. And deleting a null pointer is a no-op, hence the test in kill.
+
+Eight point two, new of T with n elements: the array cookie, again real g plus plus 15.2 output. The source defines two structures. T holds an integer and declares a destructor, so its destructor is non-trivial. P holds just an integer. The function make t takes an unsigned count n and returns a new array of n T. The function make p does the same for P.
+
+The assembly for make t, in order: save a register; copy n into it; compute 4 times n plus 8 bytes with one address-arithmetic instruction, an l-e-a; reserve stack space; call operator new for arrays; store n, as an 8-byte value, into the first 8 bytes of the returned block; restore the stack; add 8 to the returned pointer, so the caller gets the address past the stored count; restore the register; return.
+
+The assembly for make p: zero-extend n, shift it left by 2 to get 4 times n bytes, and jump, as a tail call, to operator new for arrays. No cookie.
+
+Why. With a non-trivial destructor, delete for arrays must know how many destructors to run, so the count, the cookie, is stored just before the array. The trivially destructible P needs no cookie.
+
+The trap: plain delete on a pointer from array new passes the wrong address to the allocator, 8 bytes off. That is undefined behaviour. See Meyers, More Effective C plus plus, item 8, and the rules file's self-check question 7.
+
+Eight point three, a per-class pool, which is simple segregated storage for one size. The node structure gets its own class-specific operator new and operator delete.
+
+The routine operator new takes a requested size. If the size is not the size of a node, or the pool's free list is empty, it falls back to the global operator new. Otherwise it pops the first slot off the free list and returns it: constant time, and no header.
+
+The routine operator delete takes a pointer and a size. If the size is not the size of a node, it hands the pointer to the global operator delete. Otherwise it treats the memory as a slot, sets that slot's next to the current free list head, and makes it the new head.
+
+The slot type is private and holds just a next pointer. The free-list head is a static inline pointer that starts null. And the deck notes the trap in a comment: this is not thread-safe.
+
+Two points. The size test sends derived classes, which are bigger, to the global allocator; that is Meyers, Effective C plus plus, items 49 to 52. And this is the idea behind Modern C plus plus Design, chapter 4, Small-Object Allocation; list L09, question 10, builds a full pool for the standard containers. The pool here only recycles; a real one also refills from big chunks.
+
+Eight point four, standard arenas with std pmr, from C plus plus 17. The program declares a 4096-byte buffer of bytes on the stack, aligned to 16. It builds a monotonic buffer resource over that buffer, then a pmr vector of integers that uses the resource. It pushes the integers from zero to 99 into the vector. Then it prints whether the vector's data pointer lies inside the buffer, and the sum of the elements.
+
+Observed on this machine, with g plus plus 15.2, in C plus plus 20 mode, at optimisation level two: "in buffer: 1, sum 4950". So every growth of the vector was served from the stack buffer.
+
+The monotonic buffer resource only bumps a pointer. Its deallocate is a no-op, and everything is released at once when the resource dies. Old vector buffers are not reused.
+
+The unsynchronized pool resource and the synchronized pool resource are segregated pools; see Andrist and Sehr, C plus plus High Performance, chapter 7.
+
+Checklist for part eight. You should be able to describe what new of a node compiles to: a call to operator new with the size, then the stores of construction; and what delete compiles to: a null test and a sized operator delete. You should be able to say why placement new makes no call. You should be able to explain the array cookie, when it appears, why it is 8 bytes, and why delete versus delete for arrays matters. You should be able to walk a per-class pool's operator new and delete, including the size test. And you should be able to say what a monotonic buffer resource does and what it does not reuse.
+
+Part nine. Measuring an allocator.
+
+Nine point one, measuring utilization: traces and the driver. A trace is a recorded or generated sequence of malloc, free and realloc calls with their sizes. The driver replays it, checks correctness, and reports U and operations per second. That is the Malloc Lab's driver program, m driver.
+
+Correctness comes first. Fill each payload with a pattern, verify it before free, and run the heap checker periodically. A fast wrong allocator scores zero.
+
+Utilization: track the maximum aggregate payload over the trace and the final heap size H, and report U equals that maximum divided by H.
+
+The deck then gives three measurements, from the course's checked solutions for list L09, all with the same random seed, observed on this course's machine.
+
+First: the CS APP implicit list, with header and footer, on a trace of mixed sizes. Peak payload 102,552 bytes over a heap of 118,800 bytes: U is 0.863.
+
+Second: the same CS APP implicit list, on a trace of requests from 1 to 12 bytes only. Peak payload 2,007 bytes over a heap of 8,208 bytes: U is 0.245.
+
+Third: the version with a footer only in free blocks, which is Homework 9.18, on the same 1 to 12 byte trace. Peak payload 2,007 bytes over a heap of 4,112 bytes: U is 0.488.
+
+The reading: for tiny requests, dropping the allocated-block footer halves the minimum block, from 16 to 8 bytes, and roughly doubles U.
+
+Nine point two, measuring throughput. Time the whole trace replay with a monotonic clock and report operations per second. Repeat several runs and report the median and the spread.
+
+Compare versions on the same machine and the same traces, as a ratio to a baseline. The lab asks for the ratio to the implicit list.
+
+Profile where the time goes: the list-walk length per malloc, and the cache misses, with perf stat on Linux, which is class 16.
+
+The pitfall on that frame: no throughput numbers are quoted in this deck. They depend on the processor, the cache sizes, the compiler flags and the trace. Measure them.
+
+The threats to a throughput measurement are five: traces that do not match real programs; a warm heap versus a cold one; timer resolution on short traces; comparing an unoptimised build at level zero with an optimised one at level two; and including the heap checker in the timed run.
+
+Nine point three, tools that find heap bugs.
+
+The address sanitizer, turned on with the address sanitize flag, puts redzones around blocks, keeps a quarantine of freed blocks, and checks shadow memory on each access. It reports overflows, use after free and double free, with stack traces.
+
+The leak sanitizer, and Valgrind's memcheck tool, give leak reports at exit. Valgrind also finds uninitialised reads, without recompiling.
+
+On this machine, MSYS2 mingw64 GCC 15.2 fails to link the address, leak, undefined-behaviour and thread sanitizers, with errors such as "cannot find" the address sanitizer library. Only the undefined-behaviour sanitizer with trap-on-error for all checks builds. So run the address sanitizer and Valgrind on Linux or WSL2, as the lab setup says.
+
+Your own checks, the heap checker, canaries, live lists, are portable, and they test your allocator's invariants, which no external tool knows.
+
+Key idea: sanitizers wrap the system allocator. When you replace malloc, your heap checker is the sanitizer.
+
+Checklist for part nine. You should be able to define a trace and say what the driver checks before it reports anything. You should be able to quote the three utilization measurements, 0.863, 0.245 and 0.488, and explain the last two. You should be able to describe a sound throughput measurement, as a ratio to a baseline on the same machine and traces, and list its five threats. And you should be able to say what the address sanitizer does, what works on this machine, and why your own heap checker matters when you replace malloc.
+
+Part ten. Pitfalls and misconceptions.
+
+Ten point one, pitfalls with sizes and alignment.
+
+8-byte instead of 16-byte alignment. A 24-byte metadata header leaves payloads only 8-aligned. That breaks the 16-byte max align t contract of malloc, and aligned 16-byte SSE stores, a mov-aps, into the block fault. Ordinary double stores need only 8.
+
+Words in one place, bytes in another. Extend heap takes words; mem sbrk takes bytes. Mixing them grows the heap by 4 times too much, or by a quarter of what was meant.
+
+Overflow in size arithmetic. Malloc of the largest size t value minus 4: adding 16 to n wraps around to a tiny block. Guard before adding. The rules file's code pattern returns zero when n is greater than the largest size t value minus two words minus the alignment.
+
+Calloc of k and n without an overflow check on k times n. That is K and R Exercise 8-6, and list L09, question 8.
+
+Ten point two, pitfalls with tags and edges.
+
+A stale footer. After changing a header's size, rewrite the footer. The footer macro reads the header to find it, so order matters.
+
+Coalescing past the ends. Without a prologue and an epilogue, cases two and three read outside the heap.
+
+Forgetting to coalesce on free, or coalescing with an allocated neighbour by testing the wrong bit. The first explodes external fragmentation; the second hands one block to two owners.
+
+Footer elision without maintaining the previous-allocated bit in the next block's header after every state change. That is list L09, question 5.
+
+Ten point three, corruption far from the bug.
+
+Free-list corruption. A use-after-free write lands on pred and succ; the next malloc follows a garbage pointer, far from the real bug.
+
+Mixing allocators. Delete on malloc memory, free on memory from array new, or delete on memory from array new: in the last case the cookie shifts the address by 8 bytes.
+
+A debug allocator that reads freed metadata to detect a double free: the check itself is a use after free.
+
+The pitfall that sums up the frame: write a heap checker first. Every block aligned; header equals footer; no two adjacent free blocks; every free block on exactly one list. Run it after each operation while debugging.
+
+Ten point four, the realloc pitfall. The deck shows two patterns. The wrong one assigns the result of realloc straight back to the only pointer. On failure realloc returns null, the pointer is overwritten with null, and the old block leaks, because nothing points to it any more.
+
+The right one keeps the result in a second pointer. If that second pointer is null, handle the failure: the old pointer is still valid and still owned. Otherwise, assign the new pointer to the old variable.
+
+Three more points. Realloc may move the block, so every other pointer into the old block is now dangling. An allocator's own realloc must copy the minimum of the old payload size and the new size, not the old block size, which includes the header and padding. And growing in place is possible when the next block is free and large enough: coalesce forward, then split.
+
+Ten point five, misconceptions. Four of them.
+
+"Free gives memory back to the operating system." Usually it does not: the block goes on a free list inside the process. Only the top of the heap, by shrinking the break, or a separately mapped block can be returned.
+
+"Malloc of n uses n bytes." It uses asize of n: 32 bytes for malloc of 1 in this class's format.
+
+"Best fit is always best." It costs a full scan on simple lists and can leave unusable slivers.
+
+"A double free always crashes." Often it silently puts one block on a list twice; the crash comes much later, or never.
+
+Checklist for part ten. You should be able to explain why 16-byte alignment matters and what faults without it. You should be able to spot word-versus-byte mixups and size-arithmetic overflow, and state the guard. You should be able to list the tag and edge pitfalls. You should be able to write the safe realloc pattern in words. And you should be able to correct the four misconceptions.
+
+Part eleven. In-class exercises.
+
+Exercise 1. Use the x86-64 format of this class: 8-byte header and footer, 16-byte alignment, minimum block 32. Part a: what block does malloc of 40 get? Part b: how many bytes of internal fragmentation? Part c: what is its header value in hex?
+
+Pause here and answer before you go on.
+
+The answer. Part a: asize of 40 is the maximum of 32 and 16 times the ceiling of 56 over 16, which is 16 times 4, 64 bytes. Part b: 64 minus 40 is 24 bytes, of which 16 are tags and 8 are padding. Part c: 64 or-ed with 1 is hex four one.
+
+And a remark: that is the same 24 bytes of internal fragmentation as malloc of 24, which gets a block of 48. Internal fragmentation is not monotone in n.
+
+Exercise 2. An implicit-list heap with boundary tags, in the x86-64 format, holds, in address order: the prologue; block X, 48 bytes, allocated; block Y, 32 bytes, allocated; block Z, 80 bytes, free; and the epilogue, size zero, allocated. Free of Y is called. Which coalescing case applies, what are the size and header of the resulting free block, and where does it start?
+
+Pause here and answer before you go on.
+
+The answer. The previous block, X, is allocated, and the next block, Z, is free, so this is case two. The size is 32 plus 80, which is 112, hex seven zero. The header, and the footer, hold hex seven zero, with the allocated bit zero. It starts at Y: bp is unchanged, and the footer is written at Z's old footer position. The heap afterwards: the prologue; X, 48 allocated; Y, 112 free; the epilogue.
+
+Exercise 3. This is CS APP Homework 9.19, group 2, which is list L09, question 7. "In each group, only one statement is true." The four statements, as the deck quotes them.
+
+Statement a: "Using the first-fit algorithm on a free list that is ordered according to decreasing block sizes results in low performance for allocations, but avoids external fragmentation."
+
+Statement b: "For the best-fit method, the list of free blocks should be ordered according to increasing memory addresses."
+
+Statement c: "The best-fit method chooses the largest free block into which the requested segment fits."
+
+Statement d: "Using the first-fit algorithm on a free list that is ordered according to increasing block sizes is equivalent to using the best-fit algorithm."
+
+Which one is true? Pause here and answer before you go on.
+
+The answer is d. Statement a is false: the first block of a decreasing-size list is the largest, so the search is instant, and splitting the largest block every time fragments. Statement b is false: best fit wants the list ordered by size, not by address. Statement c is false: that is worst fit. Statement d is true: in a list sorted by increasing size, the first block that fits is the smallest that fits.
+
+The second edition's instructor's manual gives the same answer, list L09, question 7. The deck also gives the answers to the other two groups. Group 1: statement a, the buddy system can waste up to 50 per cent. Group 3: statement b, conservative means treating anything that looks like a pointer as a pointer.
+
+Exercise 4. A debugging allocator stores the magic number hex F E E D F A C E in each block's metadata and clears it on free. Its free of p reports a double free when the magic is already cleared. Part a: give two ways this check goes wrong. Part b: what should it check instead, and in what order?
+
+Pause here and answer before you go on.
+
+The answer to part a. First way: after the block was returned to the underlying allocator, its bytes can be overwritten, which gives a false alarm, or reused for a new block whose magic is set, which misses the double free; and reading them is itself a use after free. Second way: for a wild pointer, such as a stack address or the middle of a block, the address p minus the size of the metadata may be unmapped, so the check crashes; or a stray value there happens to equal the magic.
+
+The answer to part b. First decide membership out of band: is p the payload of a live block, according to a live list or a hash set? Only then read the metadata and the canary. If p is not live, it is a double free when p is in the quarantine, and an invalid free otherwise. That is exactly worked example 6.
+
+Checklist for part eleven. You should be able to size a block and its header for any request in this class's format. You should be able to classify a coalesce and compute the merged block. You should be able to justify each true-or-false verdict in Homework 9.19, group 2. And you should be able to explain why a magic number is the wrong test for a double free, and what to test instead.
+
+Part twelve. Wrap-up.
+
+Twelve point one, the lab brief: lab 09, in the lab folder for malloc. Three tasks.
+
+First, CS 61 Problem Set 1, Malloc: a debugging allocator, with the m61 malloc and m61 free routines, statistics, reuse of freed memory, detection of invalid and double frees, boundary writes and leaks, built in phases A, then B, then C. The problem set is on the Harvard CS 61 course site, under the 2026 Malloc page.
+
+Second, the CMU Malloc Lab: start from the CS APP section 9.9.12 implicit list as the baseline, then build an explicit list, then segregated lists, and keep the heap checker on in debug builds.
+
+Third, record utilization and throughput from the m driver program on all traces for each version, and explain your worst trace.
+
+The measurable output: every Problem Set 1 test passing; the Malloc Lab traces all correct; and the performance index reported as a ratio to the implicit-list baseline on the same machine. The deliverable is the code and a results file.
+
+Twelve point two, the readings. The main ones: CS APP third edition, section 9.9, Dynamic Memory Allocation, subsections 9.9.1 to 9.9.14; and sections 9.10, Garbage Collection, and 9.11, Common Memory-Related Bugs in C Programs. Then, for the classic first-fit allocator, K and R second edition, section 8.7, Example — A Storage Allocator. For brk and malloc internals, Kerrisk, TLPI, chapter 7, Memory Allocation. For pools, Alexandrescu, Modern C plus plus Design, chapter 4, Small-Object Allocation. For the C plus plus hooks, Meyers, Effective C plus plus, third edition, chapter 8, items 49 to 52, on customizing new and delete. For the forms of new, Meyers, More Effective C plus plus, item 8. For cost, Guntheroth, Optimized C plus plus, chapters 6 and 13. For arenas and pmr, Andrist and Sehr, C plus plus High Performance, second edition, chapter 7, Memory Management. For heap bugs, Seacord, Secure Coding in C and C plus plus, second edition, chapter 4, Dynamic Memory Management. And the lectures, MIT 6.172 lecture 11, Storage Allocation, and lecture 12, Parallel Storage Allocation.
+
+Twelve point three, the self-check questions. The deck closes with seven, the same seven as the rules file. They are posed with pauses in the self-test below.
+
+Twelve point four, the summary, in six points.
+
+One: the allocator is a data structure living in the memory it manages; a header gives free the size.
+
+Two: throughput against peak utilization U sub k is the core trade-off; internal fragmentation is computable, external fragmentation depends on the future.
+
+Three: the implicit list is simple, with a search of order all blocks. Boundary tags make coalescing constant time, and footers can be dropped from allocated blocks.
+
+Four: explicit lists cut the search to free blocks; segregated fits approximate best fit at near-constant cost; buddy systems trade internal fragmentation for speed.
+
+Five: debugging allocators check membership out of band, use canaries and quarantines, and report leaks.
+
+Six: in C plus plus, operator new and placement new split allocation from construction; array new may add a cookie; pools and pmr plug in there.
+
+Twelve point five, the next class: the kernel and virtual memory. Where do the pages behind sbrk and mmap come from? Address translation: page tables, the TLB, page faults. Memory mapping: why a freshly mapped block reads as zeros, and how fork shares pages copy-on-write. And the user and kernel boundary: what a system call costs. To prepare, read CS APP third edition, sections 9.1 to 9.8, the sections of chapter 9 before today's.
+
+Checklist for part twelve. You should be able to describe the three lab tasks and the measurable output, as a ratio to the implicit-list baseline. And you should be able to restate the six summary points without notes.
+
+Support part one. The pitfalls, in one pass.
+
+The error is returning blocks aligned to 8 bytes. The correction is 16-byte alignment on x86-64: block sizes multiples of 16, metadata sized so the payload lands on 16.
+
+The error is computing sizes in words in one place and bytes in another. The correction is to know which routine takes which unit: extend heap takes words, mem sbrk takes bytes.
+
+The error is adding the overhead to a huge request and wrapping around. The correction is to check before adding, and to check k times n in calloc.
+
+The error is changing a header size and leaving the footer stale. The correction is to write the header first, then the footer, since the footer is found through the header.
+
+The error is coalescing without a prologue and an epilogue. The correction is the two sentinel blocks, both allocated, so a previous and a next block always exist.
+
+The error is forgetting to coalesce on free, or coalescing with an allocated neighbour. The correction is to read the previous footer and the next header, and merge only free neighbours, in all four cases.
+
+The error is dropping footers from allocated blocks without maintaining the previous-allocated bit. The correction is to update the next block's p bit on every state change.
+
+The error is writing to a block after freeing it. The correction is to remember that the write lands on pred and succ, and to find it with a heap checker or the address sanitizer.
+
+The error is freeing twice and expecting a crash. The correction is to know that a double free often just puts a block on a list twice, so two owners later get one address.
+
+The error is mixing allocators: delete on malloc memory, free on array-new memory, or plain delete on array-new memory. The correction is to match each release with its own allocation form; the cookie makes the address differ by 8 bytes.
+
+The error is writing the result of realloc straight into the only pointer. The correction is a second pointer, kept until success.
+
+The error, in an allocator's own realloc, is copying the old block size. The correction is to copy the minimum of the old payload and the new size.
+
+The error, in a debugging allocator, is reading freed metadata to detect a double free. The correction is to decide membership out of band first, then use a quarantine to tell double from invalid.
+
+The error is believing that free returns memory to the operating system, that malloc of n uses n bytes, or that best fit is always best. The correction is the free list inside the process, asize of n, and judging policies on traces.
+
+Support part two. The spoken formula and fact sheet. For each item, hear the name, pause and say the formula or the fact, then hear the answer.
+
+Fact one, the contract of malloc. Pause. At least n bytes, aligned for any type, 16 on x86-64, contents indeterminate, or null.
+
+Fact two, realloc on failure. Pause. It returns null and the old block is untouched.
+
+Fact three, sbrk. Pause. It returns the old break; on failure, minus one cast to a pointer, not null.
+
+Fact four, the glibc mmap threshold. Pause. It defaults to 128 kibibytes and adapts.
+
+Formula five, throughput. Pause. Requests completed per unit time; 500 mallocs plus 500 frees in one second is 1000 operations per second.
+
+Formula six, peak utilization. Pause. U sub k equals the maximum over i up to k of the aggregate payload P sub i, divided by the heap size H sub k; at most 1.
+
+Formula seven, internal fragmentation. Pause. Block size minus payload size, s minus n.
+
+Formula eight, the header value. Pause. The size or-ed with the allocated bit; an allocated 48-byte block is hex three one.
+
+Formula nine, the adjusted size in this class's format. Pause. Asize of n equals the maximum of 32 and 16 times the ceiling of n plus 16 over 16. Asize of 1 is 32, of 24 is 48, of 40 is 64, of 100 is 128.
+
+Formula ten, the book's adjusted size. Pause. 8 times the ceiling of size plus 8 over 8, with a floor of 16.
+
+Formula eleven, Practice Problem 9.6's block size. Pause. 8 times the ceiling of r plus 4 over 8; header the size or-ed with 1.
+
+Formula twelve, the minimum block. Pause. The maximum of m alloc and m free, each rounded up to the alignment; 32 bytes for an explicit list on x86-64.
+
+Formula thirteen, the neighbour addresses. Pause. The next header is at bp plus size minus 8; the previous footer is at bp minus 16.
+
+Formula fourteen, the coalesced sizes. Pause. Case two, s plus s n. Case three, s p plus s. Case four, s p plus s plus s n.
+
+Formula fifteen, the cost of coalescing. Pause. At most two tag reads, two size reads and two writes: constant.
+
+Formula sixteen, the buddy address. Pause. For a block at offset x with size 2 to the k, the buddy is at x exclusive-or 2 to the k.
+
+Fact seventeen, the buddy's waste. Pause. Internal fragmentation up to 50 per cent.
+
+Fact eighteen, the observed utilizations on this machine. Pause. Mixed sizes 0.863; tiny requests 0.245 with header and footer; 0.488 with footers only in free blocks.
+
+Fact nineteen, the array cookie. Pause. For a type with a non-trivial destructor, array new requests 4 times n plus 8 bytes for 4-byte elements, stores n in the first 8, and returns the pointer past them.
+
+Fact twenty, the pmr demo. Pause. In buffer 1, sum 4950: every growth served from the stack buffer.
+
+Support part three. The implementation routines, described as the order of operations.
+
+Routine one, the adjusted size with an overflow guard, from the rules file. Take n. If n is greater than the largest size t value minus two words minus the alignment, return zero. Otherwise add two words and the alignment minus one, clear the low four bits, and return the larger of that and 32.
+
+Routine two, initialization. Get four words; write the padding, the prologue header and footer, and the epilogue header; point the heap pointer between the prologue's header and footer; extend the heap by one chunk.
+
+Routine three, extend heap. Round the word count to even, convert to bytes, get the memory, write a free header and footer, write a new epilogue after it, and coalesce. The trap: the old epilogue becomes the new header.
+
+Routine four, malloc. Return null for size zero; compute the adjusted size; first fit; place if found; otherwise extend by the larger of the adjusted size and the chunk, then place.
+
+Routine five, place. Read the current size; if the remainder is at least the minimum block, write the allocated header and footer, step to the next block, write the free remainder; otherwise mark the whole block allocated. The trap: write the header before stepping.
+
+Routine six, free and coalesce. Clear the allocated bit in the header and footer; read the previous footer and the next header; pick one of four cases; write the new header and footer; move bp to the previous block in cases three and four.
+
+Routine seven, the heap checker. Walk from the first block to the epilogue; check header equals footer, size a multiple of the alignment, size at least the minimum, payload aligned, and no two adjacent free blocks; count free blocks. For an explicit list, also check every free block is on exactly one list.
+
+Routine eight, explicit-list insert and remove. Insert: pred null, succ the old root, old root's pred the new block, root the new block. Remove: fix the pred's succ or the root, then the succ's pred.
+
+Routine nine, the debugging free. Null returns. Decide membership in the live list before touching metadata. Not live: double if in the quarantine, invalid otherwise. Live: check the canary, unlink, release the oldest quarantine entry, store the new one.
+
+Routine ten, the safe realloc call. Keep the old pointer; store the result in a new one; on null, the old block is still yours; on success, replace.
+
+Routine eleven, measuring. Replay the trace, verify payload patterns before each free, run the checker outside the timed region, time with a monotonic clock over several runs, report the median and spread, and give the ratio to the implicit-list baseline on the same machine and traces.
+
+Support part four. The reading route and exercises. Addresses only.
+
+Read first CS APP third edition, section 9.9, Dynamic Memory Allocation, subsections 9.9.1 to 9.9.14; then section 9.10, Garbage Collection; then section 9.11, Common Memory-Related Bugs in C Programs.
+
+Then K and R second edition, section 8.7, Example — A Storage Allocator. Kerrisk, The Linux Programming Interface, chapter 7, Memory Allocation. Alexandrescu, Modern C plus plus Design, chapter 4, Small-Object Allocation. Meyers, Effective C plus plus, third edition, chapter 8, Customizing new and delete, items 49 to 52. Meyers, More Effective C plus plus, item 8. Guntheroth, Optimized C plus plus, chapter 6, Optimize Dynamically Allocated Variables, and chapter 13, Optimize Memory Management. Andrist and Sehr, C plus plus High Performance, second edition, chapter 7, Memory Management. Seacord, Secure Coding in C and C plus plus, second edition, chapter 4, Dynamic Memory Management. MIT 6.172 lectures 11 and 12.
+
+The rules file adds three more: Arpaci-Dusseau, Operating Systems: Three Easy Pieces, chapter 14, Interlude: Memory API, and chapter 17, Free-Space Management; and Gregg, Systems Performance, second edition, chapter 7, Memory, section 7.2.8, Allocators.
+
+The exercises, by address. CS APP third edition: Practice Problem 9.6, page 885, answer on page 919. Practice Problem 9.7, page 888, answer on page 919. Practice Problems 9.8 and 9.9, find fit and place. Practice Problem 9.10, page 900, answer on page 921. Homework 9.16, page 915. Homework 9.18, the footer-only-in-free-blocks allocator. Homework 9.19, all three groups. K and R Exercise 8-6, calloc. And the course list L09, questions 1 to 11, with checked solutions in the course's check folder for L09.
+
+To prepare for class 10: CS APP third edition, sections 9.1 to 9.8.
+
+Support part five. Self-test. Answer each question aloud during the pause.
+
+Question one. Why can the low four bits of a block size hold flags? Pause here and answer before you go on. Because block sizes are multiples of 16, those four bits are always zero, so bit zero can store allocated and bits one to three other flags.
+
+Question two. Describe the four coalescing cases with boundary tags. How many memory reads does each need? Pause here and answer before you go on. Neighbours both allocated: no merge. Next free: merge forward. Previous free: merge backward and move bp. Both free: merge all three and move bp. Each needs at most two tag reads and two size reads, and at most two writes: constant.
+
+Question three. Why does first fit with an address-ordered free list fragment less than LIFO? Pause here and answer before you go on. Address order makes first fit try the lowest addresses first, which approaches best fit; LIFO tries recently freed blocks wherever they are, and studies cited by CS APP section 9.9.13 find it fragments more. The price of address order is a free that costs order of the free blocks.
+
+Question four. What is the minimum block size of an explicit-list allocator on x86-64 with 16-byte alignment? Pause here and answer before you go on. 32 bytes: header, pred, succ and footer, 8 bytes each, rounded to 16.
+
+Question five. How does a debugging allocator distinguish a double free from a wild free? Pause here and answer before you go on. It first checks, out of band, whether the pointer is a live block. If not, it is a double free when the pointer is in the quarantine of recently freed pointers, and an invalid, wild free otherwise.
+
+Question six. When does glibc's malloc use mmap instead of growing the heap, and why? Pause here and answer before you go on. For requests above the mmap threshold, 128 kibibytes by default and adaptive. A separately mapped block can be returned to the kernel on free, while freed heap memory usually stays in the process.
+
+Question seven. What does new of T with n elements store that new of a single T does not, and why does delete versus delete for arrays matter? Pause here and answer before you go on. For a type with a non-trivial destructor it stores the element count, the cookie, in 8 bytes just before the array, so delete for arrays knows how many destructors to run. Plain delete on that pointer passes an address 8 bytes off to the allocator: undefined behaviour.
+
+Question eight. What is asize of 40 in this class's format, and its header? Pause here and answer before you go on. 64 bytes, header hex four one.
+
+Question nine. In worked example 4, what is the merged size? Pause here and answer before you go on. 32 plus 48 plus 64, which is 144, hex nine zero.
+
+Question ten. What pattern breaks simple segregated storage? Pause here and answer before you go on. Allocate and free many blocks of one class, then of the next, never returning; utilization falls like one over the number of phases.
+
+Support part six. Glossary.
+
+Allocator: the user-space code that turns the kernel's pages into byte-sized blocks for malloc and free.
+
+Heap: the region that grows upward from the end of the bss segment, up to the program break.
+
+Program break: the current top of the heap, moved by brk and sbrk.
+
+Block: a header, a payload, optional padding and, in some formats, a footer.
+
+Payload: the bytes the program asked for, starting at the pointer returned by malloc.
+
+Header: the word just below the payload, holding the block size and flag bits.
+
+Boundary tag: a footer copying the header, so the next block can find this one in constant time.
+
+Prologue and epilogue: allocated sentinel blocks at the two ends of the heap that remove edge cases.
+
+Adjusted size: the actual block size used for a request, after overhead, alignment and the minimum block.
+
+Internal fragmentation: the bytes in a block beyond its payload.
 
 External fragmentation: enough free bytes in total but no single free block large enough.
 
-Peak utilization: the largest live payload so far divided by the current heap size.
+False fragmentation: adjacent free blocks that were not merged.
+
+Peak utilization: the largest aggregate payload so far divided by the current heap size.
 
 Throughput: requests completed per unit of time.
 
-Implicit free list: a heap walked block by block through the sizes, free and allocated alike.
+First fit, next fit, best fit: take the first free block that fits; resume where the last search stopped; take the smallest that fits.
 
-Explicit free list: a list linking only free blocks through pred and succ pointers in their payloads.
+Implicit free list: the chain of all blocks, linked by their sizes.
 
-Segregated fits: an array of free lists, one per size class.
+Explicit free list: a linked list through the payloads of the free blocks only, with pred and succ pointers.
 
-Simple segregated storage: one block size per class, no splitting, no coalescing.
+Segregated fits: an array of free lists by size class, with first fit inside a class, splitting and coalescing.
 
-Buddy system: power-of-two block sizes, where a block's buddy is one exclusive-or away.
+Simple segregated storage: one block size per class, no splitting, no coalescing, no headers.
 
-Prologue and epilogue: allocated sentinel blocks at the start and end of the heap that remove edge cases.
+Buddy system: power-of-two blocks that split in halves and merge with their buddy, found by one bit flip.
 
-Coalescing: merging a freed block with its free neighbours.
+Coalescing: merging a freed block with free neighbours, immediately or deferred.
 
-Splitting: cutting a large free block into an allocated part and a free remainder.
+Canary: known bytes after a payload whose change reveals a boundary write.
 
-Canary: known bytes after the payload whose change reveals a boundary write.
+Quarantine: a delay before freed memory is really released, so a late double free can still be recognised.
 
-Wild free: freeing a pointer that is not the start of a live block.
+Conservative collector: a garbage collector that treats anything that looks like a pointer as a pointer.
 
-Double free: freeing a block that is already free.
+Array cookie: the element count that array new stores before the array of a type with a non-trivial destructor.
 
-Placement new: a form of new that runs the constructor at a given address without allocating.
+Placement new: construction in memory supplied by the caller, with no allocation.
 
-Monotonic buffer resource: a C plus plus 17 arena that bumps a pointer and frees everything at once.
+Monotonic buffer resource: a standard arena that only bumps a pointer and releases everything at once.
 
-The whole topic in five lines.
+Support part seven. The whole topic in five lines.
 
-One. An allocator is a data structure living in the memory it manages, and the header is how free learns the size.
+One: an allocator is a data structure living inside the memory it manages, and a header word tells free the size.
 
-Two. The implicit list is simple but searches all blocks; boundary tags make coalescing constant time in four cases.
+Two: it trades throughput against peak utilization, cannot move live blocks, and so must prevent fragmentation up front.
 
-Three. Explicit lists search only free blocks; segregated fits approximate best fit at near-constant cost.
+Three: boundary tags make coalescing constant time; explicit and segregated lists shrink the search; buddies trade waste for speed.
 
-Four. Throughput against peak utilization is the core trade-off: measure both, and count cache misses, not just steps.
+Four: a debugging allocator decides membership out of band, then checks canaries, keeps a quarantine and reports leaks.
 
-Five. A debugging allocator spends metadata and canaries to catch double, wild and out-of-bounds frees, and in C plus plus, operator new and placement new split allocation from construction, which is where pools plug in.
+Five: in C plus plus, new is allocation plus construction, array new may add a cookie, and pools and pmr plug in at operator new.

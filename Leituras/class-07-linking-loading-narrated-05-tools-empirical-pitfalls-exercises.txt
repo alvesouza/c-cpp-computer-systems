@@ -1,0 +1,221 @@
+Class 07. Compilation, Linking and Loading. File 5 of 6: Parts thirteen to sixteen: tools and build systems, the empirical side, pitfalls, and the in-class exercises.
+
+Math is spoken; code, assembly, commands and tool output are described, never read. Hexadecimal values are spelled in words, digit by digit, after the word hex, and stored bytes are said lowest address first. Every output called real comes from this course's machine, the Intel Core i7-9750H, with gcc and g plus plus 15.2 from MSYS2 targeting MinGW-w64, where files are in the Windows P E COFF format, not ELF; Linux material is quoted from CS APP, which is Computer Systems: A Programmer's Perspective, third edition, or labelled typical Linux output or simplified.
+
+Part thirteen. Tools and build systems, CS APP section 7.14.
+
+Tools for manipulating object files. The slide lists commands in two blocks; here is what each one is for.
+
+The Linux block, for ELF. readelf has one option for the ELF header, which shows the file type, executable or dynamic, and the entry point; one for the sections; one for the segments; one for the symbol table; one for the relocations; and one for the dynamic section, which shows the NEEDED libraries, the run path and the BIND NOW flag. objdump has an option for the dynamic relocations, of the kinds JUMP SLOT and GLOB DAT. ldd shows which shared objects the loader would use. And L D DEBUG set to bindings traces symbol binding at run time, under glibc.
+
+The block that works in both formats, the GNU binutils. nm with demangling lists symbols with C plus plus names decoded. objdump with disassembly and relocations shows the code with its relocation entries. objdump's section-header option, and its private-header option, which on P E shows the headers and imports. Then size, strings, strip, ar's listing of members, and c plus plus filt, which turns underscore Z, 3, s u m, P, i, i back into sum of pointer to int and int.
+
+Three points. CS APP's own list of tools is ar, strings, strip, nm, size, readelf, objdump and ldd. A position-independent executable shows as type DYN in readelf's header listing. And on this machine every command in the second block was run; the first block needs Linux or WSL 2.
+
+The real size listing, in bytes, text then data then b s s then the total. main dot o: text 100, data 16, b s s zero, total 116, which is hex seven four. sum dot o: text 112, data zero, b s s zero, total 112, hex seven zero. prog dot exe: text 12,592, data 224, b s s 384, total 13,200, hex three three nine zero.
+
+Build systems and physical design. The CMake file, described: it requires CMake version 3.20 or later; declares a project called vec, in C; adds a static library target called vector built from addvec dot c and multvec dot c; gives that target the include directory, as a public property; adds an executable target prog built from main dot c; and links prog against vector, privately.
+
+Four points. A target carries its sources, its include paths and its link dependencies; the keywords PUBLIC, PRIVATE and INTERFACE decide what propagates to the targets that use it. CMake computes the link order from the dependency graph: the order rule, handled for you. SHARED libraries are built with f P I C automatically. And Lakos's physical design: components, which are pairs of a header and a source file; dependencies between them that form no cycles, called levelisation; and insulation of headers, to cut rebuild and link times. The rules file phrases a component as one header plus one C plus plus source file; the deck's example is in C, so its pairs are a header and a dot c.
+
+Checklist for part thirteen. You should be able to pick the tool for each question: sections, symbols, relocations, segments, dynamic dependencies, demangling; read a size listing; and describe the CMake targets that build a static library and link a program against it.
+
+Part fourteen. The empirical side: inspection, asking the linker, watching the dynamic linker, measuring binding cost, and testing link-level properties.
+
+Empirical one: an inspection workflow for any binary. Six questions, each with the Linux tool and the tool on this machine.
+
+What does this dot o define, and what does it need? On Linux, nm or readelf's symbol listing; here, nm or objdump's symbol table.
+
+Which places will be patched? On Linux, objdump with disassembly and relocations, or readelf's relocation listing; here, objdump in either form.
+
+Which archive member got linked, and why? Ask the linker for a map file, or for a trace; the same on both, since both use GNU ld.
+
+Which libraries at run time? On Linux, ldd or readelf's dynamic section; here, ldd or objdump's private headers.
+
+Lazy or eager, and is RELRO on? On Linux, readelf's dynamic section for the FLAGS entry, and its segment listing for the GNU RELRO segment; here, the imports are always eager.
+
+How are symbols bound at run time? On Linux, L D DEBUG set to bindings; here, no equivalent.
+
+Two points. Always confirm a prediction on the artefact itself: the deck's tables of symbols, relocations and imports were all read off real files with these tools. And a threat: output formats differ between binutils versions and between object formats. For example, nm prints W for an ELF COMDAT function and T on P E.
+
+Empirical two: ask the linker, with its trace option and link maps. Real output, paths shortened.
+
+Linking main 2 dot o with lib vector dot a and the trace option makes ld print every input file in the order it opens it: first the start-up object c r t 2 dot o, then c r t begin dot o, then main 2 dot o, then lib vector dot a, then lib mingw 32 dot a, lib g c c dot a, lib mingw e x dot a, lib m s v c r t dot a, lib kernel 32 dot a and more, 21 inputs in all.
+
+Linking with a map file produces a section titled "archive member included to satisfy reference by file", and its entry says: lib vector dot a's member addvec dot o was included because main 2 dot o referenced addvec. Further down, the map places that member's text, hex four zero bytes long, at hex one four zero zero zero one four six zero, and the symbol addvec at the same address.
+
+Four readings. The trace prints every input file in the order ld opens it, including the hidden start-up objects and the implicit libraries the driver adds. The map file answers "why is this in my binary?": each archive member pulled, the file and symbol that pulled it, and the final address and size of every input section. multvec dot o appears nowhere: the archive algorithm, observed. And use both when a link fails or a binary is unexpectedly large.
+
+Empirical three: watching the dynamic linker, Linux only. Commands only, for Linux and glibc, not run on this machine.
+
+L D DEBUG set to help lists the categories. Set to libs, it shows the library search paths tried. Set to bindings, it shows each symbol and the object that defines it. Set to statistics, it reports the relocations processed and the time spent; and it can be combined with L D BIND NOW equal to 1. readelf's dynamic section, filtered for NEEDED, RUNPATH and FLAGS, shows the dependencies, the run path and the binding flags. objdump's dynamic relocations, filtered for JUMP SLOT, list the lazily bound functions.
+
+Four points. Statistics reports, at exit, the number of relocations processed and the time spent relocating: the quantities of lab task 4 part a. Bindings shows interposition at work: which object each symbol bound to, and with L D PRELOAD, your library. Libs debugs "cannot open shared object file", the third message of motivation one. And record the glibc version, which ldd's version option prints: output and defaults change between versions.
+
+Empirical four: measuring lazy against eager startup, the method. Four parts.
+
+What to compare, lab task 4: a library with N functions; executables linked with z lazy and with z now; L D DEBUG statistics for the relocation count and time; and wall time measured with perf stat repeated 200 times, or with hyperfine without a shell and with 20 warm-up runs.
+
+What eager costs: one resolution per function the executable references. A program that references and calls only f 0 has one jump slot either way, so expect no gap there. The gap needs many references that are not called, or L D BIND NOW equal to 1, which also binds the libraries' own slots.
+
+The estimator: the median of at least 200 runs, with the spread, the interquartile range, I Q R; not the mean of a few runs. Vary N to see the trend.
+
+The threats: the page cache, so warm up; CPU frequency scaling and noise; process creation dominating the measurement; binary size differing between the variants; and distribution defaults, such as z now, silently overriding your flag. Check readelf's dynamic section for BIND NOW.
+
+Empirical five: eager import binding, measured on this machine.
+
+Windows binds every import at load time, so we can measure the cost of eager binding. The setup: a DLL, lib many dot d l l, with N functions; ref one dot exe imports f 0 only; ref all dot exe imports all N, but, run without arguments, calls only f 0.
+
+The results, four binaries, each with its imports, its median start-to-exit time in milliseconds, and its interquartile range.
+
+N equal to 5,000, ref one: 1 import, median 19.35 milliseconds, I Q R from 18.58 to 20.28.
+
+N equal to 5,000, ref all: 5,000 imports, median 19.78, I Q R from 19.03 to 20.65.
+
+N equal to 20,000, ref one: 1 import, median 19.49, I Q R from 18.73 to 20.34.
+
+N equal to 20,000, ref all: 20,000 imports, median 20.83, I Q R from 19.94 to 21.68.
+
+These are real measurements on this course's machine, the Intel Core i7-9750H, under Windows 11, with gcc 15.2 at optimisation level one: 300 interleaved runs of each binary after 20 warm-ups, timed from Python's subprocess module, with the programs in the c 07 source folder for binding.
+
+The reading. Binding 5,000 unused imports added about 0.4 milliseconds to the median start time, and 20,000 added about 1.3 milliseconds; at 5,000 the interquartile ranges overlap. A whole start and exit, timed this way, takes about 19 milliseconds: the binding cost is small next to process creation.
+
+Three threats. ref all dot exe is also larger, 1.2 megabytes and 4.1 megabytes against 0.26 megabytes, so part of the gap may be reading the bigger import tables and image, not binding alone. It is a laptop with no frequency pinning, and the interquartile ranges are about 1.7 milliseconds wide. And this is P E, not ELF lazy binding: repeat lab task 4 on Linux for the real lazy against eager comparison.
+
+Empirical six: testing link-level properties. Commands, with the ELF-only lines needing Linux. Five tests.
+
+A static-library test that nothing unexpected got linked: search nm's output on the static executable for multvec, and fail if it is found.
+
+A library that exports only its A P I, on ELF: compile with hidden visibility by default, mark the A P I functions with the visibility attribute set to default, and list the library's defined dynamic symbols with nm.
+
+A shared library with no undefined references left over: link it with the linker option no undefined, or z defs.
+
+O D R violations across translation units: compile with link-time optimisation and the warning option W odr.
+
+Old code that still needs f common: add the linker's warn common option.
+
+Four points. Treat symbol tables as testable output: a continuous-integration step can assert which symbols a library exports and which members a binary pulled. Hidden visibility shrinks the dynamic symbol table, avoids G O T and P L T indirection for internal calls, and prevents accidental interposition. No undefined turns a load-time "undefined symbol" into a link-time error. And W odr only sees what link-time optimisation sees; most O D R violations remain undiagnosed, so prevention, one definition in one header, beats detection.
+
+Checklist for part fourteen. You should be able to answer the six inspection questions with a tool on each platform; read a trace and a map entry; name the L D DEBUG categories and what each is for; design the lazy-against-eager experiment with its estimator and threats; quote this machine's four medians and the two gaps, about 0.4 and 1.3 milliseconds, with their caveats; and write, in words, five link-level tests.
+
+Part fifteen. Pitfalls, in four groups.
+
+Pitfalls one: definitions and declarations. Five of them.
+
+Defining, not declaring, variables in headers. An int count with no initialiser in a header included by two dot c files is a duplicate definition since gcc 10, and a silent shared variable before. The header should say extern int count.
+
+Defining a non-inline function in a header included twice: a duplicate symbol.
+
+Forgetting static on file-private helpers and globals: they collide with someone else's helper or count.
+
+Mismatched declarations across files, such as an extern pointer to int in one file against an array of ten ints in another, or int x against double x. The linker matches names only, never types.
+
+And "fixing" a multiple-definition error with f common: it restores the silent overwrite of motivation two.
+
+Pitfalls two: libraries and order. Five of them.
+
+Libraries before objects on the link line, for example the maths library before prog dot o: the archive is scanned while U is still empty.
+
+Circular dependencies between archives: one pass is not enough. Repeat the library, or use start group.
+
+Expecting a whole archive to be linked: only members that resolve something are pulled. A member whose only purpose is a constructor or a registration side effect is silently dropped; the linker option whole archive forces it in.
+
+Shipping a binary that finds a different shared object or DLL at run time than at link time: search paths, the r path, the DLL search order.
+
+And assuming f P I C is harmless everywhere: on ELF it adds G O T indirection for external data, so measure hot paths.
+
+Pitfalls three: C plus plus. Five of them.
+
+Calling C from C plus plus without extern C: "undefined reference to add of int, int", because the C plus plus side asked for underscore Z, 3, a d d, i, i.
+
+O D R violations: different inline or template definitions, or one class defined differently under different macros, such as N DEBUG or packing, linked silently. The behaviour changes with link order and optimisation level: in the worked example, a equals 1 and b equals 1; a equals 2 and b equals 2; and a equals 1 and b equals 2.
+
+Depending on the initialisation order of globals in different files. Use a function-local static instead: "construct on first use".
+
+d l sym with the name add on a C plus plus library without extern C: the exported name is mangled, so the lookup fails.
+
+And throwing exceptions or passing standard library objects across a shared-library boundary built with a different compiler or standard library: an A B I mismatch, not a link error.
+
+Pitfalls four: interposition and dynamic linking. Five of them.
+
+An L D PRELOAD malloc wrapper that calls printf, which calls malloc: infinite recursion. Report with the write system call, or use a re-entrancy guard.
+
+Compile-time wrapping counts only recompiled call sites: allocations inside libraries are invisible, so the malloc and free counts do not balance.
+
+Link-time wrapping and optimisation level two: the optimiser may delete the calls you meant to count.
+
+Static executables ignore L D PRELOAD: there is no dynamic linker.
+
+And reading "Linux" advice on Windows: P E has no P L T, no lazy binding of ordinary imports, and no L D PRELOAD; the chapter 7 tools need Linux or WSL 2.
+
+Checklist for part fifteen. You should be able to give, for each of the twenty pitfalls, the symptom and the fix; the support part on pitfalls repeats them as error and correction.
+
+Part sixteen. The in-class exercises. Five of them.
+
+In-class exercise 1: resolve the symbols.
+
+Two files. a dot c defines an int x equal to 7, a static int count with no initialiser, declares a function f, and its main returns f plus count. b dot c declares x as extern, defines an int count equal to 3, defines a static function helper that returns x, and defines f, which returns helper plus count.
+
+The task: list each file's symbols, global, external or local, with their section; then predict the exit status of compiling both files with gcc, running the program, and printing its exit status.
+
+Pause here and answer before you go on.
+
+The answer, file by file, with the nm letter.
+
+a dot o: x is global, in dot data, D. count is local, in dot b s s, lowercase b. f is external, U. main is global, in dot text, T.
+
+b dot o: x is external, U. count is global, in dot data, D. helper is local, in dot text, lowercase t. f is global, in dot text, T.
+
+There is no conflict, because a dot c's count is static. f returns 7 plus 3, which is 10; main adds its own count, which is zero. The exit status is 10, and the real run printed exit equals 10. Remove the static in a dot c and the link fails with multiple definition of count: real, with gcc 10 and later.
+
+In-class exercise 2: patch the call.
+
+After merging, the linker placed main's text at ADDR of s equal to hex four zero one zero zero zero, and sum at hex four zero one zero four zero. The relocation is at offset hex one three, with addend minus 4. A second entry patches a move of the address of array into the first-argument register, of type R x86-64 32 with addend zero, and array lands at hex four zero four zero two zero.
+
+Three questions. One: what 4 bytes does the linker write into the call? Two: check your answer the way the CPU will use it. Three: what bytes does it write for the address of array?
+
+Pause here and answer before you go on.
+
+The answers. One: refaddr equals hex four zero one zero zero zero plus hex one three, which is hex four zero one zero one three. The value equals hex four zero one zero four zero, minus 4, minus hex four zero one zero one three, which is hex two nine, stored little-endian as two nine, zero zero, zero zero, zero zero.
+
+Two: the call ends at hex four zero one zero one seven. The next PC plus hex two nine is hex four zero one zero four zero, which is sum. Correct.
+
+Three: hex four zero four zero two zero plus zero, stored as two zero, four zero, four zero, zero zero. An absolute 32-bit address only works if the program is linked below 4 gibibytes. That is one reason position-independent executables, and Windows images at hex one four zero zero zero zero zero zero zero, use RIP-relative addressing instead.
+
+In-class exercise 3: where does it go, and how big is the file?
+
+For each definition at file scope, give the section, the nm letter, and how many bytes it adds to the dot o file, under current gcc defaults. Part a: a static array of 100 doubles, t, with no initialiser. Part b: an int y equal to 3. Part c: a pointer to const char, s, initialised with "hi": the pointer, and the string. Part d: an int z with no initialiser.
+
+Pause here and answer before you go on.
+
+The answers. Part a: dot b s s, lowercase b, zero bytes of contents, and 800 bytes of memory at load time. Part b: dot data, uppercase D, 4 bytes. Part c: the pointer goes in dot data, uppercase D, 8 bytes plus a relocation entry, in a non-P I C build; in a position-independent ELF build it goes in dot data dot rel dot local. The string goes in dot ro data, or dot r data on P E: 3 bytes, with the terminating null. Part d: dot b s s, uppercase B, a strong definition under no-common; or C, COMMON, with f common. No file bytes either way.
+
+In-class exercise 4: order the libraries.
+
+foo dot c calls functions in lib x dot a and lib z dot a, and those call functions in lib y dot a. Otherwise each library's members are independent of each other.
+
+Part a: give a working command line. Part b: why does compiling foo dot c with lib y, then lib x, then lib z fail? Part c: now a member of lib y dot a also calls a function in lib x dot a that foo dot c does not use. What changes?
+
+Pause here and answer before you go on.
+
+The answers. Part a: foo dot c, lib x dot a, lib z dot a, lib y dot a, as in CS APP section 7.6.3, page 725. Both users come before lib y dot a; lib x and lib z can go in either order.
+
+Part b: when lib y dot a is scanned, U holds only foo dot c's references, none of them to lib y. The references added later by the members of lib x and lib z are never resolved.
+
+Part c: that function's member was not pulled when lib x dot a was scanned. Repeat it: foo dot c, lib x dot a, lib z dot a, lib y dot a, lib x dot a. Or use start group.
+
+In-class exercise 5: count the bindings.
+
+A dynamically linked Linux program references 40 functions from lib c dot s o and 3 from lib vector dot s o; one run calls only 12 of the 43, each at least once.
+
+Part a: with lazy binding, how many function resolutions does the dynamic linker perform for the executable's jump slots during that run? With z now? Part b: which G O T entries change after the first call to addvec, and what do they hold before and after? Part c: on Windows the same program imports 43 functions. How many does the loader bind?
+
+Pause here and answer before you go on.
+
+The answers. Part a: lazy, 12, one per function actually called, at its first call. Eager, all 43, at load time, before main.
+
+Part b: only addvec's slot, G O T entry 4 in figure 7.19. Before, it holds the address of the push instruction in addvec's own P L T entry. After, the address of addvec in the library.
+
+Part c: all 43, before any code runs. Ordinary P E imports are always bound eagerly.
+
+Checklist for part sixteen. You should be able to redo all five exercises without notes: the exit status 10; the bytes two nine, zero zero, zero zero, zero zero and two zero, four zero, four zero, zero zero; the four placements with their file sizes; the library orders; and the binding counts 12, 43 and 43.

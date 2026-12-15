@@ -1,0 +1,151 @@
+Class 12. System-Level I O and Caching I O. File 2 of 6: Part four, metadata, directories and sharing; and Part five, standard I O.
+
+Math is spoken, code and shell commands are described as the order of operations and never read, and hexadecimal values are spelled in words. This deck quotes no timings, only exact system-call counts; programs were run on this course's Windows machine with MSYS2 mingw64 GCC 15.2 and are quoted exactly as printed, while fsync, O direct, mmap, the Linux page cache and strace are described from CS APP, Kerrisk and APUE.
+
+Part four. Metadata, directories, sharing.
+
+This part reads file metadata with stat, lists a directory with readdir, and returns to sharing: two opens versus one dup, and the atomic positioning of O append.
+
+Four point one. File metadata: stat and fstat. CS APP section 10.6.
+
+stat takes a file name and a pointer to a stat structure; fstat takes an open descriptor and the same pointer. Both return zero or minus one.
+
+The structure, from CS APP Figure 10.9, has thirteen fields. st dev, the device. st ino, the inode number. st mode, the protection bits and the file type. st nlink, the number of hard links. st uid and st gid, the user and group IDs of the owner. st rdev, the device type, if the inode is a device. st size, the total size in bytes. st blksize, the block size for file-system I O. st blocks, the number of blocks allocated. And three times: st atime, the time of last access; st mtime, the time of last modification; and st ctime, the time of last change.
+
+stat takes a path; fstat takes an open descriptor, for example to learn a file's size before mapping it with mmap.
+
+st mode packs the type and the permission bits together. The type predicates are S IS REG, S IS DIR and S IS SOCK: regular file, directory, socket.
+
+st size is the size in bytes. st blksize is the file system's preferred I O size, a natural buffer size.
+
+Metadata lives in the v-node, the inode, not in the open-file entry, so every descriptor for the file sees the same size.
+
+stat has no standard I O counterpart, so even programs that use standard I O call it; this is CS APP's guideline G1, which part five returns to.
+
+Four point two. statcheck, after CS APP Figure 10.10, run here.
+
+The routine statcheck takes a path. It calls stat; if stat fails it prints the error with perror and returns. Otherwise it classifies the type as regular if S IS REG is true, directory if S IS DIR is true, and other otherwise; it tests the user-read permission bit; and it prints the path, the type, whether it is readable, and the size.
+
+The real output, from the stat dir program on the MinGW C runtime, three lines. d: type directory, read yes, size 0. d slash one dot t x t: type regular, read yes, size 5. d slash two dot t x t: type regular, read yes, size 0.
+
+What it shows. The Windows C runtime emulates stat from the file system's attributes: the type and the size are real; the owner, the group and the group-read and other-read permission bits are synthesized.
+
+On Linux, the inode number, the link count, the owner and the block count come from the inode; TLPI chapter 15 and CS APP section 10.6 describe them. They are described here, not observed.
+
+The book's version uses the Stat wrapper, with a capital S, which exits on error.
+
+Four point three. Reading a directory. CS APP section 10.7.
+
+opendir takes a name and returns a directory stream, or NULL on error. readdir takes the stream and returns a pointer to the next directory entry, or NULL at the end or on error. closedir closes the stream. A directory entry holds two fields: d ino, the inode number, and d name, the file name, up to 256 characters.
+
+The listing, after CS APP Figure 10.11. Open the directory d. Set errno to zero. Then, while readdir returns an entry, print "Found file:" and the entry's name. After the loop, if errno is not zero, print the error with perror. Then close the directory.
+
+The real output here, with d ino added, five lines. Found file: dot, with d ino equal to zero. Found file: dot dot, d ino zero. Found file: one dot t x t, d ino zero. Found file: sub, d ino zero. Found file: two dot t x t, d ino zero.
+
+Three lessons. First, readdir returns NULL both at the end and on error, so set errno to zero first and test it after. Second, MinGW's dirent header is an emulation: its header says d ino is "Always zero". On Linux it is the inode number. Third, the entry order is the file system's, not alphabetical by contract.
+
+Four point four. Sharing: two opens versus one dup.
+
+The figure has two halves, both about the file foobar dot t x t. In the top half, two opens: fd 3 points to one open-file entry, at position 1 with reference count 1; fd 4 points to a second entry, at position 0 with reference count 1; both entries point to the same v-node. In the bottom half, dup of 3 returns 4: fd 3 and fd 4 both point to one entry, at position 1 with reference count 2, which points to the v-node.
+
+The proposition. Two descriptors share a file position if and only if they point to the same open-file entry. This happens through dup, dup2 and fork, and never through a second open. The sources are CS APP sections 10.8 and 10.9 and TLPI section 5.4.
+
+In the top half, reading 1 byte from fd 3 leaves fd 4 at position zero. This is CS APP Practice Problem 10.2, whose answer is that c is f.
+
+In the bottom half, both descriptors see position 1.
+
+The flags stored in the entry, such as O append and O nonblock, are shared too. The close-on-exec flag is per descriptor.
+
+Worked example 1, in part nine, traces all of this on one file.
+
+Four point five. O append: atomic positioning. APUE section 3.11 and TLPI section 5.1.
+
+Without O append, "append" is two steps: an lseek to the end, then a write. Two processes can both seek to the old end and overwrite each other.
+
+With O append, the kernel sets the position to the end and writes, in one atomic step, so concurrent appenders, such as processes writing a log file, never lose data.
+
+O append affects only writes. lseek followed by read still works anywhere in the file; and a write after an lseek to offset zero still lands at the end. That is APUE Exercise 3.6, which is question 5 of list L12 and in-class exercise 4 in part thirteen.
+
+pread and pwrite take an explicit offset and do not move the shared position; TLPI section 5.6.
+
+The pitfall. The Windows C runtime emulates O append by seeking before each write, in user space. The single-process result matches; the atomicity guarantee is POSIX's, and it is not observed here.
+
+Recap of part four. You should be able to name the main fields of the stat structure and say which ones this machine's C runtime fakes. You should be able to describe the directory loop with readdir and say why errno must be set to zero before it. You should be able to state the sharing proposition: a shared position needs a shared open-file entry, made by dup, dup2 or fork, never by a second open. You should be able to say why O append makes concurrent appends safe, what it does not change, and what this machine's runtime does instead.
+
+Part five. Standard I O.
+
+This part covers the C library's own buffer: what a stream is, the three buffering modes, when a buffer reaches the kernel, the layered picture of all the buffers, the restrictions on streams used for both reading and writing, and CS APP's advice on which I O functions to use.
+
+Five point one. A stream is a descriptor plus a buffer. CS APP section 10.10.
+
+The figure stacks three layers. At the top, the program calls getc many times. In the middle, a FILE object in user memory, holding a descriptor, fd 3, and a stream buffer. At the bottom, the kernel with its page cache. From the stream buffer up to the program: a hit, no system call. From the kernel up to the buffer: one read per refill.
+
+A FILE pointer is an abstraction for a descriptor and a stream buffer. stdin, stdout and stderr wrap descriptors 0, 1 and 2.
+
+The first getc makes one read that fills the buffer; later calls are served from it until it is empty; CS APP section 10.10.
+
+The purpose is the same as the RIO buffer: minimize expensive system calls.
+
+The family: fopen and fclose, fread and fwrite, fgets and fputs, scanf and printf, fflush, and fseek.
+
+fileno, given a stream, gives its descriptor; fdopen wraps an existing descriptor in a stream, for pipes and sockets; TLPI section 13.7.
+
+Five point two. Buffering modes: setvbuf. TLPI section 13.2.
+
+setvbuf takes a stream, a buffer, a mode and a size, and returns zero on success.
+
+The three modes. Unbuffered, underscore I O N B F: every call results in an immediate read or write; it is the default for stderr. Line buffered, underscore I O L B F: output is buffered until a newline is written, or until the buffer fills; it is the default for terminals. Fully buffered, underscore I O F B F: data are moved in units of the buffer size; it is the default for disk files, and for pipes.
+
+Call setvbuf after fopen and before any other operation on the stream.
+
+If the buffer argument is NULL, the library allocates the buffer. A buffer supplied by the caller must outlive the stream: never a local array of a function that returns first; TLPI warns about this.
+
+setbuf with NULL makes a stream unbuffered. glibc's BUFSIZ is 8192, per TLPI. On this machine BUFSIZ is 512, yet the default file buffer is 4096 bytes; part ten shows it.
+
+Five point three. When does a standard I O output buffer reach the kernel?
+
+It is flushed, with one write, in five cases. When the buffer is full. When a newline is written to a line-buffered stream. On fflush of the stream; and fflush of NULL flushes every stream. On fclose, on exit, and on return from main. And, in glibc, when stdin and stdout are terminals, on input from stdin; this last one is not portable, and TLPI says to call fflush for prompts.
+
+It is lost in two cases. On underscore exit, which class 11 used in children after a failed exec. And when the process is killed by a signal or crashes.
+
+And it is duplicated, not lost, by fork with a non-empty buffer.
+
+On the input side, fflush on an input stream discards the buffered input; TLPI section 13.2.
+
+The key idea. The flush rules, not the program order, decide when standard I O output becomes visible to other processes, and to write calls on the same descriptor.
+
+Five point four. Summary of I O buffering, after TLPI Figure 13-1.
+
+The figure is a vertical stack of four boxes with a dashed line between user memory and kernel memory. From the top: user data; then, through printf, fputc and similar calls, the standard I O buffer; then, crossing into the kernel through the I O system call write, the kernel buffer cache, also called the page cache; then, through a write the kernel itself initiates, the disk.
+
+On the left of the stack are the calls that force a flush once. fflush forces the standard I O buffer down into the kernel. fsync, fdatasync and sync force the kernel cache down to the disk.
+
+On the right are the settings that make every call flush, and cost accordingly. setbuf with NULL makes the stream flush on every call. Opening with the O sync flag makes every write go through to the disk.
+
+Reading goes the same way, upward: device, then page cache, then the standard I O buffer, then your variable.
+
+Five point five. Restrictions on read-write streams. CS APP section 10.11 and the C standard.
+
+Restriction one. An input function cannot follow an output function without an intervening fflush, fseek, fsetpos or rewind.
+
+Restriction two. An output function cannot follow an input function without an intervening fseek, fsetpos or rewind, unless the input hit end of file.
+
+Why: one buffer serves both directions, and switching direction must resynchronize it with the kernel's file position.
+
+On a socket, lseek is illegal, so restriction two cannot be met. The workaround of two streams, by calling fdopen twice on one descriptor, needs two fcloses of that one descriptor; the second close fails, and in a threaded program it may close someone else's descriptor that has since been given the same number.
+
+The pitfall. Mixing read on the descriptor with fread on the same file desynchronizes them: standard I O has already pulled a buffer's worth past where you think you are.
+
+Five point six. Which I O functions should I use? CS APP section 10.11.
+
+The figure, after CS APP Figure 10.16, draws the C application program on top. Below it, side by side, two packages: standard I O, with fopen, fread, fwrite, fgets, fputs, printf, fflush, fseek and fclose; and RIO, with rio read n, rio write n, rio read init b, rio read line b and rio read n b. Both sit on Unix I O, the system calls open, read, write, lseek, stat and close. The application may also call Unix I O directly.
+
+Guideline G1: use standard I O whenever possible, for disk and terminal I O.
+
+Guideline G2: do not use scanf or rio read line b on binary files, because bytes of value hex zero A there, the newline value, are not line ends.
+
+Guideline G3: use RIO on network sockets. Format output with sprintf and send it with rio write n; parse input by reading lines with rio read line b and splitting them with sscanf.
+
+Use Unix I O directly in three situations: in signal handlers, because write is async-signal-safe and printf is not; for stat; and when you need control, such as fsync, O append, or your own cache.
+
+Recap of part five. You should be able to say what a FILE holds and how getc costs one read per buffer. You should be able to name the three buffering modes, their defaults, and the rules for calling setvbuf. You should be able to list when an output buffer is flushed, when it is lost, and when fork duplicates it. You should be able to draw the four-layer picture of TLPI Figure 13-1 in words, with the calls that flush once and the settings that flush always. You should be able to state the two restrictions on read-write streams and why they exist. You should be able to apply CS APP's three guidelines and say when to call Unix I O directly.

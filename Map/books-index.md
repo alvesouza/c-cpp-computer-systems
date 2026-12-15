@@ -150,13 +150,14 @@ Book → chapters → units. Chapter numbers confirmed against the PDFs in `Livr
 | ch. 4 *Small-Object Allocation* | [[rules/09_malloc\|09]] |
 | ch. 1–3, 7 | [[rules/13_cpp-templates-stl\|13]] |
 
-## CCiA — Williams, *C++ Concurrency in Action*, 1st ed. (2012)
+## CCiA — Williams, *C++ Concurrency in Action*, 2nd ed. (2019; the 1st ed., 2012, is also on disk)
 #book/ccia
 
 | Chapters / sections | Units |
 |---|---|
-| ch. 1–4, 6 | [[rules/14_concurrency\|14]] |
-| ch. 5, 7, 8 | [[rules/15_memory-model-atomics\|15]] |
+| ch. 1–4, 6 (threads, sharing data, synchronization, lock-based structures) | [[rules/14_concurrency\|14]] |
+| ch. 10 *Parallel algorithms* | [[rules/14_concurrency\|14]], [[rules/16_performance-simd-capstone\|16]] |
+| ch. 5 *The C++ memory model and operations on atomic types*, 7 *Designing lock-free concurrent data structures*, 8 *Designing concurrent code* | [[rules/15_memory-model-atomics\|15]] |
 
 ## OC++ — Guntheroth, *Optimized C++* (2016)
 #book/occ
@@ -275,13 +276,13 @@ Book → chapters → units. Chapter numbers confirmed against the PDFs in `Livr
 | ch. 5 *Thread-Level Parallelism* | [[rules/15_memory-model-atomics\|15]] |
 | ch. 3 ILP, ch. 4 DLP/SIMD | [[rules/16_performance-simd-capstone\|16]] |
 
-## Fog — Agner Fog optimization manuals (1–3 on disk; 4–5 online)
+## Fog — Agner Fog optimization manuals 1–5 (all on disk; versions 2023-02-01 to 2026-09-10)
 #book/fog
 
 | Chapters / sections | Units |
 |---|---|
-| manual 5 *Calling conventions* (online) | [[rules/06_procedures-stack-security\|06]] |
-| manuals 1–3 (+ 4 online) | [[rules/16_performance-simd-capstone\|16]] |
+| manual 5 *Calling conventions* | [[rules/06_procedures-stack-security\|06]] |
+| manual 1 *Optimizing software in C++* (ch. 13 *Using vector operations*, ch. 14 multiple instruction-set versions), 2 *Optimizing subroutines in assembly language*, 3 *The microarchitecture of Intel, AMD, and VIA CPUs*, 4 *Instruction tables* | [[rules/16_performance-simd-capstone\|16]] |
 
 ## PCM — Scott, *Professional CMake* (2018)
 #book/pcm
@@ -311,3 +312,70 @@ Book → chapters → units. Chapter numbers confirmed against the PDFs in `Livr
 | Chapters / sections | Units |
 |---|---|
 | whole book, layout-first design | [[rules/08_caches\|08]], [[rules/13_cpp-templates-stl\|13]] |
+
+## Drepper — "What Every Programmer Should Know About Memory" (2007; no exercises)
+#book/drepper
+
+| Chapters / sections | Units |
+|---|---|
+| §2 *Commodity Hardware Today*, §3 *CPU Caches* | [[rules/08_caches\|08]] |
+| §4 *Virtual Memory* | [[rules/10_kernel-virtual-memory\|10]] |
+| §6 *What Programmers Can Do* | [[rules/08_caches\|08]], [[rules/15_memory-model-atomics\|15]], [[rules/16_performance-simd-capstone\|16]] |
+| §5 *NUMA Support*, §7 *Memory Performance Tools* | [[rules/16_performance-simd-capstone\|16]] |
+
+## Bakhvalov — *Performance Analysis and Tuning on Modern CPUs*, 2nd ed. (2024; questions and exercises per chapter, no answers)
+#book/bakhvalov
+
+| Chapters / sections | Units |
+|---|---|
+| ch. 3 *CPU Microarchitecture* (caches, virtual memory, TLB; Questions 6–8 in list L10) | [[rules/08_caches\|08]], [[rules/10_kernel-virtual-memory\|10]], [[rules/16_performance-simd-capstone\|16]] |
+| ch. 8 *Optimizing Memory Accesses* | [[rules/08_caches\|08]] |
+| ch. 2 *Measuring Performance*, 4 *Terminology and Metrics*, 5 *Performance Analysis Approaches*, 6 *CPU Features for Performance Analysis*, 7 *Overview of Performance Analysis Tools* | [[rules/16_performance-simd-capstone\|16]] |
+| ch. 9 *Optimizing Computations* (Question 2 in list L16), 10 *Optimizing Branch Prediction*, 11 *Machine Code Layout Optimizations*, 12 *Other Tuning Areas*, 13 *Optimizing Multithreaded Applications* | [[rules/16_performance-simd-capstone\|16]] |
+
+## SP — Gregg, *Systems Performance*, 2nd ed. (2020; exercises per chapter, no answers)
+#book/gregg
+
+| Chapters / sections | Units |
+|---|---|
+| ch. 3 *Operating Systems*, ch. 7 *Memory* | [[rules/10_kernel-virtual-memory\|10]] |
+| ch. 7 *Memory* §7.2.8 *Allocators* | [[rules/09_malloc\|09]] |
+| ch. 8 *File Systems* (Exercise 3 in list L12) | [[rules/12_system-io\|12]] |
+| ch. 2 *Methodologies*, 6 *CPUs*, 12 *Benchmarking*, 13 *perf* | [[rules/16_performance-simd-capstone\|16]] |
+
+## HD — Warren, *Hacker's Delight*, 2nd ed. (2012; exercises with answers)
+#book/hd
+
+| Chapters / sections | Units |
+|---|---|
+| ch. 2 *Basics*, 5 *Counting Bits*, 17 *Floating-Point* | [[rules/02_bits-integers-floats\|02]] |
+| ch. 2, 5, 7 *Rearranging Bits and Bytes* (branch-free and bit-parallel code) | [[rules/16_performance-simd-capstone\|16]] |
+
+## OSTEP — Arpaci-Dusseau, *Operating Systems: Three Easy Pieces* (v1.10, 2023; homework per chapter, no answers)
+#book/ostep
+
+| Chapters / sections | Units |
+|---|---|
+| ch. 14 *Interlude: Memory API* (Homework Q1–3, 5–6 in list L03) | [[rules/03_memory-pointers-ub\|03]] |
+| ch. 14 (Homework Q4, 7–8 in list L09), ch. 17 *Free-Space Management* | [[rules/09_malloc\|09]] |
+| ch. 5 *Interlude: Process API* (Homework Q1 in list L10), 6 *Limited Direct Execution*, 13–23 (address spaces to complete VM systems) | [[rules/10_kernel-virtual-memory\|10]] |
+| ch. 4 *The Abstraction: The Process*, ch. 5 | [[rules/11_processes-signals-shell\|11]] |
+| ch. 36 *I/O Devices*, 39 *Interlude: Files and Directories*, 40 *File System Implementation* | [[rules/12_system-io\|12]] |
+| ch. 26–32 (concurrency, threads, locks, lock-based data structures — Homework Q4 in list L14, condition variables, semaphores, common concurrency problems) | [[rules/14_concurrency\|14]] |
+
+## AMP — Herlihy, Shavit, Luchangco & Spear, *The Art of Multiprocessor Programming*, 2nd ed. (2020, epub; exercises, no answers)
+#book/amp
+
+| Chapters / sections | Units |
+|---|---|
+| App. B *Hardware basics* (Exercise B.4 in list L08) | [[rules/08_caches\|08]], [[rules/15_memory-model-atomics\|15]] |
+| ch. 2 *Mutual exclusion*, 7 *Spin locks and contention*, 8 *Monitors and blocking synchronization*, 9 *Linked lists: The role of locking* | [[rules/14_concurrency\|14]] |
+| ch. 3 *Concurrent objects*, 10 *Queues, memory management, and the ABA problem* (Exercise 10.2 in list L15), 11 *Stacks and elimination* (Exercise 11.3), 16 *Scheduling and work distribution* (Exercises 16.3, 16.5) | [[rules/15_memory-model-atomics\|15]] |
+
+## perfbook — McKenney (ed.), *Is Parallel Programming Hard, And, If So, What Can You Do About It?* (v2025.12.18a; quick quizzes with answers in App. E)
+#book/perfbook
+
+| Chapters / sections | Units |
+|---|---|
+| ch. 3 *Hardware and its Habits*, 5 *Counting*, 6 *Partitioning and Synchronization Design*, 7 *Locking* | [[rules/14_concurrency\|14]] |
+| ch. 9 *Deferred Processing*, 15 *Advanced Synchronization: Memory Ordering* (Quick Quiz 15.4 in list L15), App. C *Why Memory Barriers?* | [[rules/15_memory-model-atomics\|15]] |

@@ -1,0 +1,163 @@
+Class 12. System-Level I O and Caching I O. File 4 of 6: Part nine, the five worked examples.
+
+Math is spoken, code and shell commands are described as the order of operations and never read, and hexadecimal values are spelled in words. This deck quotes no timings, only exact system-call counts; programs were run on this course's Windows machine with MSYS2 mingw64 GCC 15.2 and are quoted exactly as printed, while fsync, O direct, mmap, the Linux page cache and strace are described from CS APP, Kerrisk and APUE.
+
+Part nine. Worked examples.
+
+This part works five problems from list L12, each with its source, its method, its steps, its answer and an interpretation. Four come from Kerrisk's TLPI; one is an original exercise of the list. Where a program checked the answer on this machine, its output is given.
+
+Nine point one. Worked example 1: dup versus a second open. The problem.
+
+The source: Kerrisk, TLPI, chapter 5, Exercise 5-6, page 111; it is question 4 of list L12; the answer is in Appendix F, page 1426.
+
+The question, in TLPI's words: "After each of the calls to write() in the following code, explain what the content of the output file would be, and why."
+
+The code does eight things in order. One, open the file for reading and writing, creating it and truncating it, with read and write permission for the user; call the descriptor fd1. Two, dup fd1, giving fd2. Three, open the same file again for reading and writing, giving fd3. Four, write the 6 bytes "Hello," through fd1. Five, write 6 bytes starting from the string "world" through fd2. Six, lseek fd2 to offset zero from the start. Seven, write the 6 bytes "HELLO," in capitals through fd1. Eight, write the 6 bytes "Gidday" through fd3.
+
+The method. Draw the open-file entries, track one offset per entry, and apply each write at its entry's offset. Watch the byte counts.
+
+Pause here and predict the file's content after each of the four writes before you go on.
+
+Nine point two. Worked example 1: the tables and the trace.
+
+The figure: fd1 and fd2 both point to one open-file entry, with offset o 1 2 and reference count 2. fd3 points to its own entry, with offset o 3 and reference count 1. Both entries point to the one file.
+
+The trace, call by call, giving the file and the two offsets after each.
+
+After writing "Hello," through fd1: the file is "Hello,", the shared offset o 1 2 is 6, and o 3 is 0.
+
+After writing 6 bytes of "world" through fd2: the file is "Hello,world" followed by a NUL byte, o 1 2 is 12, o 3 is 0.
+
+After the lseek through fd2 to zero: the file is unchanged, o 1 2 is 0, o 3 is 0.
+
+After writing "HELLO," through fd1: the file is "HELLO,world" followed by a NUL byte, o 1 2 is 6, o 3 is 0.
+
+After writing "Gidday" through fd3: the file is "Giddayworld" followed by a NUL byte, o 1 2 is 6, o 3 is 6.
+
+The four reasons. First, dup shares fd1's entry, so there is one offset, o 1 2. The second open creates its own entry, with o 3 starting at zero. Second, "world" has 5 characters; writing 6 bytes also writes its terminating NUL, so the file is 12 bytes. Third, the lseek through fd2 moves the shared offset, so fd1's next write overwrites bytes 0 to 5. Fourth, fd3 still sits at offset zero, and overwrites bytes 0 to 5 again.
+
+Nine point three. Worked example 1: answer and interpretation.
+
+The answer. "Hello,", then "Hello,world" with a NUL, then "HELLO,world" with a NUL, then "Giddayworld" with a NUL.
+
+Observed on this machine, with the check program for TLPI 5-6 in the list's check folder, which prints the file after every write. Four lines. After writing "Hello," through fd1: "Hello,", 6 bytes. After writing "world" through fd2: "Hello,world" and a NUL, 12 bytes. After writing "HELLO," through fd1: "HELLO,world" and a NUL, 12 bytes. After writing "Gidday" through fd3: "Giddayworld" and a NUL, 12 bytes.
+
+A note on the book. Appendix F gives the same reasoning but prints the texts as "Hello, world" and so on, with a space. There is no space in the file, and byte 12 is a NUL.
+
+The interpretation. The offset belongs to the open-file entry. dup, dup2 and fork share it, and that is exactly what shell redirection relies on: redirecting a command's standard output to a file and then its standard error to the same place as standard output makes the two append in turn instead of overwriting each other.
+
+Two independent opens of a file are two writers that clobber each other, unless they use O append.
+
+Nine point four. Worked example 2: printf then write. The problem and the method.
+
+The source: Kerrisk, TLPI, chapter 13, Exercise 13-4, page 250; question 8 of list L12; the answer is in Appendix F, page 1428.
+
+The question: "Explain why the output of the following code differs depending on whether standard output is redirected to a terminal or to a disk file." The code is the one from the motivation: printf of "If I had more time," with a newline, then a direct write to descriptor 1 of the 43 bytes "I would have written you a shorter letter." with a newline.
+
+The method. For each line, name the layer it goes to and the moment it reaches the kernel. printf goes to the stdout buffer, in user space, and reaches the kernel at the next flush. write goes to the kernel, immediately. So the question is only: when is stdout flushed? That depends on its buffering mode, which depends on what descriptor 1 is.
+
+Pause here and answer for the terminal case and for the file case before you go on.
+
+Nine point five. Worked example 2: steps, answer, interpretation.
+
+Step one, a terminal: stdout is line buffered. The newline flushes it inside printf; then write runs. The order is the program order.
+
+Step two, a disk file: stdout is fully buffered. The printf text waits in the buffer; write reaches the file first; exit, here the return from main, flushes the buffer last.
+
+The answer. In the file, the write line comes first, then the printf line. This agrees with Appendix F. Observed here, with stdout redirected to a file, by the check program for TLPI 13-4: "I would have written you a shorter letter." then "If I had more time,". The terminal case was not run, because the check is non-interactive.
+
+The interpretation, three points. The fixes: call fflush on stdout before any direct write to descriptor 1, or use one layer only. The root cause is the same as class 11's doubled output after fork: data in a user buffer is invisible to the kernel until a flush. And pipes behave like files here: running the program piped into cat shows the file order.
+
+Nine point six. Worked example 3: reading a file backwards. The problem.
+
+The source: list L12, question 11. It is an original exercise, because no book on disk has one on slot caches; it is built on the rules file for this unit and on this deck.
+
+The setup. A program reads a file of S equal to 10,000 bytes backwards, one byte at a time, at positions 9999, 9998, and so on down to 0, through a single-slot read cache with SLOT equal to 4096 bytes. The slot holds the file bytes from tag up to, but not including, end. On a miss at position p, the cache seeks and issues one read for the bytes from t up to, but not including, the smaller of t plus SLOT and S, where the refill policy chooses t. Three policies.
+
+Policy A: t equals p, the policy that suits forward reading.
+
+Policy B: t equals the larger of zero and p minus SLOT plus one, so that p becomes the last byte of the slot.
+
+Policy C: t equals the floor of p over SLOT, times SLOT: aligned.
+
+Four questions. Part a: for each policy, give the number of refills, that is, read calls; the number of bytes transferred from the kernel; and the number of 4-kibibyte page-cache pages the refills touch. Part b: which policy would you implement, and why? Part c: the refills under policy C for S bytes read backwards, and under policy A read forwards from zero. Part d: state the invariants of the slot.
+
+Pause here and work out at least the refill counts for the three policies before you go on.
+
+Nine point seven. Worked example 3: the three policies on the file.
+
+The figure draws the file from 0 to 10,000 with marks at 4096 and 8192, and the reading direction from right to left. Above it, policy B's three slots, which overlap: the first covers the top 4096 bytes, the second sits below it, the third covers 0 to 4096. Below it, policy C's three slots, which tile the file exactly: 8192 to 10,000, then 4096 to 8192, then 0 to 4096.
+
+Policy A. After a refill at p, the slot starts at p; the next access, p minus 1, is below tag, so every access misses. That is 10,000 refills. The bytes transferred are the sum, over p from 0 to 9999, of the smaller of 4096 and 10,000 minus p. For p from 0 to 5904, which is 5905 positions, the smaller is 4096; for the remaining 4095 positions, 10,000 minus p runs from 4095 down to 1, which sums to 4095 times 4096 divided by two. So the total is 5905 times 4096, plus 4095 times 4096 over two, which is 32,573,440 bytes.
+
+Policy B. The misses are at 9999, 5903 and 1807. The slots are from 5904 up to 10,000; from 1808 up to 5904; and from 0 up to 4096. That is 3 refills and 12,288 bytes; the bytes from 1808 to 4095 are read twice. The pages touched are 2, plus 2, plus 1: 5.
+
+Policy C. The misses are at 9999, 8191 and 4095. The slots are from 8192 up to 10,000; from 4096 up to 8192; and from 0 up to 4096. That is 3 refills and 1808 plus 4096 plus 4096, which is 10,000 bytes, with one page each: 3 pages.
+
+Nine point eight. Worked example 3: the answer, run here.
+
+Part a. Policy A: 10,000 refills, 32,573,440 bytes, 18,190 pages. Policy B: 3 refills, 12,288 bytes, 5 pages. Policy C: 3 refills, 10,000 bytes, 3 pages.
+
+Part b. Policy C. It ties B on system calls, beats it on bytes and pages, and serves forward, backward and strided access alike, since the tag depends only on p.
+
+Part c. The ceiling of S over SLOT in both cases: 3 here.
+
+Part d. tag is at most pos, which is at most end; end minus tag is at most SLOT; the slot's bytes equal the file's bytes; and under policy C, tag is congruent to zero modulo SLOT.
+
+The real read calls, from the slot program, which does an lseek and a read per refill, built with MinGW. Three lines. Policy A: 10,000 read calls, 32,573,440 bytes, contents ok. Policy B: 3 read calls, 12,288 bytes, contents ok. Policy C: 3 read calls, 10,000 bytes, contents ok.
+
+The page counts come from the list's simulation, the L12 check script in Python; the page cache itself is not visible on this machine.
+
+The interpretation. Policy A moves 3257 times the file through the kernel. The aligned tag is what the io 61 seek of part eight implements, and what TLPI Exercise 13-5, tail, needs: that is worked example 5.
+
+Nine point nine. Worked example 4: fflush then fsync. The problem and the method.
+
+The source: Kerrisk, TLPI, chapter 13, Exercise 13-3, page 250; question 9 of list L12; the answer is in Appendix F, page 1428.
+
+The question: "What is the effect of the following statements?" The two statements are an fflush of a stream fp, followed by an fsync of the descriptor that fileno returns for fp.
+
+The method. Follow the bytes down the layers of TLPI Figure 13-1. The figure draws three boxes left to right: the standard I O buffer, the kernel page cache and the device. fflush moves bytes from the first to the second, by a write. fsync moves them from the second to the third, and waits.
+
+Pause here and state the effect of each statement, and of the pair, before you go on.
+
+Nine point ten. Worked example 4: steps, answer, interpretation.
+
+Step one. fflush of fp hands the standard I O buffer to the kernel with write. The data are now dirty pages, visible to other processes, and not yet on the device.
+
+Step two. fileno of fp returns the descriptor under the stream. fsync makes the kernel write that file's dirty data and metadata to the device, and blocks until the device reports completion.
+
+Step three. The order matters. fsync alone misses what is still in the standard I O buffer. fflush alone stops at the page cache, which a power failure loses.
+
+The answer. Together they make everything written to fp so far durable. This agrees with Appendix F.
+
+The interpretation, three points. "Durable" means on the device or its cache, per TLPI; a volatile disk cache can still lose it, and that is a device setting. A newly created file also needs an fsync on its directory, so that the name survives. And on this machine, the C runtime's counterpart is underscore commit, from the io header; the durability itself cannot be observed by a program, because it needs a power-cut test.
+
+Nine point eleven. Worked example 5: tail with system calls. The problem and the method.
+
+The source: Kerrisk, TLPI, chapter 13, Exercise 13-5, page 250; question 12 of list L12; Appendix F gives no answer.
+
+The task, in TLPI's words, with the command's syntax said aloud: "The command tail", followed by an optional dash n and a number num, and then a file name, "prints the last num lines (ten by default) of the named file. Implement this command using I O system calls (lseek(), read(), write(), and so on). Keep in mind the buffering issues described in this chapter, in order to make the implementation efficient."
+
+The method, four steps.
+
+Step one. Do not read the whole file: get the size with an lseek to the end.
+
+Step two. Scan backwards in 4096-byte blocks whose start is a multiple of 4096, which is policy C of worked example 3: each byte is read once, and each read covers whole pages.
+
+Step three. Count newlines from the end, skipping a final newline, because it ends the last line rather than separating two. The n-th newline, at offset i, means the tail starts at i plus 1; reaching offset zero means the whole file.
+
+Step four. lseek there and copy forwards in blocks, looping over short counts and EINTR.
+
+The cost: about the number of bytes in the last n lines divided by 4096 read calls, independent of the file size.
+
+Nine point twelve. Worked example 5: the backward scan and the test.
+
+The routine tail start, from the tail program in the list's check folder, takes a descriptor, the file size and n, and returns the offset at which the last n lines start. A final newline ends the last line, so the byte at size minus 1 is never counted as a separator.
+
+Its order of operations. Keep a count of newlines seen, starting at zero, and an end offset, starting at the size; everything from end up to the size has already been scanned. If n is zero, return the size. While end is greater than zero: compute start, the aligned block below end, as end minus 1, divided by the buffer size with the remainder dropped, times the buffer size. lseek to start, and stop with an error if that fails. Read all the bytes from start up to end, with a loop that survives short counts. Then walk i from end minus 1 down to start: if i is not the last byte of the file, and the byte at i is a newline, increment the count seen; if it now equals n, return i plus 1. After the walk, set end to start. If the loop finishes, there are fewer than n lines: return zero, the whole file.
+
+The test, run here. The program was built with a buffer size of 4096 and also of 16, to make lines straddle blocks. It was compared with a reference tail on 7 files, among them an empty file, a file with no final newline, a file of only newlines and a file with one 10,000-byte line, and with 7 values of n. The result: "Q12 tail matches the reference on 98 runs". That is 7 files times 7 values of n times 2 buffer sizes.
+
+The interpretation. The aligned slot of the io 61 lab is exactly what makes tail cheap.
+
+Recap of part nine. You should be able to trace worked example 1, with one shared offset for fd1 and fd2 and a separate one for fd3, through to "Giddayworld" and a NUL, 12 bytes. You should be able to explain worked example 2 from the buffering mode of stdout. You should be able to compute, for worked example 3, the refills, bytes and pages of the three policies, and defend policy C. You should be able to say what fflush and fsync each add, and why the order matters. You should be able to describe the backward aligned scan of tail and its cost.

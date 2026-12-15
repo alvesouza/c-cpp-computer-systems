@@ -192,8 +192,18 @@ assert "returned 36 (Resource deadlock avoided); EDEADLK = 36" in out
 assert "join_unless_self(self) = 36, join_unless_self(peer) = 0" in out
 out = build_run("q10_rw_readers.c", ["gcc", "-std=c17", "-O2", "-Wall", "-Wextra", "-pthread"])
 assert "reads=120000 writes=60000 shared_value=60000 (expected 60000)" in out
-out = build_run("q11_range_lock.cpp", ["g++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-pthread"])
+out = build_run("q11_range_lock.cpp", ["g++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-pthread"])   # deck frame
 assert "every byte matches its expected count: yes" in out
+out = build_run("q11_hoh_list.c", ["gcc", "-std=c17", "-O2", "-Wall", "-Wextra", "-pthread"])
+assert "every lookup returned the expected result: yes" in out
+# Q11 throughput from the first observed run (RESULTS-q11.txt): lookups per second = T * 20000 / time
+obs = {"single": {1: 0.120, 2: 0.437, 4: 0.757, 8: 1.775}, "hoh": {1: 0.620, 2: 0.911, 4: 1.423, 8: 4.009}}
+thr = {k: {T: T * 20000 / t / 1e3 for T, t in v.items()} for k, v in obs.items()}   # thousands per second
+assert [round(thr["single"][T]) for T in (1, 2, 4, 8)] == [167, 92, 106, 90], thr
+assert [round(thr["hoh"][T]) for T in (1, 2, 4, 8)] == [32, 44, 56, 40], thr
+assert all(thr["single"][T] > thr["hoh"][T] for T in (1, 2, 4, 8))
+assert round(thr["single"][1] / thr["hoh"][1], 1) == 5.2
+assert round(0.325 / 0.092, 1) == 3.5                          # third run, T = 1: hoh / single time
 for exe in HERE.glob("*.exe"):
     try: exe.unlink()
     except OSError: pass

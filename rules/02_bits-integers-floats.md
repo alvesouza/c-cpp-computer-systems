@@ -2,7 +2,7 @@
 
 > **Class** - 02 (deck: Aula/class-02/class-02-bits-integers-floats.pdf; lab: Labs/lab-02-bits-integers-floats/)
 > **Main book** - CS:APP3e §2.1–2.4 (*Information Storage*, *Integer Representations*, *Integer Arithmetic*, *Floating Point*)
-> **Other refs** - CS:APP instructor's solution manual (2e) Ch. 2; Seacord *Effective C* Ch. 3 *Arithmetic Types*, Ch. 4 *Expressions and Operators*; Stallings COA 8e Ch. 9 *Computer Arithmetic*; Gustedt *Modern C* Ch. 5 *Basic values and data*; Seacord *Secure Coding in C and C++* 2e Ch. 5 *Integer Security*; *Hacker's Delight* Ch. 2 (not on disk, see `rules/99_course_program.md`)
+> **Other refs** - CS:APP instructor's solution manual (2e) Ch. 2; Seacord *Effective C* Ch. 3 *Arithmetic Types*, Ch. 4 *Expressions and Operators*; Stallings COA 8e Ch. 9 *Computer Arithmetic*; Gustedt *Modern C* Ch. 5 *Basic values and data*; Seacord *Secure Coding in C and C++* 2e Ch. 5 *Integer Security*; Warren *Hacker's Delight* 2e Ch. 2 *Basics* (manipulating rightmost bits, De Morgan, overflow detection, shifts), Ch. 5 *Counting Bits*, Ch. 17 *Floating-Point* (exercises with answers at the back of the book)
 > **Model course** - Harvard CS 61 Unit 1 (Data representation) and the Datarep exercises (https://cs61.seas.harvard.edu/site/2026/DatarepEx/); CMU 15-213 Data Lab
 
 ---

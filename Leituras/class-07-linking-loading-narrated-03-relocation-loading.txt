@@ -1,0 +1,137 @@
+Class 07. Compilation, Linking and Loading. File 3 of 6: Parts eight and nine: relocation and loading, with worked examples 5 and 6.
+
+Math is spoken; code, assembly, commands and tool output are described, never read. Hexadecimal values are spelled in words, digit by digit, after the word hex, and stored bytes are said lowest address first. Every output called real comes from this course's machine, the Intel Core i7-9750H, with gcc and g plus plus 15.2 from MSYS2 targeting MinGW-w64, where files are in the Windows P E COFF format, not ELF; Linux material is quoted from CS APP, which is Computer Systems: A Programmer's Perspective, third edition, or labelled typical Linux output or simplified.
+
+Part eight. Relocation, CS APP section 7.7, with worked examples 5 and 6.
+
+Relocation has two steps.
+
+Step one: relocating sections and symbol definitions. The linker merges all sections of the same type, all the dot data sections into one dot data, all the dot text sections into one dot text, and so on. It assigns run-time addresses to the merged sections and to every symbol they define. Now every instruction and every global has a unique address.
+
+Step two: relocating symbol references within sections. The linker patches every reference in code and data so that it points to the right run-time address, guided by the relocation entries.
+
+The picture shows main dot o's text and sum dot o's text flowing into one merged text section, and main dot o's data and sum dot o's data flowing into one merged data section, each merged section receiving its address.
+
+The key idea: after step one, the linker knows the address of every section, written ADDR of s, and the address of every symbol, ADDR of the symbol. Step two is arithmetic on those numbers.
+
+Relocation entries, section 7.7.1, figure 7.9. An entry is a structure with four fields. The offset: where, within the section, the reference to relocate sits. The type: 32 bits, the relocation type. The symbol: 32 bits, an index into the symbol table. And the addend: the constant part of the relocation expression.
+
+Five points. There is one entry per reference whose final address the assembler cannot know: references in code go in dot rela dot text, references in data in dot rela dot data. ELF defines 32 relocation types for x86-64; the two basic ones are R x86-64 PC 32, a 32-bit PC-relative reference, and R x86-64 32, a 32-bit absolute reference. Both serve the small code model, where code and data total under 2 gigabytes. Current binutils emit a type called R x86-64 PLT 32 for calls; for a symbol in the same executable it is resolved exactly like PC 32. And on P E COFF, here, the types are IMAGE REL AMD64 REL 32, which is PC-relative, and ADDR 64, which is absolute; the addend is stored in the field itself.
+
+The relocation algorithm, CS APP figure 7.10, as the order of operations. For each section s, and for each relocation entry r in it: first, compute the pointer to the reference, which is the start of s plus r's offset. Then, if the type is PC 32, compute refaddr, the run-time address of the reference, as ADDR of s plus r's offset; and write into the field the address of r's symbol, plus r's addend, minus refaddr, truncated to an unsigned 32-bit value. If instead the type is the absolute 32, write into the field the address of the symbol plus the addend, again as an unsigned 32-bit value.
+
+The two formulas, spoken. PC-relative: refaddr equals ADDR of s plus r dot offset; and the field equals ADDR of r dot symbol, plus r dot addend, minus refaddr. Absolute: the field equals ADDR of r dot symbol plus r dot addend.
+
+Why is the addend minus 4? Because the CPU adds the 32-bit field to the address of the next instruction, and when the CPU uses the field, the program counter already points 4 bytes past the field's start: the field is the last part of the instruction. So the next PC equals refaddr plus 4, and the field must equal the target minus, in brackets, refaddr plus 4. That is the target, plus minus 4, minus refaddr.
+
+CS APP's example: main dot o before relocation, figure 7.11, quoted from CS APP, Linux x86-64, not generated here.
+
+The disassembly of main has six instructions. Subtract 8 from the stack pointer. Move the constant 2 into the second-argument register. Move a 32-bit constant into the first-argument register, with four zero bytes as the constant; this is meant to load the address of array, and the relocation note under it says: at offset hex a, type R x86-64 32, symbol array. Then the call, at offset hex e, opcode e eight followed by four zero bytes; the note says: at offset hex f, type PC 32, symbol sum, minus 4. Then add 8 back to the stack pointer, and return.
+
+So there are two relocation entries. The call to sum: offset hex f, symbol sum, type PC 32, addend minus 4. The move of the address of array: offset hex a, symbol array, type R x86-64 32, addend zero.
+
+And the linker has decided, as section 7.7.2 states: ADDR of dot text is hex four zero zero four d zero; ADDR of sum is hex four zero zero four e eight; ADDR of array is hex six zero one zero one eight.
+
+Computing both references, section 7.7.2, figure 7.12.
+
+The PC-relative call to sum. refaddr equals hex four zero zero four d zero plus hex f, which is hex four zero zero four d f. The field equals hex four zero zero four e eight, plus minus 4, minus hex four zero zero four d f, which is hex five.
+
+The check: the call instruction starts at hex four zero zero four d e, so the next PC is hex four zero zero four e three. And hex four zero zero four e three plus hex five is hex four zero zero four e eight, which is sum. Correct.
+
+The absolute reference to array: the field equals hex six zero one zero one eight plus zero, which is hex six zero one zero one eight, stored little-endian as the bytes one eight, one zero, six zero, zero zero.
+
+The relocated listing, CS APP figure 7.12 part a, shows main now at hex four zero zero four d zero: the move into the first-argument register carries the bytes one eight, one zero, six zero, zero zero, and the call at hex four zero zero four d e carries the bytes zero five, zero zero, zero zero, zero zero, and targets sum at hex four zero zero four e eight.
+
+These are also the answers to Practice Problem 7.4: the address hex four zero zero four d f, and the value hex five. The loader can now copy these bytes into memory unchanged.
+
+The same program on this machine: objdump with disassembly and relocations on main dot o, compiled at light optimisation. Real output.
+
+Main has seven instructions. Subtract hex two eight from the stack pointer. Call, with four zero bytes, and a relocation at offset five, type IMAGE REL AMD64 REL 32, against the MinGW hook main with two underscores. Move 2 into the second-argument register, which in the Windows x64 calling convention is r d x. A load effective address, RIP-relative, into r c x, the first-argument register in the Windows convention, with four zero bytes, and a relocation at offset hex one one, type REL 32, against the section dot data. Call, four zero bytes, relocation at offset hex one six, type REL 32, against sum. Add hex two eight back. Return.
+
+Three readings. Same shape as the book: placeholder bytes, four zeros, plus an entry naming offset, type and symbol. The address of array is not an absolute move: it is a RIP-relative load effective address against dot data, where array sits at offset zero. Windows images are based at hex one four followed by seven zeros, that is hex one four zero zero zero zero zero zero zero, above 4 gibibytes, so a 32-bit absolute address could not hold it. And the extra call to the main hook runs MinGW's global constructors.
+
+Checking the linker's arithmetic on real bytes. The real nm listing of prog dot exe gives three addresses: array at hex one four zero zero zero three zero zero zero, in data; main at hex one four zero zero zero one four five zero; sum at hex one four zero zero zero one four seven zero. The real disassembly of main in the executable shows the hook call at hex one four zero zero zero one four five four, the move of 2, the load effective address at hex one four zero zero zero one four five e with displacement bytes nine b, one b, zero zero, zero zero, and the call to sum at hex one four zero zero zero one four six five with bytes zero six, zero zero, zero zero, zero zero.
+
+The call to sum, whose entry is at offset hex one six. refaddr equals hex one four zero zero zero one four five zero plus hex one six, which is hex one four zero zero zero one four six six. The value equals hex one four zero zero zero one four seven zero, minus 4, minus hex one four zero zero zero one four six six, which is hex six.
+
+The load of array, whose entry is at offset hex one one. refaddr is hex one four zero zero zero one four six one. The value equals hex one four zero zero zero three zero zero zero, minus 4, minus hex one four zero zero zero one four six one, which is hex one b nine b.
+
+Both match the bytes in the executable: zero six, zero zero, zero zero, zero zero, and nine b, one b, zero zero, zero zero. The course's script check dot p y, in the c 07 source folder, asserts both.
+
+Worked example 5: relocating a PC-relative call. Source: CS APP third edition, Homework 7.12, page 753; list L 07 question 8; twin of Practice Problem 7.5.
+
+The problem, in the book's words. Consider the call to function swap in object file m dot o, from Problem 7.6. The call instruction sits at offset 9: opcode e eight, then four zero bytes, a call to swap. It has the following relocation entry: r dot offset equals hex a; r dot symbol equals swap; r dot type equals R x86-64 PC 32; r dot addend equals minus 4.
+
+Part A. Suppose that the linker relocates dot text in m dot o to address hex four zero zero four e zero and swap to address hex four zero zero four f eight. Then what is the value of the relocated reference to swap in the call instruction?
+
+Part B. Suppose that the linker relocates dot text in m dot o to address hex four zero zero four d zero and swap to address hex four zero zero five zero zero. Then what is the value of the relocated reference to swap in the call instruction?
+
+The method: refaddr equals ADDR of s plus r dot offset; the value equals ADDR of swap, plus the addend, minus refaddr; verify that the next PC plus the value equals the target.
+
+Pause here and answer before you go on.
+
+Part A. refaddr equals hex four zero zero four e zero plus hex a, which is hex four zero zero four e a. The value equals hex four zero zero four f eight, minus 4, minus hex four zero zero four e a, which is hex a. The instruction's bytes become e eight, zero a, zero zero, zero zero, zero zero. Check: the next PC is hex four zero zero four e e, and hex four zero zero four e e plus hex a is hex four zero zero four f eight. Correct.
+
+The slide's picture: the opcode byte e eight at hex four zero zero four e nine; the field zero a, zero zero, zero zero, zero zero starting at refaddr, hex four zero zero four e a; and an arrow of plus hex a from the next PC, hex four zero zero four e e, to swap at hex four zero zero four f eight.
+
+Part B. refaddr equals hex four zero zero four d zero plus hex a, which is hex four zero zero four d a. The value equals hex four zero zero five zero zero, minus 4, minus hex four zero zero four d a, which is hex two two. The bytes become e eight, two two, zero zero, zero zero, zero zero. Check: hex four zero zero four d e plus hex two two is hex four zero zero five zero zero. Correct.
+
+The answer: A is hex a, B is hex two two. Both are asserted in the list's check script and in the course's check dot p y.
+
+The interpretation: the value depends only on the distance between the call and its target. Moving both by the same amount changes nothing. That is why PC-relative code can be loaded anywhere.
+
+Worked example 6: the lab's call to addvec, a negative displacement. Real output, lab 07, task 2 part b.
+
+In main 2 dot o, the call at offset hex two four has four zero bytes and a relocation at offset hex two five, type REL 32, against addvec. In the static executable prog s, main starts at hex one four zero zero zero eight eight two zero; the call at hex one four zero zero zero eight eight four four carries the bytes one seven, eight c, f f, f f and goes to addvec. The next instruction loads, RIP-relative, from the pointer cell refptr dot addcnt. And addvec itself starts at hex one four zero zero zero one four six zero.
+
+The problem: from the entry, at offset hex two five in main's section, and from the addresses, compute the 4 bytes and compare.
+
+Pause here and answer before you go on.
+
+The steps. refaddr equals hex one four zero zero zero eight eight two zero plus hex two five, which is hex one four zero zero zero eight eight four five. The value equals hex one four zero zero zero one four six zero, minus 4, minus hex one four zero zero zero eight eight four five, which is minus hex seven three e nine.
+
+As a 32-bit two's-complement word, minus hex seven three e nine is hex f f f f eight c one seven, which little-endian is the bytes one seven, eight c, f f, f f. That matches the executable. Correct.
+
+The interpretation. addvec came from the archive, which the linker placed before main in dot text, so the displacement is negative. The field is signed: it reaches plus or minus 2 gibibytes, the small code model's limit.
+
+Checklist for part eight. You should be able to state the two steps of relocation; list the four fields of a relocation entry; state the PC-relative and absolute formulas and explain the addend of minus 4; reproduce CS APP's hex five and hex six zero one zero one eight; recompute the real hex six and hex one b nine b on this machine; solve worked example 5, hex a and hex two two; and explain why worked example 6's displacement is negative and how it is encoded.
+
+Part nine. Executable object files and loading, CS APP sections 7.8 and 7.9.
+
+Executable object files, section 7.8, figure 7.13. The layout, from the start of the file. The ELF header. The segment header table. Then dot init and dot text, then dot ro data: together these form the read-only code segment, with permissions read and execute. Then dot data and dot b s s: the data segment, read and write. Then dot sym tab, dot debug and the like, and finally the section header table: these are not loaded.
+
+Five points. The file is fully linked: no relocation sections are needed any more, for a static executable that is not position-independent. The ELF header also records the entry point: the address of the first instruction to run. Sections are for the linker; segments, described by the program headers, are for the loader: contiguous chunks mapped with one set of permissions. Dot init holds a function called init, with a leading underscore, which the start-up code calls. And the alignment rule: the virtual address modulo the alignment equals the file offset modulo the alignment, so file pages map straight onto memory pages.
+
+The program header table and the size of dot b s s. Quoted from CS APP figure 7.14, Linux, not generated here. Two loadable segments.
+
+The read-only code segment: file offset zero, virtual address hex four zero zero zero zero zero, the same physical address, alignment 2 to the 21; file size hex six nine c, memory size hex six nine c; flags read and execute.
+
+The read-write data segment: file offset hex d f eight, virtual address hex six zero zero d f eight, alignment 2 to the 21; file size hex two two eight, memory size hex two three zero; flags read and write.
+
+CS APP Homework 7.11, list L 07 question 9. The data segment occupies hex two three zero bytes in memory, but only the first hex two two eight come from the file. Why?
+
+Pause here and answer before you go on.
+
+The answer. The segment is dot data followed by dot b s s. Dot b s s has no file bytes; the loader zero-fills it. Hex two three zero minus hex two two eight is 8 bytes of dot b s s.
+
+The check on this machine, with a static array of chars of 2 to the 20 bytes, one mebibyte. Zero-initialised, the executable bss dot exe is 122,571 bytes, and its dot b s s has size hex one zero zero one a zero with only the allocate flag. Give it one non-zero initialiser, the first element equal to 1, and the executable bssd dot exe is 1,171,147 bytes: the mebibyte moved into dot data. Real output.
+
+Loading, section 7.9: the run-time memory image, after CS APP figure 7.15, with gaps and address randomisation not shown, not to scale.
+
+From the top of the address space down. Kernel memory, invisible to user code. The user stack, created at run time, starting just below 2 to the 48 minus 1 and growing down. A gap, with the stack growing down into it and the heap growing up into it. The memory-mapped region for shared libraries. The run-time heap, which malloc manages. The read-write segment, dot data and dot b s s. And at the bottom, at hex four zero zero zero zero zero, the read-execute segment: dot init, dot text, dot ro data. Only those last two segments come from the file.
+
+Three points. The shell calls execve. The loader maps the segments, and pages are loaded on demand, the subject of class 10; it zero-fills dot b s s; it sets up the stack with the argument count, the argument vector and the environment pointer, a r g c, a r g v and e n v p; and it jumps to the entry point.
+
+The entry point is the function start, with a leading underscore, from the start-up object c r t 1 dot o. It calls libc start main, with two leading underscores, which initialises the environment, including running C plus plus global constructors, calls main, and passes main's return value to exit.
+
+With address space layout randomisation, A S L R, the stack, the heap and the shared-library region move on every run; their relative order stays the same.
+
+Loading on this machine: P E headers and the entry point. The real objdump private-header listing of the static executable prog s, abridged. The magic is hex two zero b, meaning P E 32 plus, the 64-bit form. The address of the entry point is hex one four zero zero. The image base is hex one four zero zero zero zero zero zero zero. The section alignment is hex one zero zero zero, the file alignment hex two zero zero. The DLL characteristics value is hex one six zero, which decodes as three flags: high-entropy virtual addresses, dynamic base, and N X compatible. And nm finds mainCRTStartup, said main C R T startup, at hex one four zero zero zero one four zero zero.
+
+Three readings. The entry's relative address, hex one four zero zero, plus the image base gives hex one four zero zero zero one four zero zero, which is main C R T startup: MinGW's equivalent of start. It copies the argument vector, calls main and then exit; and main's first instruction after the prologue, the call to the main hook, runs the global constructors.
+
+The section alignment of hex one zero zero zero means each section starts on its own 4 kibibyte page: dot text at hex one four zero zero zero one zero zero zero, dot data at hex one four zero zero zero nine zero zero zero, and so on. That is the P E form of the segment alignment rule.
+
+Dynamic base means the loader may move the image, for address randomisation, and then applies the base relocations stored in the dot reloc section. N X compatible means data is not executable.
+
+Checklist for part nine. You should be able to list the parts of an executable and say which form the code segment, which the data segment and which are not loaded; distinguish sections from segments; explain the 8-byte gap between file size and memory size in CS APP's data segment; explain why one non-zero initialiser grew the file by a mebibyte; draw the run-time memory image from kernel memory down to hex four zero zero zero zero zero; give the call chain from start to main; and read the entry point off a P E header.

@@ -1,0 +1,255 @@
+Class 11. Processes, Signals and the Shell. File 2 of 4: Part four, descriptors, redirection and pipes; Part five, process groups and job control; Part six, signals; and Part seven, the shell.
+
+Math is spoken, code and shell commands are described as the order of operations and never read, and shell symbols are said by name. Fork, signals and job control are POSIX only: they are described from CS APP, Kerrisk and APUE and run on Linux; the few programs run on this course's Windows machine, with MSYS2 mingw64 GCC 15.2, are quoted exactly as printed, and no timings are quoted.
+
+Part four. Descriptors, redirection and pipes.
+
+This part covers seven frames: the three descriptor tables, the proposition that fork shares open-file entries, dup2 step by step, output redirection, the definition of a pipe and its end-of-file rule, the pipeline ls into wc dash l, and the table of who holds which pipe end.
+
+Four point one. File descriptors: three tables, CS APP section 10.8.
+
+The deck draws three columns. On the left, the descriptor table, one per process, with slots for descriptors 0 to 4. In the middle, the open-file table, shared by all processes. On the right, the v-node table.
+
+The arrows, slot by slot. Descriptors 0, 2 and 3 all point to one open-file entry for the terminal, which holds a file position, flags, and a reference count of 3. Descriptor 1 points to an entry for the file out dot t x t, at position 0, with a reference count of 1. Descriptor 4 points to an entry for a pipe's write end, reference count 1. Each open-file entry in turn points to a v-node: the terminal's inode, out dot t x t's inode, and the pipe buffer.
+
+Two rules follow. The file position lives in the open-file entry, so descriptors that share an entry share the offset. And the open-file entry is freed when its reference count drops to 0, while a descriptor slot is freed when the process closes it.
+
+Four point two. Proposition: fork shares open-file entries.
+
+The deck draws a parent's descriptor table, slots 0 to 3, and a child's, slots 0 to 3. Slot 3 in both points to the same open-file entry, foobar dot t x t, with one position and a reference count of 2.
+
+The proposition. After fork, descriptor d in the child refers to the same open-file entry as descriptor d in the parent, and the entry's reference count is incremented.
+
+Three consequences. A read or a write by one process moves the offset seen by the other; worked example 4 is exactly this. Closing a descriptor in the child does not close the parent's: only the count drops. And a pipe end stays open while any process holds a descriptor for it.
+
+Four point three. dup2 of old descriptor onto new descriptor, step by step.
+
+The deck draws three snapshots. Before: descriptors 0, 1 and 2 point to the terminal, and descriptor 3 points to out dot t x t. After dup2 from 3 onto 1: descriptors 0 and 2 still point to the terminal, but descriptor 1 now points to out dot t x t, and so does descriptor 3. After close of 3: only slots 0, 1 and 2 remain, and slot 1 points to out dot t x t.
+
+The three steps. One: if the new descriptor is open, close it; here the terminal's reference count drops by one. Two: copy the pointer from the old slot into the new slot; the open-file entry's reference count rises. Three: close the old descriptor, if you do not need two names for the file.
+
+Four point four. Redirection: a command with output redirected to out dot t x t.
+
+The order of operations. Fork. In the child: open out dot t x t for writing only, creating it if it is absent and truncating it, with mode octal 0 6 6 6. If the open fails, report it and leave with underscore exit and status 1. Call dup2 from that descriptor onto standard output, descriptor 1; if that fails, report and leave with underscore exit and status 1. Close the original descriptor, because descriptor 1 now keeps the file open. Call execvp on the command. If it returns, report and leave with underscore exit and status 127.
+
+Three points. The redirection happens in the child, after fork and before exec, so the shell's own descriptor 1 is untouched. The program never knows: it writes to descriptor 1 as always, and that is the whole point of the uniform descriptor interface. And the variants: input redirection, the less-than sign, is the same with read-only mode and descriptor 0; two greater-than redirects descriptor 2; and two greater-than ampersand one is simply dup2 from 1 onto 2. The mode octal 0 6 6 6 is filtered by the umask before the file is created.
+
+Four point five. Pipes: the definition and the end-of-file rule.
+
+pipe takes an array of two ints and creates a one-way kernel buffer. Element 0 is the read end; element 1 is the write end. Bytes written to the write end are read from the read end in order, with no message boundaries. A write to a full pipe blocks. A read from an empty pipe blocks while a writer exists.
+
+The proposition, end of file. A read on the read end returns 0 if and only if the pipe is empty and every descriptor, in every process, that refers to the write end has been closed.
+
+The corollary. A write to a pipe whose read ends are all closed raises SIGPIPE, whose default action is to terminate, or, if that signal is ignored, the write fails with E PIPE.
+
+Four point six. Pipes: ls piped into wc dash l.
+
+The order of operations. Create a pipe; if that fails, report and exit with 1. Fork the first child, which will be ls. In it: dup2 the write end onto standard output; close both pipe ends; exec ls; if exec returns, leave with underscore exit and 127. Fork the second child, which will be wc. In it: dup2 the read end onto standard input; close both pipe ends; exec wc with the argument dash l; if exec returns, leave with underscore exit and 127. Back in the parent: close both pipe ends, the parent too. Then waitpid for the first child and waitpid for the second.
+
+The deck draws ls on top, the kernel pipe buffer in the middle, and wc dash l below. ls's descriptor 1 goes into the pipe's write end; the pipe's read end becomes wc's descriptor 0.
+
+Two points. After the two forks, three processes hold both ends, and each must close what it does not use. Leave one write end open, in the parent or in wc itself, and wc waits forever.
+
+Four point seven. Who holds which pipe end.
+
+The deck tabulates five moments, with what the parent, the ls child and the wc child hold, and the count of references to the write end.
+
+After pipe: the parent holds the read and the write end; neither child exists yet; write-end references, 1.
+
+After both forks: the parent, the ls child and the wc child each hold both ends; write-end references, 3.
+
+After the children have done their dup2 and close: the parent still holds both ends; the ls child holds the write end, as descriptor 1; the wc child holds the read end, as descriptor 0; write-end references, 2.
+
+After the parent closes both: the parent holds nothing; ls holds the write end as descriptor 1; wc holds the read end as descriptor 0; write-end references, 1.
+
+After ls exits: only wc holds anything, the read end as descriptor 0; write-end references, 0, and therefore wc sees end of file.
+
+Two points. The count reaches 0 only if every row closes what it does not use. Forget the parent's close of the write end and the last row stays at 1: wc never prints. That is list L11, question 7, which is APUE exercise 15.1, in-class exercise 3 later. And on Linux, listing the f d directory of a process under the proc file system shows its open descriptors; that is the lab's leak check.
+
+You should be able to draw the three tables and say where the file position lives. You should be able to state what fork does to the open-file entries, and its three consequences. You should be able to perform dup2 in three steps and say what each step does to the reference counts. You should be able to describe output and input redirection in the child, and translate two greater-than ampersand one into a dup2. You should be able to state the pipe's end-of-file rule and its SIGPIPE corollary. And you should be able to build ls into wc dash l in words, and fill in the table of who holds which end.
+
+Part five. Process groups and job control.
+
+This part covers two frames: process groups and job control, and why setpgid is called twice.
+
+Five point one. Process groups and job control.
+
+The deck draws a shell, with process group ID 20. It has two jobs. The pipeline ls into wc is in process group 32, in the foreground. sleep 100 with a trailing ampersand is in process group 40, in the background. The terminal records that its foreground process group is 32, and when you press Control C it sends SIGINT to group 32.
+
+Three rules. Every pipeline is a job, and a job is one process group. A session holds the shell and all its jobs, attached to one controlling terminal.
+
+The terminal driver sends SIGINT, from Control C, and SIGTSTP, from Control Z, to the foreground group only. tcsetpgrp chooses which group is in the foreground.
+
+A background job that reads from the terminal gets SIGTTIN. And kill with a negative process group ID sends a signal to a whole group.
+
+Five point two. Why setpgid is called twice.
+
+The order of operations. Fork. In the child: call setpgid with 0 and 0, which means "make my process group ID equal to my own process ID"; then the redirections and unblocking of signals; then execvp, and underscore exit with 127 if it returns. In the parent: call setpgid with the child's process ID and the same process ID, the same request made from the other side.
+
+Why both. If only the child made the call, the parent might send SIGINT to group pid, or call tcsetpgrp on it, before the group exists. If only the parent made the call, the child might exec and read the terminal while still in the shell's group. Both make the same request, so whichever runs first wins and the other is harmless. The deck cites Kerrisk's The Linux Programming Interface, chapter 34, and this unit's rules file.
+
+For a pipeline, every child joins the group of the first child: setpgid with the child's process ID and the first child's process ID.
+
+You should be able to define a job, a process group and a session, and say which group receives Control C and Control Z. You should be able to name the signal a background reader receives. And you should be able to explain the two-sided setpgid race and why making the call in both processes closes it.
+
+Part six. Signals.
+
+This part covers eleven frames: the delivery mechanism, how a handler interrupts the main flow, the signals a shell must know, the proposition that a handler cannot count events, async-signal safety, the guidelines for safe handlers, writing a safe handler, the classic race, the race as a time line, waiting for a signal without a race, and nonlocal jumps.
+
+Six point one. Signal delivery: the mechanism.
+
+The deck draws a sender, the kernel or a call to kill, setting a bit in the destination's pending vector, for example 0 1 0 0 1 and so on. Below it sits the blocked vector, for example 0 0 0 0 1. Both feed a box that says: on return to user mode, deliver some signal that is pending and not blocked.
+
+Three points. Sent means a bit set in the destination's pending vector. Received means the kernel, about to return to that process in user mode, computes the pending vector AND the complement of the blocked vector, and finds it non-zero. In the example, two bits are pending; the second of them is also blocked, so only the first can be received.
+
+The bit is cleared on receipt. There is one bit per type, so standard signals do not queue.
+
+And SIGKILL and SIGSTOP cannot be caught, blocked or ignored.
+
+Six point two. A handler interrupts the main flow, CS APP figure 8.27.
+
+The deck draws the main flow executing the current instruction. Then, step one, the signal is received; step two, the handler runs; step three, the handler returns; step four, the main flow resumes at the next instruction.
+
+Three points. The handler runs on the process's own stack, between two instructions of the main flow, possibly in the middle of malloc, of printf, or of an update to a linked list.
+
+While a handler for signal k runs, k is blocked; this is implicit blocking. A second k becomes pending. A third is lost.
+
+A slow system call, such as a read from a terminal or a waitpid, may be interrupted and fail with E INTR, unless the handler was installed with the S A restart flag.
+
+Six point three. Signals a shell must know, with their x86-64 Linux numbers.
+
+The deck lists nine, each with its number, its default action and its typical cause.
+
+Signal 2, SIGINT: default terminate; caused by Control C, sent to the foreground group.
+
+Signal 9, SIGKILL: terminate, and it cannot be caught; sent by kill dash 9.
+
+Signal 11, SIGSEGV: terminate and dump core; an invalid memory reference, from class 10.
+
+Signal 13, SIGPIPE: terminate; a write to a pipe with no reader.
+
+Signal 15, SIGTERM: terminate; the polite kill.
+
+Signal 17, SIGCHLD: default ignore; a child stopped or terminated.
+
+Signal 18, SIGCONT: continue; sent by fg and bg.
+
+Signal 19, SIGSTOP: stop, and it cannot be caught; from a debugger, or kill dash STOP.
+
+Signal 20, SIGTSTP: stop; Control Z.
+
+The numbers follow CS APP figure 8.26 and the manual page signal, in section 7. They vary across architectures, so always use the names.
+
+Six point four. Proposition: a handler cannot count events.
+
+The claim. If n signals of one type are sent to a process, the handler runs between 1 and n times, and nothing in the signal mechanism tells it how many were sent.
+
+The derivation, in three steps. One: sending sets a bit, and a bit that is already set stays set, so duplicates merge. Two: during the handler, the type is blocked, so at most one more can wait as pending. Three: so any further signals that arrive while one is pending and one is being handled leave no trace.
+
+Two consequences. Reap in a loop: while waitpid with minus 1 and W no hang returns a positive process ID, keep reaping, because one SIGCHLD may stand for many children. And to count events, use a pipe, writing one byte per event, or some other channel. That is list L11, question 9, and worked example 6.
+
+Six point five. Async-signal safety: why printf in a handler is wrong.
+
+The deck draws the main flow calling printf, which takes the standard output lock and starts editing the buffer. A signal arrives. The handler calls printf again, and the result is either a deadlock on the lock or a corrupt buffer.
+
+The definition. A function is async-signal-safe if it can be called from a handler even when the main flow was interrupted inside it, or inside a related function. It is either reentrant, or it cannot be interrupted by a signal.
+
+printf, malloc and exit keep global state: buffers, heap lists, locks. They are not safe.
+
+write, underscore exit, waitpid, kill and sigprocmask are on the POSIX list, found in the manual page signal-safety, section 7. CS APP's helper functions sio puts and sio putl print using write only.
+
+Six point six. Guidelines for safe handlers, CS APP section 8.5.5.
+
+Six guidelines, numbered G 0 to G 5.
+
+G 0: keep handlers as simple as possible; set a flag and return.
+
+G 1: call only async-signal-safe functions in your handlers.
+
+G 2: save and restore errno.
+
+G 3: protect accesses to shared global data structures by blocking all signals.
+
+G 4: declare global variables volatile.
+
+G 5: declare flags with the type sig atomic t.
+
+The key idea. G 4 stops the compiler from caching the flag in a register; without it, a loop could spin forever on a stale copy. G 5 makes the read and the write of the flag indivisible with respect to the handler.
+
+Six point seven. Writing a safe handler.
+
+A global counter, children done, is declared static, volatile, and of type sig atomic t. The handler for SIGCHLD does this. Ignore the signal number argument. Save errno into a local variable, because waitpid may change errno; that is G 2. Then, while waitpid with minus 1, no status pointer and W no hang returns a positive process ID, increment children done; this reaps all children, because signals do not queue. Finally restore errno.
+
+The install routine: create a sigaction structure filled with zeros. Set its handler field to the handler. Empty its mask, which is the set of extra signals blocked while the handler runs. Set its flags to S A restart, so interrupted slow system calls are restarted. Then call sigaction for SIGCHLD with this structure, and return the result.
+
+Two notes. Incrementing children done, a sig atomic t, is safe here only because the handler is the sole writer, and SIGCHLD is blocked while the handler runs. And prefer sigaction to signal, because signal's semantics differ between systems.
+
+A rules-file variant, mentioned once. The unit rules file shows the same handler, but it sets a flag called child done to 1 inside the reaping loop instead of counting with an increment. The loop, the errno save and restore, and the flag type are the same. This narration follows the deck.
+
+Six point eight. The classic race: the child exits before you record it.
+
+The order of operations, with three numbered steps. Build a signal set holding only SIGCHLD. Step 1: call sigprocmask to block that set, saving the previous mask. Fork. In the child: restore the previous mask with sigprocmask, then execvp, and underscore exit with 127 if it returns. In the parent, step 2: add the job, with the child's process ID, to the job list. Step 3: restore the previous mask.
+
+The bug without step 1, CS APP section 8.5.6. The child runs and exits first. The SIGCHLD handler calls delete job for a process ID that has not been added yet. Then the main flow calls add job for a child that is already dead. The job list holds a ghost forever.
+
+The fix. Block SIGCHLD before fork, step 1; record the job, step 2; then unblock, step 3. A SIGCHLD that arrived in the meantime is pending, and is delivered at step 3. And the child unblocks before exec, because signal masks are inherited across fork and kept across exec.
+
+Six point nine. The race as a time line.
+
+The deck draws three lines: parent, child, and handler. The parent forks, then is not scheduled for a while, and only later calls add job. Meanwhile the child runs from fork to exit. Its exit triggers the handler, which calls delete job. Then the parent's add job runs, and leaves a ghost job.
+
+Two points. The bug needs only this ordering: the child runs to completion before the parent's next instruction. Most runs never hit it. And with SIGCHLD blocked from before fork until after add job, the handler cannot run inside that window, so the only possible order is add job, then delete job.
+
+Six point ten. Waiting for a signal without a race.
+
+Three ways to wait for a foreground job, two wrong and one right.
+
+Wrong, because of a lost wake-up: while the flag fg done is not set, call pause. The signal may land between the test and the call to pause.
+
+Wrong, because it burns a core, although it is correct: while the flag is not set, loop doing nothing.
+
+Right, with SIGCHLD blocked on entry: while the flag is not set, call sigsuspend with the previous mask. sigsuspend atomically unblocks, sleeps, and re-blocks.
+
+Four points. With pause, if the handler runs after the test but before pause, the flag is set and nothing will ever wake the process: it sleeps forever. sigsuspend with the previous mask replaces the mask and sleeps as one step, so the signal cannot slip into the gap; that is CS APP section 8.5.7. The flag fg done is a volatile sig atomic t set by the handler. And the same problem, that check-then-sleep must be atomic, returns with threads in class 14, where condition variables solve it.
+
+Six point eleven. Nonlocal jumps, CS APP section 8.6, run on this machine.
+
+The program, as an order of operations. A global jump buffer called env. A recursive function deep takes n. If n equals 3, it long-jumps to env with the value n, skipping back over four frames. Otherwise, if n is less than 10, it calls deep with n plus 1. main calls setjmp on env and keeps the result. setjmp returns 0 the first time, and n later. If the result is 0, main prints "setjmp returned 0, calling deep(0)", spoken as deep of 0, and calls deep with 0. Otherwise it prints "setjmp returned again:" and the value.
+
+Observed on this course's machine, compiled with GCC 15.2 at optimisation level two with all warnings on, with no warnings. The output had two lines. First: setjmp returned 0, calling deep of 0. Second: setjmp returned again, colon, 3.
+
+Three points. setjmp is called once and returns several times; longjmp never returns. From a handler, use sigsetjmp and siglongjmp, from POSIX, which also restore the signal mask; for example, a shell returning to its prompt on Control C. And no destructors run when you long-jump, so in C plus plus use exceptions instead.
+
+You should be able to describe delivery with the pending and blocked vectors and the moment the kernel checks them. You should be able to say what implicit blocking does to a second and a third signal of the same type, and what S A restart changes. You should be able to give the numbers, defaults and causes of the nine signals, and say why you use names. You should be able to prove, in three steps, that a handler cannot count events. You should be able to define async-signal safety and say why printf fails it. You should be able to recite guidelines G 0 to G 5 and what G 4 and G 5 each buy. You should be able to describe the safe SIGCHLD handler and its installation. You should be able to show the add job and delete job race and its three-step fix. You should be able to say why pause loses a wake-up and sigsuspend does not. And you should be able to explain setjmp and longjmp from the observed output.
+
+Part seven. The shell.
+
+This part covers four frames: a minimal shell's eval routine, the structure of a full shell, the command tree of a sample line, and cost reasoning.
+
+Seven point one. A minimal shell: eval, after CS APP figure 8.24, simplified.
+
+The routine eval takes the command line. Its steps. Copy the command line into a local buffer. Parse it into an argument vector; the parser splits the words, and a trailing ampersand marks the job as background. If there is no command, or if the command is a built-in that was handled, return. Otherwise fork. In the child, which runs the user job: execve the program with the argument vector and the environment; if that returns, print the program name followed by "Command not found", and exit with 0. In the parent: if the job is in the foreground, waitpid on it, reporting an error if waitpid fails. If it is in the background, print the process ID and the command line, and do not wait.
+
+CS APP notes that this shell is flawed: it never reaps background children. Fixing that needs SIGCHLD and the race-free pattern from part six. And the book's child calls exit, where underscore exit is safer.
+
+Seven point two. The structure of a full shell, in the style of s h 61.
+
+The grammar has four levels, from outer to inner. One, a list: conditionals separated by semicolons, or by ampersands, which mean background. Two, a conditional: pipelines joined by double ampersand or double vertical bar. Three, a pipeline: commands joined by the vertical bar. Four, a command: words and redirections.
+
+An example line: a, double ampersand, b piped into c, semicolon, d, ampersand. It runs a; then, if a succeeded, the pipeline b into c; then it starts d in the background.
+
+Five execution rules. A pipeline's status is its last command's status. Double ampersand runs the right side if and only if the left side exited with 0; double vertical bar runs it if and only if the left side exited non-zero. A background conditional runs in its own child, a subshell, so the shell does not block on its double-ampersand chain. cd must run in the shell itself, because a child's chdir dies with the child. And background zombies must be reaped, either with waitpid on minus 1 with W no hang before each prompt, or in a SIGCHLD handler.
+
+Seven point three. The command tree of the example line.
+
+The deck draws the tree. At the root, a list. It has two children. The first is a foreground conditional, ended by the semicolon. It holds a pipeline containing a, and a double-ampersand pipeline containing b and c. The second is a background conditional, ended by the ampersand, holding a pipeline containing d.
+
+Execution walks the tree: lists in order; within a conditional, its pipelines as long as the double-ampersand and double-bar rule allows; and each pipeline forks one process per command, joined by pipes.
+
+Seven point four. Cost reasoning.
+
+Five points. fork copies page tables and kernel structures, not data pages, because of copy-on-write, so its cost grows with the parent's mapped memory. exec discards the address space and maps the new binary; the real cost appears later, as page faults while the program touches its code and data. Context switches and signal delivery each cross into the kernel and disturb the caches and the TLB. Pipes copy every byte twice, from the writer into the kernel buffer and from the buffer into the reader, and they block on a full buffer. And posix spawn and vfork skip the page-table copy for the fork-then-exec case.
+
+The key idea: no timings here. Measure fork, exec and wait round trips yourself on Linux, for a small and a large parent, as part ten describes.
+
+You should be able to walk eval and name its flaw. You should be able to state the four grammar levels and the five execution rules, including why cd is a built-in. You should be able to draw the command tree of the example line and say how execution walks it. And you should be able to say where the cost of fork, exec, context switches and pipes comes from, without quoting any time.

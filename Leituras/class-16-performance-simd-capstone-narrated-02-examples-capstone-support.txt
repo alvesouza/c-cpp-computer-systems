@@ -1,0 +1,409 @@
+Class 16, Capstone: performance engineering and SIMD. Narrated part 2 of 2: matrix multiply and the capstone loop, the five worked examples, threats to valid measurements, pitfalls, in-class exercises, and the support parts.
+
+This part assumes part 1: cycles per element, the latency and throughput bounds, Amdahl's law, the roofline, and the sum1 and sum4 reductions. Math is spoken in words; code and assembly are described as the order of operations, never read. Measured numbers are from this course's machine, the Intel Core i7-9750H, with GCC 15.2, unless a book is named.
+
+Part seven. Matrix multiply, Bentley's rules, and the capstone.
+
+Seven point one. Matrix multiply: the MIT 6.172 lecture 1 progression. Six steps.
+
+One: the naive triple loop in the order i, j, k. Matrix B is walked by column, with stride n. Two: interchange the loops to the order i, k, j, so that every inner access has stride 1; CS:APP section 6.6.2 compares all six orders. Three: compiler flags, optimisation level three and march native. Four: parallelize the outer loop, from classes 14 and 15. Five: tile for the caches, from class 08. Six: vectorize the micro-kernel, this class.
+
+The deck's picture shows matrix B as a grid. An arrow running down a column is the i, j, k walk; an arrow running across a row is the i, k, j walk; and a shaded small square is a tile, reused while it sits in cache.
+
+The lecture reports each step's speedup on its machine. Reproduce the steps and record your own ratios; that is lab task 1.
+
+Seven point two. Bentley's rules and bit hacks, from MIT 6.172 lectures 2 and 3.
+
+Bentley's rules come in four families. Data structures: packing, encoding, augmentation, precomputation, caching and sparsity. Logic: constant folding, common subexpressions, short-circuiting, and ordering tests. Loops: hoisting, sentinels, unrolling, fusion, and eliminating wasted iterations. Functions: inlining, tail-recursion elimination, and coarsening recursion.
+
+The deck shows three bit hacks. A branchless minimum of two ints x and y: compute x exclusive-or y; and it with the negation of the comparison x less than y, which is all ones when x is smaller and zero otherwise; then exclusive-or that with y. When x is smaller you get y exclusive-or x exclusive-or y, which is x; otherwise you get y. Second, a test whether x is a power of two: x must be nonzero, and x and-ed with x minus 1 must be zero, because subtracting 1 clears the lowest set bit and sets the bits below it. Third, counting set bits with GCC's built-in popcount.
+
+And the warning: check that a hack beats what the compiler already emits, which is often a conditional move or a single instruction.
+
+Seven point three. The capstone: re-profile your own systems.
+
+For your allocator, from class 09: is the time spent in find fit? That is a search problem, solved by segregated lists. Count cache misses per operation, because free-list walks are pointer chases. And report throughput against utilization, before and after each change.
+
+For io61, from class 12: use strace with the count option to see how many system calls each test makes. Use perf stat to see whether the remaining time is copying, which is memory-bound, or per-byte logic. And ask whether larger cache slots, or mmap, move the ratio against stdio.
+
+For each one: state the bottleneck with evidence, a counter, a profile line or a roofline position. Make one change. Re-measure. Keep a table of ratios against the baseline.
+
+The key idea: the loop is measure, find the bottleneck, change one thing, measure again. Optimizing without the first step is guessing.
+
+Checklist for part seven. You should be able to list the six steps of the matrix-multiply progression and what each exploits. You should be able to name Bentley's four families with examples, and explain the branchless minimum and the power-of-two test. And you should be able to state the capstone loop and what to measure for the allocator and for io61.
+
+Part eight. Worked examples.
+
+Worked example 1. Which version is fastest? CS:APP third edition, practice problem 5.2, page 540, list L16 question 1; the answer is on page 609.
+
+The setting, in summary: three variants of one function have run times, in clock cycles, approximated as follows. Version 1: 60 plus 35 n. Version 2: 136 plus 4 n. Version 3: 157 plus 1.25 n. The question: for what values of n is each version the fastest of the three, remembering that n is always an integer?
+
+Pause here and work it out before you go on.
+
+The steps. First, the pairwise crossings. Version 1 beats version 2 when 31 n is less than 76, that is, n less than 2.45. Version 1 beats version 3 when 33.75 n is less than 97, that is, n less than 2.87. Version 2 beats version 3 when 2.75 n is less than 21, that is, n less than 7.64.
+
+Second, restrict to integers. Version 1 wins for n at most 2. For n from 3 to 7, version 2 beats both others. For n at least 8, version 3.
+
+Third, spot checks. At n equal to 2, version 1 takes 130 and version 2 takes 144. At n equal to 7, version 2 takes 164 and version 3 takes 165.75. At n equal to 8, version 3 takes 167 and version 2 takes 168.
+
+The answer: version 1 for n up to 2, version 2 for n from 3 to 7, version 3 for n of 8 or more. This agrees with the book, and the course's checker script verifies it for every n below 10,000.
+
+The interpretation: for large n only the slope, the CPE, matters. That is why CS:APP chapter 5 optimizes CPE.
+
+Worked example 2. Direct evaluation versus Horner's method. CS:APP third edition, practice problems 5.5 and 5.6, pages 566 to 567, list L16 question 3; the answers are on page 611.
+
+The two functions. Poly evaluates a polynomial with coefficients a, at a point x, of a given degree. It starts the result at a zero and a running power, x p w r, at x. Then, for i from 1 up to the degree, it adds a i times the running power into the result, and multiplies the running power by x. Polyh applies Horner's method: it starts the result at the top coefficient, a of degree, and, for i from degree minus 1 down to zero, sets the result to a i plus x times the result.
+
+The questions: for degree n, how many additions and how many multiplications does each perform? On the book's reference machine, with the latencies of figure 5.12, the CPE is measured at 5.00 for poly and 8.00 for polyh. Explain how each CPE arises from the data dependencies, and explain how poly can run faster even though it does more operations.
+
+Pause here and answer before you go on.
+
+The two data-flow graphs. In poly there are two chains. The running-power chain multiplies by x each iteration, so it costs one multiply latency per iteration. The product a i times the power hangs off that chain but feeds no later power. The result chain has one add per iteration. In polyh there is one chain: the multiply needs the previous result, and the add needs the product. Both are on the same chain.
+
+The answers. Problem 5.5 part A: poly does 2 n multiplications and n additions. Problem 5.6 part A: polyh does n of each. Problem 5.5 part B: there are two loop-carried chains, the power with multiply latency 5 and the result with add latency 3; the slower one sets the CPE, the maximum of 5 and 3, which is 5. Problem 5.6 part B: one chain through a multiply and an add, so the CPE is 5 plus 3, which is 8. Problem 5.6 part C: poly has only one operation per iteration on its critical path; its other work overlaps on the pipelined units.
+
+On this machine, where floating-point add and multiply both have latency 4, the bounds are 4 and 8. The course's program cpe bounds measured poly close to 4 and polyh close to 8 core cycles per element, in list L16, question 3, over two runs; the numbers vary from run to run, but the 2 to 1 ratio holds.
+
+The interpretation: the operation count is not the cost; the critical path is.
+
+Worked example 3. Five associations of one product. CS:APP third edition, practice problem 5.8, pages 581 to 582, list L16 question 4; the answer is on page 612.
+
+The function aprod takes an array and its length and starts a product r at 1. Its main loop takes three elements at a time, x, y and z, and multiplies them into r; a tail loop multiplies in any leftovers. The book gives five ways to parenthesize the product of r, x, y and z. A1: r times x, times y, times z, left to right. A2: r times the product x y, then times z. A3: r times the product of x y and z. A4: r times x times the product y z, with y z computed first. A5: r times x, multiplied by the product y z.
+
+The question: on a machine where floating-point multiplication has latency 5, find the lower bound on the CPE set by the data dependencies of the multiplication. The book's hint: draw how r is computed on each iteration.
+
+Pause here and answer before you go on.
+
+The method. Let P be the number of multiplications on the path from the old r to the new r. Products that do not involve r can start as soon as x, y and z are loaded, overlapping the previous iteration. So the bound is 5 P cycles per iteration of 3 elements, and the CPE is at least 5 P over 3.
+
+Now each association. A1, r x, then y, then z: P is 3, bound 5.00. A2, r times x y, then z: P is 2, bound 3.33. A3, r times the product x y z: P is 1, bound 1.67. A4, r times x times y z, all computed apart from r: P is 1, bound 1.67. A5, r x, times y z: P is 2, bound 3.33.
+
+The answer: 5.00, 3.33, 1.67, 1.67 and 3.33, which agrees with the book.
+
+On this machine, with latency 4, the bounds become 4, 2.67, 1.33, 1.33 and 2.67. The program cpe bounds, compiled at optimisation level one, measured the same grouping: A3 and A4 fastest, A2 and A5 in the middle, A1 slowest, in the list's runs and again for this deck. GCC did not re-associate any of them, because without fast-math it may not; the parentheses alone set the speed. And in one of the list's runs, A1 came out slightly below its bound, because that run's time-stamp-to-core calibration was off. One timing is not a measurement.
+
+The key idea: reassociation, CS:APP section 5.9.2, shortens the critical path without adding accumulators, and, for floating point, changes the rounding.
+
+Worked example 4. A roofline for an FDTD kernel. Hennessy and Patterson, sixth edition, exercise 4.12, pages 362 to 363, list L16 question 10; the solution is in the manual.
+
+The kernel, described. Three nested loops over x, y and z, each stopping one short of its dimension. It computes a flat index from x, y and z. When both y and x are positive, it reads a material code from the I D x array at that index. It computes d H 1 as the difference between H z at the index and H z one row back in y, divided by d y of y. It computes d H 2 as the difference between H y at the index and H y one step back in z, divided by d z of z. Then it sets E x at the index to C a of the material times E x, plus C b of the material times the difference d H 2 minus d H 1.
+
+The book states that all those arrays are single-precision floats, and I D x is unsigned int. It asks four things: a, the arithmetic intensity; b, whether the kernel is amenable to vector or SIMD execution, and why; c, with 30 gigabytes per second of memory bandwidth, whether it is memory-bound or compute-bound; d, a roofline model for a processor with a peak of 85 gigaflops per second.
+
+Pause here and answer before you go on.
+
+The steps. Part a. Per inner iteration, assuming no cache reuse: 10 four-byte loads, namely I D x, H z twice, d y, H y twice, d z, C a, C b and E x, plus 1 store, for 44 bytes. The flops: 2 subtractions and 2 divisions for the two differences, 1 subtraction between them, 2 multiplications and 1 addition, for 8 in total. I equals 8 over 44, about 0.18 flops per byte.
+
+Part b. Yes, along z. H z, H y, E x, I D x and d z are unit-stride in z. d y of y and the if test are invariant in z. There is no loop-carried dependence. The look-ups C a of the material and C b of the material need gathers.
+
+Part c. P is at most 30 times 8 over 44, about 5.45 gigaflops per second: memory-bound.
+
+Part d. P equals the minimum of 85 and 30 times I, in gigaflops per second. The ridge is at 85 over 30, about 2.83 flops per byte.
+
+The deck draws this on log-log axes, with points computed from the problem's numbers. The memory slope rises from 3 gigaflops per second at an intensity of 0.1 to the ridge at 2.83, where it meets the flat compute roof at 85. FDTD sits at an intensity of about 0.18 and a performance of about 5.45.
+
+The interpretation. The kernel reaches at most about 6 per cent of peak. SIMD alone cannot help. Reusing H z and H y across neighbouring y and x, by tiling, raises I.
+
+And the manual. It agrees on parts a to c, but gives the ridge as 85 divided by 4, which is 21.25: it divided by the word size instead of the bandwidth. The ridge is peak divided by bandwidth. This is the error list L16, question 10, points out.
+
+Worked example 5. A dot product against its bounds. This is an original exercise, list L16 question 12, built on the unit rules file, CS:APP section 5.9, and Fog's manual 3, table 11.1. The target is the Intel Core i7-9750H, Skylake family: floating-point add, multiply and fused multiply-add with latency 4 on two ports, and two load ports.
+
+The function dot scalar takes x, y and n and returns the sum over i below n of x i times y i, with one accumulator.
+
+Three questions. Part a: write dot avx2, with four 256-bit accumulators updated by fused multiply-add, 32 elements per iteration, a lane reduction, and a scalar tail. Part b: give the lower bound in cycles per element for one, dot scalar; two, four scalar accumulators; three, dot avx2; and say which resource sets each. Part c: GCC 15 reports "loop vectorized using 32 byte vectors" for dot scalar. Is it as fast as dot avx2?
+
+Pause here and answer before you go on.
+
+Part a, the routine in words. Set four vector accumulators to zero. While at least 32 elements remain: for each of the four accumulators, load eight floats of x and eight of y, and fused-multiply-add them into that accumulator; advance by 32. After the loop, add the four accumulators together lane by lane, then sum the eight lanes into one float. Finally, a scalar loop adds the remaining products.
+
+Part b, the bounds. One accumulator: every add waits for the previous one, so the latency bound is 4 CPE. Four scalar accumulators: per element there are 2 loads, 1 multiply and 1 add. The loads, 2 on 2 ports, take 1 cycle. The floating-point operations, 2 on 2 ports, take 1 cycle. Latency, 4 divided by 4 chains, gives 1. So the bound is 1 CPE. Dot avx2: per 32 elements there are 8 vector loads, which on 2 ports take 4 cycles; 4 fused multiply-adds, which on 2 ports take 2 cycles; and each chain has one fused multiply-add of latency 4, taking 4 cycles. The bound is 4 over 32, which is 0.125 CPE, set by the loads and equally by the FMA latency.
+
+Part c: no. Without permission to reassociate, the reduction stays in source order, the same fold-left pattern as sum1: the products are vectorized, but the adds are still one chain, at about 4 CPE.
+
+Measured here. The course's program dot avx2 dot c, compiled at optimisation level two with tree vectorization turned off and AVX2 and FMA enabled, with n equal to 4099, taking the best of 20,001 runs, on this machine. All three results were within 10 to the minus 3 of a long double reference, and each was slightly different, because the summation order differs. In core cycles per element, the scalar version sat on its bound of 4. The four-accumulator version and the AVX2 version came within about 1.5 times of their bounds. This held in the list's run and in the run for this deck.
+
+The gap to the bound comes from loop overhead, the final lane reduction and the tails, which the bound does not count.
+
+The interpretation: the large factor between scalar and AVX2 comes from two separate effects multiplied together, eight lanes per instruction and a broken dependency chain. Vectorizing without breaking the chain gets only part of it.
+
+Checklist for part eight. You should be able to find the crossover values of n in worked example 1. You should be able to draw the data-flow graphs of poly and polyh and derive CPE 5 and 8, and 4 and 8 on this machine. You should be able to count the multiplications on the r path for each of the five associations. You should be able to compute the FDTD intensity, 8 over 44, its bound of 5.45, and the correct ridge, 2.83, and say what the manual got wrong. And you should be able to derive the three dot-product bounds, 4, 1 and 0.125.
+
+Part nine. Threats to valid measurements, and verifying an optimization.
+
+The deck gives seven threats, each with its control.
+
+Dead-code elimination: use every result, with do not optimize, or print a checksum.
+
+Frequency scaling, turbo and thermal effects: use a fixed governor where possible, calibrate the time-stamp counter to core cycles, and report cycles, not only seconds.
+
+Cache and page state: do a warm-up run, state whether you measured cold or warm, and size the inputs like the real workload.
+
+Interrupts and other processes: a quiet machine, a pinned thread, many repetitions, and the median or the best.
+
+Code and data alignment: vary the alignment or the input sizes, and distrust single-digit-per-cent differences.
+
+Debug builds: benchmark at the optimization level you ship, two or three.
+
+Language mode and instruction-set flags: record the standard, march or the AVX2 flag, fast-math, and fp-contract.
+
+Verifying an optimization: correctness first. Same answer: compare every optimized version with the baseline on many inputs, exactly for integers and with a stated tolerance for floating point, because of reassociation and FMA. Edge sizes: n equal to 0 and 1, and one less and one more than the vector width and the unroll factor, which exercises the tails. Sanitizers on the slow build: the address and undefined-behaviour sanitizers catch out-of-bounds tails and misaligned loads. That is on Linux; on this machine only the undefined-behaviour sanitizer in trap mode builds. Then measure: the speedup ratio, the spread, the conditions, and the counter that explains it, such as IPC, branch misses or cache misses.
+
+The key idea: a faster wrong answer is not an optimization. The L16 programs print a correctness line, such as "identical output: yes", "failures: 0", or "all within 1 e minus 3", before any timing.
+
+Checklist for part nine. You should be able to name the seven threats and the control for each, and the four steps of verifying an optimization.
+
+Part ten. The pitfalls, as the deck lists them.
+
+Measuring. Benchmarking at optimisation level zero, or letting the optimizer delete the benchmarked work. One run, no spread, no conditions. Micro-benchmarks that fit in the level-one cache while the real input does not, or the reverse. Trusting the time-stamp counter as core cycles without calibration. And optimizing the wrong thing: code that takes 2 per cent of the profile can give at most 2 per cent.
+
+Compiling. Assuming optimisation level three vectorized a loop without reading the report, and believing the report without reading the assembly, as with sum1. Fast-math everywhere: it also assumes there are no NaNs and no infinities. March-native binaries run on another machine: illegal instruction. Forgetting the language mode: C 17 and GNU 17 emitted different instructions for the same saxpy. And assumptions about long: it is 4 bytes on Windows, which is why the loop counters in the listings use 32-bit e-d-x registers.
+
+SIMD and the roofline. Missing SIMD tails, and unchecked ISA support. The aligned load intrinsic on unaligned data: a fault; use the unaligned load or alignas 32. Ignoring the roofline: vectorizing a memory-bound loop and expecting eight times. One vector accumulator: vectorized, but still latency-bound. And hand-tuning what the compiler already does, which makes the code harder to read for no gain.
+
+The deck's warning: speedups do not transfer between machines. A ratio from a lecture, a blog or this course is a hypothesis to test on your CPU.
+
+Part eleven. In-class exercises.
+
+Exercise 1. A function takes 30 per cent of a program's run time. You make it 10 times faster. Part a: what is the overall speedup? Part b: what if you made it infinitely fast? Part c: how much faster must the rest become to reach an overall speedup of 2, keeping the 10 times?
+
+Pause here and answer before you go on.
+
+The answer. Part a: S equals 1 divided by 0.7 plus 0.3 over 10, which is 1 divided by 0.73, about 1.37. Part b: 1 divided by 0.7, about 1.43. Part c: you need 0.7 over k, plus 0.03, to equal 0.5. So 0.7 over k equals 0.47, and k is about 1.49: the other 70 per cent must become about 1.49 times faster. Profile first: the 70 per cent you did not touch decides the outcome.
+
+Exercise 2. CS:APP practice problem 5.3, list L16 question 2. The book defines four small functions, min, max, incr, which adds a value through a pointer, and square. Three code fragments use them in a loop that sums squares over the range between x and y. Fragment A calls min in the loop's initializer, max in the loop test, and incr in the step. Fragment B counts down: it calls max in the initializer, min in the test, and incr with minus one in the step. Fragment C calls min and max once each before the loop, stores them in low and high, and then loops from low to high with incr. With x equal to 10 and y equal to 100, how many times is each of the four functions called in each fragment?
+
+Pause here and answer before you go on.
+
+The answer. Fragment A: min once, max 91 times, incr 90 times, square 90 times. Fragment B: min 91 times, max once, incr 90, square 90. Fragment C: min once, max once, incr 90, square 90. The loop test runs 91 times, 90 true and 1 false, and the initializer once. This agrees with the book. The course's program pp5 3 calls dot c, compiled at optimisation level zero, counted the calls and printed exactly those figures for A, B and C, with the same total t in all three. Fragment C is the hand-hoisted version: what the compiler cannot do when min and max are opaque.
+
+Exercise 3. Part a: how many floats fit in a y-m-m register, and how many doubles? Part b: what does the intrinsic for packed single-precision fused multiply-add, with arguments a, b and c, compute, and how does its rounding differ from a times b plus c written with separate instructions? Part c: a loop is reported "vectorized using 32 byte vectors". Name two things to check before claiming an eight-times speedup.
+
+Pause here and answer before you go on.
+
+The answer. Part a: 256 bits, so 8 floats or 4 doubles. Part b: lane by lane, a i times b i plus c i, with a single rounding at the end; a separate multiply and add round twice, so the results can differ in the last bit. Part c: whether the critical path is still scalar, a fold-left reduction as with sum1; and whether the loop is memory-bound, by the roofline. Plus the tails, and the share of the run time the loop represents, by Amdahl's law.
+
+Exercise 4. Two functions. Add to takes a pointer to int a, a pointer to const int b, and a count n, and adds b of zero to every element of a. Add to r is the same, but both pointers are declared restrict. What may the compiler do in each version, and what is the caller's obligation in the second?
+
+Pause here and answer before you go on.
+
+The answer. In add to, b may point into a, so a store to a i may change b of zero. The compiler must reload b of zero every iteration, or version the loop with a run-time overlap check, as GCC did for scale. In add to r, restrict promises no overlap, so b of zero can be loaded once, kept in a register, broadcast to a vector, and the loop vectorized without a check. The caller's obligation: a and b must not access overlapping objects during the call. Calling add to r with v and v plus 3, with n greater than 3, is undefined behaviour.
+
+Wrap-up: the lab, the readings, and the course.
+
+Lab 16, in the folder lab 16 performance SIMD capstone. Four tasks. A matrix-multiply progression on n by n doubles: naive i, j, k, then i, k, j, then optimisation level three, then blocking, then a vectorized inner loop, then threads. MIT 6.172 homework 2, profiling with perf; homework 3, making the missed loops vectorize; and project 1, bit hacks. Reductions: sum1 versus sum4 versus AVX2, with CPE against the latency and throughput bounds. And the capstone: re-profile your lab 09 allocator and your lab 12 io61.
+
+The measurable output: the speedup of every matrix-multiply version over the naive baseline at a stated n, as the median of 10, and gigaflops per second, computed as 2 n cubed divided by the time. The homework 3 loops reported as vectorized. The project 1 tests passing. Measured CPE against the bound, and the relative difference between sum1 and sum4. Record the CPU, the instruction set, the compiler and the frequency policy. The deliverable: code, perf outputs, and a results file.
+
+The summary of the class, in five statements. Measure first, with repetitions, spread and conditions; profile to find what dominates; Amdahl bounds the gain. Compilers cannot assume no aliasing, cannot reassociate floating point, and cannot see through opaque calls; the fixes are restrict, hoisting, accumulators, and fast-math used knowingly. A loop runs at the larger of its latency, throughput and bandwidth bounds; data-flow graphs find the critical path; L times C accumulators reach throughput. SIMD multiplies width; reports and assembly tell you what you actually got; intrinsics need tails, alignment and dispatch. And the roofline says whether arithmetic or memory is the ceiling.
+
+The course wrap-up: from the machine up. Classes 01 to 03: the toolchain, bits, memory and undefined behaviour. Class 04: the C plus plus object model and RAII. Classes 05 to 07: x86-64, procedures, linking. Classes 08 and 09: caches, and writing a malloc. Classes 10 to 12: the kernel, virtual memory, processes, input and output. Class 13: templates and the cost model of the standard library. Classes 14 and 15: threads, the memory model, atomics. Class 16: performance engineering and SIMD.
+
+The deck's final key idea: every class added a layer to one model of the machine. The capstone uses all of them on your own code: measure, explain with the model, change one thing, measure again.
+
+Support part one. Pitfalls, as error and correction.
+
+The error is timing a build at optimisation level zero. The correction is to benchmark at the level you ship, two or three.
+
+The error is a benchmark whose result is unused, so the compiler deletes the work. The correction is to pass every result through do not optimize, or print a checksum.
+
+The error is reporting one run with no spread and no conditions. The correction is many repetitions, the median or the best, the spread, and the machine, compiler, flags, input size and cache state.
+
+The error is reading time-stamp ticks as core cycles. The correction is to calibrate ticks per core cycle with a chain of 1-cycle integer adds before each function.
+
+The error is optimizing code that takes 2 per cent of the profile. The correction is to profile first; Amdahl's law caps the gain at that share.
+
+The error is believing a loop was vectorized because you used optimisation level three. The correction is to read the vectorizer's report, and then the assembly, because a fold-left reduction is reported as vectorized but remains one chain.
+
+The error is turning on fast-math everywhere. The correction is to grant reassociation knowingly, where you accept a different rounding, and to remember that fast-math also assumes no NaNs and no infinities.
+
+The error is running a march-native binary on another machine. The correction is run-time dispatch, or a target attribute on one function.
+
+The error is forgetting the SIMD tail. The correction is a scalar tail loop, tested with n equal to 0, 1, 7, 8 and 9.
+
+The error is the aligned load on unaligned data. The correction is the unaligned load, or alignas 32.
+
+The error is vectorizing a memory-bound loop and expecting eight times. The correction is to compute the arithmetic intensity first and raise it by reuse.
+
+The error is one vector accumulator. The correction is L times C accumulators, eight on this machine for fused multiply-add.
+
+The error is quoting a speedup from a lecture or a blog as fact. The correction is to treat it as a hypothesis and measure it on your CPU.
+
+Support part two. The spoken formula and fact sheet. Pause after each prompt, say the answer, then listen.
+
+CPE. Prompt: the definition. Answer: the slope c one in T of n equals c zero plus c one times n, in cycles.
+
+Latency bound. Answer: CPE at least the latency of the loop-carried chain, divided by the elements per iteration.
+
+Throughput bound. Answer: CPE at least k times the issue time, divided by C times the elements per iteration, for k operations of one kind per iteration.
+
+Amdahl's law. Answer: S equals 1 divided by the quantity 1 minus alpha, plus alpha over k. With alpha 0.3 and k 10, about 1.37; with k infinite, 1 over 0.7, about 1.43.
+
+Accumulators. Answer: k at least L times C. Haswell floating-point add: 3. This machine, floating-point add or fused multiply-add: latency 4 on 2 ports, so 8.
+
+Roofline. Answer: P equals the minimum of pi and beta times I. The ridge, I star, equals pi divided by beta.
+
+Saxpy intensity. Answer: 2 flops per 12 bytes, one sixth of a flop per byte. Float dot product: 2 flops per 8 bytes, one quarter.
+
+FDTD. Answer: 8 flops per 44 bytes, about 0.18; at 30 gigabytes per second, at most about 5.45 gigaflops per second; ridge at 85 over 30, about 2.83; about 6 per cent of peak.
+
+Haswell figures, CS:APP figure 5.12. Answer: integer add latency 1, capacity 4; integer multiply latency 3, capacity 1; floating-point add latency 3, capacity 1; floating-point multiply latency 5, capacity 2; all with issue time 1.
+
+Poly and Horner. Answer: on Haswell, CPE 5 and 8; on this machine, bounds 4 and 8.
+
+The five associations. Answer: with latency 5, bounds 5.00, 3.33, 1.67, 1.67, 3.33; with latency 4, bounds 4, 2.67, 1.33, 1.33, 2.67.
+
+Dot product bounds on this machine. Answer: 4 CPE for one accumulator, 1 for four scalar accumulators, 0.125 for the AVX2 version with four vector accumulators.
+
+The fpsum run. Answer: sum1 600.85083800778193, sum4 600.85083800779159, relative difference minus 1.61 times 10 to the minus 14.
+
+Register widths. Answer: SSE 128 bits, four floats; AVX2 256 bits, eight floats or four doubles; AVX-512 512 bits. This machine has AVX2 and FMA, not AVX-512.
+
+Support part three. Implementation routines, described.
+
+Routine one, the median timer. Take a callable and a repetition count. Call it once to warm up. Then, for each repetition, read the steady clock, call, read again, and store the difference. Select the middle element with nth element and return it. The trap: forgetting to keep the result alive, so the work is deleted.
+
+Routine two, CPE with the time-stamp counter. Calibrate ticks per core cycle with a long chain of dependent integer adds. Read the counter before and after a run over n elements; divide the ticks by n; repeat many times and keep the best; divide by the calibration. The trap: a stale calibration, which once put A1 below its own bound.
+
+Routine three, the multi-accumulator reduction. Start k accumulators at zero; in the main loop add k consecutive elements into the k accumulators; finish the leftovers in a tail loop; combine the accumulators pairwise at the end. The trap: expecting the same floating-point result bit for bit, and forgetting the tail.
+
+Routine four, the intrinsic saxpy. Broadcast a; loop by eight with unaligned loads of x and y, one fused multiply-add, one unaligned store; finish with a scalar tail. The traps: the tail, alignment if you use aligned loads, and calling it on a CPU without AVX2 and FMA.
+
+Routine five, the dot product with four vector accumulators. Zero four vectors; loop by 32, each accumulator taking eight products per iteration by fused multiply-add; add the accumulators; sum the eight lanes; add a scalar tail. The trap: one accumulator, which leaves you on the FMA latency bound.
+
+Routine six, the branchless conditional sum. For each element, turn the comparison into zero or one, negate it into an all-ones or all-zeros mask, and the element with the mask, and add. The trap: using it where the branch is predictable, where it does extra work for nothing.
+
+Routine seven, verifying an optimization. Run baseline and candidate on many inputs, including n equal to 0, 1, and one either side of the vector width and the unroll factor; compare exactly for integers and with a tolerance for floats; print a correctness line; only then time.
+
+Support part four. Reading route and exercises.
+
+The main reading is CS:APP third edition, chapter 5, Optimizing Program Performance, sections 5.1 to 5.15, with section 5.7 on understanding modern processors, 5.8 on loop unrolling, 5.9 on enhancing parallelism, and 5.14 on identifying and eliminating performance bottlenecks. Amdahl's law is section 1.9.1, and the six loop orders of matrix multiply are section 6.6.2.
+
+For latencies and ports: Agner Fog's manuals 1 to 3, on disk, and manual 4, the instruction tables, online.
+
+For architecture: Hennessy and Patterson, sixth edition, chapter 3 on instruction-level parallelism and chapter 4 on data-level parallelism and the roofline, section 4.3.
+
+Also: Stallings, Computer Organization and Architecture, eighth edition, chapters 14, 17 and 18; Kusswurm, Modern X86 Assembly Language Programming, chapters 4 to 16, on AVX, AVX2 and AVX-512; Guntheroth, Optimized C plus plus, chapters 1, 3 and 7; Andrist and Sehr, C plus plus High Performance, second edition, chapters 3 and 14; Zhirkov, Low-Level Programming, chapter 16; Bakhvalov's Performance Analysis and Tuning on Modern CPUs, second edition, free; the MIT 6.172 lectures 1 to 4 and 9 to 10; and the Intel Intrinsics Guide.
+
+Exercises, by address only. CS:APP third edition: practice problem 5.2, page 540, answer on page 609; practice problems 5.5 and 5.6, pages 566 to 567, answers on page 611; practice problem 5.8, pages 581 to 582, answer on page 612; practice problem 5.3, the call-count exercise; and practice problem 5.9, the merge with conditional moves. Hennessy and Patterson sixth edition, exercise 4.12, pages 362 to 363. And list L16: questions 1, 2, 3, 4, 5, 10 and 12, as cited above.
+
+Support part five. Self-test. Answer each question aloud in the pause.
+
+Question 1. Define the latency bound and the throughput bound of a loop. Which one does sum1 hit, and which can sum4 approach?
+
+Pause.
+
+Sum1 hits the latency bound, one add latency per element. Sum4 can approach the throughput bound.
+
+Question 2. Why does GCC not turn sum1 into a parallel vector reduction at optimisation level three without fast-math?
+
+Pause.
+
+Because floating-point addition is not associative; reordering would change the rounding, so GCC keeps the in-order, fold-left chain.
+
+Question 3. What can restrict let the compiler do in a function f taking int pointers a and b and a count n?
+
+Pause.
+
+Assume a and b do not overlap: keep loaded values in registers across stores, and vectorize without a run-time overlap check.
+
+Question 4. When does replacing a branch with a conditional move help, and when does it hurt?
+
+Pause.
+
+It helps when the branch is unpredictable, as on random data. It hurts when the branch predicts well, because the conditional move always does both sides' work.
+
+Question 5. How many floats fit in a y-m-m register, and what does the packed single-precision fused multiply-add intrinsic compute?
+
+Pause.
+
+Eight floats. Lane by lane, a times b plus c, rounded once.
+
+Question 6. A function is 30 per cent of run time and you make it 10 times faster. What is the overall speedup?
+
+Pause.
+
+About 1.37.
+
+Question 7. List four sources of measurement noise and how you control each.
+
+Pause.
+
+Frequency scaling: fixed governor and calibrated cycles. Interrupts and other processes: a quiet machine, pinning, many repetitions, the median. Cache state: a warm-up run and stated conditions. Alignment: vary alignment or sizes and distrust single-digit differences.
+
+Question 8. Where is the ridge point of a processor with 85 gigaflops per second peak and 30 gigabytes per second bandwidth, and what did the manual get wrong?
+
+Pause.
+
+At 85 over 30, about 2.83 flops per byte. The manual divided by the word size, 4, and got 21.25.
+
+Question 9. How many accumulators does a floating-point reduction need on this machine to reach throughput?
+
+Pause.
+
+Latency 4 times 2 ports: 8.
+
+Support part six. Glossary.
+
+CPE: cycles per element, the slope of a loop's cycle count against n.
+
+Latency: cycles from an operation's inputs being ready to its result being available.
+
+Issue time: the minimum gap between two independent operations of one kind on one unit.
+
+Capacity: the number of units that can perform an operation.
+
+Critical path: the longest chain of dependent operations in a data-flow graph; it sets the latency bound.
+
+Out-of-order core: a processor that issues and retires in order but executes each micro-operation as soon as its operands are ready.
+
+Register renaming: mapping architectural registers to physical ones so that only true data dependencies order execution.
+
+Reorder buffer: the structure that retires completed micro-operations in program order.
+
+Arithmetic intensity: floating-point operations per byte moved to or from memory.
+
+Roofline: the bound P equals the minimum of peak compute and bandwidth times intensity.
+
+Ridge point: the intensity where the memory slope meets the compute roof, peak divided by bandwidth.
+
+Amdahl's law: the overall speedup when only a fraction of the time is accelerated.
+
+Memory aliasing: two pointers naming the same object, which forces the compiler to reload after stores.
+
+Restrict: a C qualifier promising that a pointer's object is not accessed through any other pointer during its scope.
+
+Reassociation: changing the grouping of operations; legal for the compiler on integers, not on floating point without permission.
+
+Fast-math: a GCC option that permits reassociation and assumes no NaNs and no infinities.
+
+Fused multiply-add: one instruction computing a times b plus c with a single rounding.
+
+FP contraction: the compiler fusing a multiply and an add into an FMA, controlled by fp-contract; off in ISO C mode, fast in GNU mode.
+
+SIMD: single instruction, multiple data; one instruction operating on several lanes.
+
+Intrinsic: a C function that compiles to one specific machine instruction.
+
+Fold-left reduction: a reduction kept in source order, so it remains one dependency chain even if loads are vectorized.
+
+Conditional move: an instruction that selects a value without branching.
+
+Time-stamp counter: a counter that ticks at a fixed reference rate, not the core clock.
+
+IPC: instructions per cycle.
+
+Top-down method: Yasin's split of pipeline slots into retiring, bad speculation, front-end bound and back-end bound.
+
+Bentley's rules: a catalogue of work-reducing transformations in four families, data structures, logic, loops and functions.
+
+Support part seven. The whole class in five lines.
+
+One: measure first, with repetitions, spread and stated conditions, and let Amdahl's law tell you what is worth speeding up.
+
+Two: the compiler cannot assume no aliasing, cannot reassociate floating point and cannot see through opaque calls; restrict, hoisting and accumulators give it back.
+
+Three: a loop runs at the largest of its latency, throughput and bandwidth bounds, and L times C accumulators break the latency chain.
+
+Four: SIMD multiplies width only if the chain is broken and the loop is not memory-bound; read the report, then the assembly, and mind tails, alignment and dispatch.
+
+Five: the capstone loop is measure, find the bottleneck, change one thing, measure again, on your own machine.

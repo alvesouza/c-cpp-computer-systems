@@ -1,333 +1,677 @@
-Class 14. Concurrency, part one: threads and synchronisation, in C and C plus plus. A narrated listening version.
+Class 14. Concurrency I: threads and synchronization. A narrated listening version.
+
+C and C plus plus through Computer Systems.
 
 How to listen.
 
-This is the listening version of class 14 of the course C and C++ through Computer Systems. It follows the class slides and the unit rules file, with the same examples, re-voiced for the ear.
+This is the listening version of class 14. It is built from the final class 14 slide deck and the unit rules file for class 14, and it carries the same content: every definition, every proof, the real compiler output, every count the course's programs printed, the six worked examples, the pitfalls and the four in-class exercises. Nothing is shown; everything is said.
 
-The body has twelve parts: one, where this class sits and the goals; two, threads, one address space and many control flows; three, creating threads with pthreads and in C plus plus; four, why plus plus counter is not one step, and the definition of a data race; five, a race found and fixed; six, mutexes and what a lock costs; seven, lock granularity; eight, deadlock; nine, condition variables and the bounded buffer; ten, semaphores and reader-writer locks; eleven, byte-range locks and the thread safety of functions; twelve, Amdahl's law. Then pitfalls, a spoken fact sheet, the routines described, the reading route and the lab, a self-test, a glossary, and the whole topic in five lines.
+The body has eleven parts. Part one is the motivation: overlapping waits, lost updates, and bugs that hide. Part two is the formal setup: threads, their lifecycle, data races, critical sections, mutexes, condition variables, semaphores and deadlock. Part three is the mechanism: why an increment is not one step, progress graphs, what a lock costs, and lock granularity. Part four is deadlock and lock ordering. Part five is condition variables and the bounded buffer. Part six is semaphores, reader-writer locks, byte-range locks and thread safety. Part seven is how much threads can buy: speedup, efficiency, Amdahl's law, and cooperative cancellation. Part eight is the six worked examples. Part nine is testing and measuring. Part ten is the pitfalls and misconceptions. Part eleven is the in-class exercises, each read as a question with a pause, then answered.
 
-Code is never read aloud. Section numbers of the main book, Computer Systems: A Programmer's Perspective, third edition, called CS APP, are spoken as "section 12 point 3". Operators are spoken by name, and the increment written with two plus signs before the variable is spoken as "plus plus counter".
+After the body come the support parts: pitfalls as error and correction, a spoken fact sheet, implementation routines described in words, the reading route and exercises, a self-test with pauses, a glossary, and the whole class in five lines.
 
-Part one. Where this sits, and the goals.
+Math is spoken in words. Code and assembly are never read aloud: you will hear what a routine takes, the order of its steps, and the trap that breaks it. Library names are said as words: std thread, std mutex, lock guard, scoped lock, condition variable.
 
-Class 11 ran concurrent processes and met races between signal handlers and the main flow. The previous class, 13, covered templates, the STL, and the atomic counts inside shared pointer. In this class, threads share one address space, and mutexes, condition variables and lock discipline keep shared data consistent. The next class, 15, is what the hardware does underneath: the memory model, atomics, and cache coherence.
+Two scope rules. First, every observed number here was printed by a program run on this course's Windows machine, with the MinGW-w64 toolchain and g plus plus 15.2; the deck states no timings, because they depend on cores, operating system and load, and the lab measures them on your machine. Second, a passing run is evidence, not proof: correctness comes from an argument, and the tools that matter check the definition, not the output. ThreadSanitizer does not link on this machine, so wherever it appears, it is described.
 
-The model courses. Harvard CS 61, Unit 6, Synchronization: CS APP chapter 12, with threads in section 12 point 3 and thread safety in section 12 point 7, the lecture notes, Pset 6, called Flockchain, and Sections 9 and 10. CMU 15-213, with its Concurrent Programming and Synchronization lectures, also on CS APP chapter 12. And a Columbia W4995 bonus lecture: pthreads against std thread, jthread and scoped lock, and condition variables. The rules file also lists Brown CSCI 0300 Project 5A, the Concurrent Store.
+Where this sits. The previous classes this one builds on are class 11, on processes, signals and sigsuspend, and class 13, on templates, RAII containers and shared pointers. This class is about several flows of control in one address space, and the rules for sharing memory between them. The next class, class 15, is the memory model underneath: what "synchronizes" means, atomics, coherence, and lock-free code.
 
-Seven goals. One, describe what threads share and what each thread owns. Two, create and join threads with pthreads and with std thread and std jthread. Three, explain why plus plus counter races, and why a data race is undefined behaviour in C and C plus plus. Four, protect shared state with mutexes, choose lock granularity, and prevent deadlock by lock ordering. Five, use condition variables correctly, with a predicate loop, and build a bounded buffer and a byte-range lock. Six, classify thread-unsafe functions and find races with ThreadSanitizer. Seven, bound parallel speedup with Amdahl's law. The rules file adds C11 threads, detaching threads, and reader-writer locks.
+The model courses: Harvard CS 61, unit 6, Synchronization, with problem set 6, called Flockchain, and sections 9 and 10. Brown CSCI 0300, project 5A, Concurrent Store. And CMU 15-213, the Concurrent Programming and Synchronization lectures, which use CS:APP chapter 12.
 
-Checklist for part one. You should be able to name the seven goals and say how class 11's signal races prepare this one.
+The learning goals. Five. One: create, join and detach threads with pthreads, with C11 threads dot h, and with C plus plus std thread and std jthread. Two: define a data race, and explain why it is undefined behaviour in C11 and C plus plus 11, not just a wrong answer. Three: protect shared state with mutexes, choose a lock granularity, and avoid deadlock by lock ordering or std scoped lock. Four: use condition variables correctly, with a predicate loop and spurious wakeups in mind, to build a bounded buffer. Five: use reader-writer locks and byte-range locks, and detect races with ThreadSanitizer.
 
-Part two. Threads: one address space, many control flows.
+Part one. Motivation.
 
-Picture one process address space. Inside it, a shared region: code, globals, heap, and file descriptors. Below that, three stacks, stack 1, stack 2 and stack 3, and below each, the thread that runs on it. Each thread owns its registers, its program counter and its stack pointer.
+Problem 1: a server that waits for the disk. This comes from Modern Operating Systems, fourth edition, chapter 2, problem 17, which is list L14 question 5. Each request takes 12 milliseconds of processing. One request in three also needs a disk read of 75 milliseconds, during which the thread sleeps.
 
-Four points. Each thread has its own registers, program counter, stack and thread ID; everything else is shared, as CS APP sections 12 point 3 to 12 point 4 describe. Stacks are not protected from each other: a pointer to a local, passed to another thread, is a valid shared reference, and a dangling one once the frame returns. A thread switch within a process does not change page tables, so it is cheaper than a process switch. And threads communicate through memory, not messages. That is fast, and it is why every shared write needs a rule.
+The deck's timeline shows one thread doing 12 milliseconds of work, then sitting idle through a long disk wait, then working again. Below it, many threads: request after request of 12 milliseconds each, packed back to back, while a disk wait overlaps the other requests.
 
-The rules file adds thread-local storage: a variable declared thread local in C plus plus, or with the Thread local keyword in C, has one instance per thread.
+Single-threaded, the mean time per request is two thirds times 12, plus one third times 87, which is 37 milliseconds, so about 27 requests per second. Multithreaded, the waits overlap, and the CPU becomes the limit at 12 milliseconds per request, so about 83 requests per second. Threads pay off even on one core: they overlap waiting with work.
 
-Checklist for part two. You should be able to sort globals, heap, a local variable, registers, open descriptors and another thread's stack into shared and private, and explain why a pointer to a local can dangle.
+Problem 2: two threads, one counter. Real output on this machine.
 
-Part three. Creating threads: pthreads and C plus plus.
+Two std threads each add 1 to three counters a million times: a plain variable, which is a data race; one protected by a std mutex; and one std atomic. Compiled with g plus plus 15.2 at optimisation level one, three runs. The expected total is 2,000,000. First run: plain 1,999,942, mutex 2,000,000, atomic 2,000,000. Second run: plain 1,999,654, mutex and atomic 2,000,000. Third run: plain 1,999,871, mutex and atomic 2,000,000.
 
-The C version. A worker function takes a void pointer argument, casts it to an int pointer, reads the id, prints a hello with the id, and returns null. In main, the program declares a pthread handle t and an int id set to 1; the comment warns that id must outlive the thread, because the thread reads it through a pointer. It calls pthread create with the handle, default attributes, the worker, and the address of id, and aborts if the call returns non-zero. Then it calls pthread join on t, which reaps the thread, like waitpid does for a child process.
+So the plain counter lost 58, 346 and 129 updates: a different number in each run.
 
-The C plus plus version. main constructs a std thread t that runs work with the argument 1; the arguments are copied into the thread. Then it calls t dot join. The comment: if you forget both join and detach, the destructor calls std terminate. Then it constructs a std jthread running a lambda that calls work with 2. At the closing brace of main, the jthread joins itself.
+With only the racy increment in the loop, in the program race2, three runs printed plain counts of 2,000,000, then 1,981,278, then 1,221,625. That is anything from no loss at all to 39 per cent lost. One run looked correct. None of the counts is "the" answer: the program has undefined behaviour.
 
-Two points. std thread wraps the platform thread: pthreads on Linux, so you link with the pthread flag. And std jthread, new in C plus plus 20, is RAII: it joins in its destructor and supports cooperative stop.
+The source is the program race dot c p p in the scratch folder. The plain counter is declared volatile only so that the compiler keeps the separate load, add and store, as CS:APP's badcnt dot c does.
 
-Checklist for part three. You should be able to give the pthread create and join sequence, explain why id must outlive the thread, and state the difference between std thread and std jthread on destruction.
+Problem 3: the bug that hides.
 
-Part four. Why plus plus counter is not one step.
+A concurrency bug needs a particular interleaving of instructions from different threads, and most runs do not produce it. It may show up only under load, only on more cores, or only with another compiler flag, and it may vanish under the debugger, which changes the timing.
 
-The slide traces two threads, A and B, against a counter in memory holding 5. Step one: thread A loads 5 into its register. Step two: thread B loads 5 into its register. The counter is still 5. Step three: A adds, its register is 6. Step four: B adds, its register is 6. Step five: A stores 6; memory is 6. Step six: B stores 6; memory is still 6. Two increments, and the counter went up by one.
+So testing alone cannot show a concurrent program correct. We need four things. A precise definition of what is forbidden: data races. Synchronization primitives with precise guarantees. An argument for each use: progress graphs, lock ordering, predicates. And tools that check the definition rather than the outcome: ThreadSanitizer.
 
-Three points. Plus plus counter compiles to load, add, store, or to one add instruction with a memory operand, which is still not atomic without a lock prefix. Any interleaving of the two threads' steps is possible, and some lose updates; CS APP section 12 point 5 point 1 draws these as progress graphs.
+Checklist for part one. You should be able to compute 37 milliseconds and 27 requests per second for the single-threaded server, and 83 for the multithreaded one, and say where the gain comes from. You should be able to quote the lost updates, 58, 346 and 129, and the race2 counts, including the run that looked right. And you should be able to list the four things that replace "it passed the tests".
 
-And the rule from C11 and C plus plus 11. Two accesses to the same location from different threads, at least one of them a write, not ordered by synchronisation, is a data race. A data race is undefined behaviour, not just a wrong count. The compiler may keep counter in a register for the whole loop.
+Part two. Formal setup.
 
-The rules file states the definition with the term from class 15: the two accesses are not ordered by happens-before. Any data race makes the whole program's behaviour undefined.
+Two point one. Threads: one address space, many control flows.
 
-Checklist for part four. You should be able to walk the six-step interleaving that loses an update, name the three instructions, and state the data race definition with its four parts: same location, different threads, at least one write, no ordering.
+The deck's picture is one process address space. Inside it, a shared region holding the code, the globals, the heap and the file descriptors. Below that, three stacks, stack 1, stack 2 and stack 3, each pointed to by its own thread. And each thread has its own registers, program counter and stack pointer.
 
-Part five. A race, found and fixed.
+The definition, from CS:APP sections 12.3 and 12.4: a thread is a logical control flow in a process. It has its own thread ID, registers, program counter and stack; everything else is shared.
 
-The slide declares a shared long counter, set to zero, and a std mutex m. Three functions each run a loop n times. racy increments counter directly: a data race. locked takes a lock guard on m inside the loop, then increments. atomic inc increments a std atomic of long, called a counter, with fetch add of 1. main starts two threads, each running racy with one million iterations, joins both, and prints counter. The comment: the result is not defined, and is often less than 2 million.
+Stacks are not protected from each other. A pointer to a local variable, passed to another thread, is a valid shared reference, and it dangles once the frame returns.
 
-Two points. Build with the thread sanitizer flag and debug information: ThreadSanitizer reports the two conflicting accesses with stack traces, even on runs that print the right answer. And the fixes: a mutex around the increment, or std atomic, which is one locked read-modify-write, covered in class 15. Better still: give each thread a private sum and add them after join.
+A thread switch does not change the page tables, so it is cheaper than a process switch.
 
-The rules file gives the build line for ThreadSanitizer: compile with g plus plus at C plus plus 20, with debug information, optimisation level one, and the thread sanitizer flag, then run, on Linux or WSL2. ThreadSanitizer instruments accesses and reports the races that the run reaches, with both stacks. It cannot be combined with AddressSanitizer, and it is not available for MinGW gcc, so use Linux or WSL2. Because it reports only what the run reaches, a clean run can still hide a race on a path that did not execute.
+And thread local, spelled underscore Thread local in C, gives one instance of a variable per thread.
 
-Checklist for part five. You should be able to give three fixes for the racy counter and say which one is fastest and why, and explain what TSan reports and what it can miss.
+Two point two. The thread lifecycle.
 
-Part six. Mutexes: what a lock costs.
+A thread is created, with pthread create or by constructing a std thread. It becomes running or runnable. While running it may block on a lock, a condition variable, or input and output, and come back. When its function returns, it is terminated. Its resources are freed once it is joined, or if it was detached.
 
-Five points. A mutex makes a critical section: at most one thread inside. Lock blocks while another thread holds it.
+A joinable thread, which is the default, must be joined by another thread to reap it, like waitpid for a process. A detached thread has its resources freed automatically at termination, and can no longer be joined.
 
-Use RAII so every path unlocks: std lock guard; std unique lock, which condition variables need; and std scoped lock, for several mutexes at once.
+In C plus plus, destroying a std thread that is still joinable calls std terminate. A std jthread joins in its destructor; that is Effective Modern C plus plus, item 37.
 
-Uncontended, on Linux, a lock is an atomic read-modify-write on the lock word, with no system call.
+Two point three. Creating threads: pthreads and C plus plus.
 
-Contended, the waiters sleep in the kernel, through futex, and are woken on unlock: system calls and context switches.
+The pthreads version, in order. A worker function takes a void pointer, converts it to a pointer to int, reads the id, prints a greeting with it, and returns null. Main declares a thread handle and an int id equal to 1, which must outlive the thread. It calls pthread create with the handle, default attributes, the worker, and the address of id, and aborts if that returns nonzero. Then it calls pthread join on the handle, which reaps the thread, like waitpid.
 
-Even uncontended, the lock word's cache line must move to the locking core. Threads on different cores taking the same lock make it bounce between caches; that is class 15.
+The C plus plus version. Main constructs a std thread that runs work with the argument 1; arguments are copied into the thread. It must call join; forgetting both join and detach means std terminate. Then it constructs a std jthread from a lambda that calls work with 2, and at the end of main the jthread joins automatically.
 
-The key idea: a lock turns parallel work into serial work for the length of the critical section. Keep critical sections short, and do the expensive part, allocation, input and output, and computation, outside them.
+Std thread wraps the platform thread: pthreads on Linux, and on this machine MinGW-w64's winpthreads, linked with the pthread option. C11's threads dot h offers thrd create, mtx lock and cnd wait; Gustedt's Modern C, chapter 18, covers them.
 
-The rules file adds that a mutex gives memory ordering as well as mutual exclusion: an unlock synchronises-with the next lock of the same mutex.
+Two point four. Data race: the definition, from C11 and C plus plus 11.
 
-Checklist for part six. You should be able to describe the uncontended and contended paths of a lock, name the three RAII guards and when each is needed, and explain why a lock also orders memory.
+Two accesses conflict if they touch the same memory location and at least one is a write. A program has a data race if two conflicting accesses happen in different threads, at least one is not atomic, and neither happens-before the other.
 
-Part seven. Lock granularity.
+A data race makes the whole program's behaviour undefined, not just the value of the racy variable.
 
-The slide contrasts two designs for a hash table of eight buckets. Coarse: one lock over the whole table. Fine: one lock per bucket, or per stripe.
+Why so strict? It lets compilers and CPUs reorder, cache values in registers, and merge accesses freely in code that has no synchronization. Class 15 shows the compiler deleting a flag loop.
 
-Coarse locking is simple and obviously correct, but operations on different keys still wait for each other. Fine locking lets operations on different buckets proceed in parallel, at the price of more locks and more memory, and operations that span buckets, such as resize or iterate, must take several locks in a fixed order. Striping is the middle point: k locks for n buckets, with n much larger than k, and the lock for a bucket is the hash modulo k.
+The ways to order accesses: a mutex, where unlock synchronizes-with the next lock; atomics; thread creation and join; and condition variables, through their mutex.
 
-Brown CSCI 0300 Project 5A, Concurrent Store, and Cornell CS 3410 A10, Concurrent Hash Table, are exercises in exactly this choice.
+A race on a bool flag is still undefined behaviour; that is rules-file self-check 2. Use std atomic of bool.
 
-The rules file adds: one global lock is simple and serialises everything; fine-grained locks, per bucket, per record or per byte range, give more parallelism, more lock overhead and more deadlock risk. Measure throughput as the number of threads increases.
+Two point five. Critical sections: what a solution must guarantee.
 
-Checklist for part seven. You should be able to compare coarse, fine and striped locking, and say what operations force a fine-grained design to take several locks.
+The definition: a critical section is a region of code that accesses shared state and must not run concurrently with another critical section on the same state.
 
-Part eight. Deadlock.
+The requirements for a good solution, from Modern Operating Systems, section 2.3.2. One: no two threads may be inside their critical sections at the same time; that is mutual exclusion. Two: no assumptions about speeds or the number of CPUs. Three: no thread outside its critical section may block others. Four: no thread should have to wait forever to enter; no starvation.
 
-The picture: two threads, T1 and T2, and two mutexes, a and b. Mutex a is held by T1, and T1 waits for b. Mutex b is held by T2, and T2 waits for a. The arrows form a cycle.
+Peterson's algorithm meets these under sequential consistency, and fails on a real x86 without the right atomics, as class 15 shows.
 
-Five points. T1 locks a then b; T2 locks b then a. If each gets its first lock, both wait forever: a cycle in the wait-for graph.
+Two point six. Mutexes and condition variables: definitions.
 
-Four conditions are all needed, the Coffman conditions: mutual exclusion, hold-and-wait, no preemption, and circular wait.
+A mutex, pthread mutex t in C or std mutex in C plus plus. Lock blocks until the mutex is free, then owns it. Unlock releases it, and only the owner may unlock. A mutex guarantees mutual exclusion and also memory ordering: everything before an unlock is visible after the next lock of the same mutex. Use RAII guards: lock guard, unique lock, and scoped lock.
 
-Lock ordering breaks circular wait: give every mutex a rank and always acquire in increasing rank, for example by address, or by file offset.
+A condition variable, pthread cond t or std condition variable. Wait, given a unique lock, atomically releases the mutex held by the lock and sleeps; on wake-up, it re-acquires the mutex before returning. Wake-ups may be spurious. Notify one and notify all wake one waiter or all waiters. A condition variable has no memory of past notifications: a notify with no waiter is lost.
 
-std scoped lock, given a and b, acquires several mutexes with a deadlock-avoidance algorithm. The rules file shows it in a transfer function: two accounts, each with a mutex and a long balance; transfer takes a scoped lock on both mutexes at once, subtracts the amount from the first balance, and adds it to the second.
+Two point seven. Semaphores and deadlock: definitions.
 
-And never call unknown code, callbacks or virtual functions, while holding a lock: it may take locks in the other order.
+A semaphore, due to Dijkstra, CS:APP section 12.5.2: a global counter s, never negative, with two atomic operations. P of s: if s is greater than zero, decrement it and return; otherwise block until s is greater than zero. V of s: increment s, and if threads are blocked in P, restart one of them. The invariant: s is always at least zero. With initial value 1, a semaphore is a mutex; with initial value N, it counts N resources.
 
-Checklist for part eight. You should be able to state the four Coffman conditions, explain which one lock ordering breaks, and describe the transfer function.
+Deadlock: a set of threads, each blocked waiting for a resource held by another thread in the set. There are four necessary conditions, due to Coffman, in Modern Operating Systems chapter 6. One, mutual exclusion. Two, hold and wait. Three, no preemption. Four, circular wait. Break any one and deadlock is impossible; in practice we break circular wait.
 
-Part nine. Condition variables: waiting for a predicate.
+Checklist for part two. You should be able to say what threads share and what each has privately, and why a pointer to a local is dangerous. You should be able to describe joinable and detached threads, and what happens when a joinable std thread is destroyed. You should be able to define conflict and data race exactly, and list the ways to order accesses. You should be able to list the four requirements of a critical-section solution. You should be able to define lock, unlock, wait and notify precisely, including spurious wake-ups and lost notifications. And you should be able to define P and V and the four Coffman conditions.
 
-The flow diagram. A thread locks m and asks: is the predicate true? If yes, it uses the state and unlocks m. If no, it calls wait on the condition variable with its lock: atomically, it unlocks m and sleeps; on wake, it relocks m, and goes back to test the predicate again. Meanwhile, another thread locks, changes the state, unlocks, and calls notify one, which wakes the sleeper.
+Part three. Races, progress graphs, locks.
 
-Three points. The wait releases the mutex and sleeps as one step, so no notification can fall into the gap. It is the same problem, with the same fix, as sigsuspend in class 11. Always wait in a loop on the predicate: wakeups can be spurious, and another thread may consume the state before you run. And the predicate's state must be changed under the same mutex, or the notification can still be lost.
+Three point one. Why an increment is not one step. Real g plus plus 15.2 output at optimisation level two.
 
-The rules file adds: notify after changing the predicate under the lock. And it names the error of writing "if not ready, wait" instead of a loop: spurious wakeups and lost signals.
+The source has a volatile long called cnt, with a function inc that sets cnt to cnt plus 1, and a plain long called cnt2, with a function inc2 that pre-increments it.
 
-Nine point one. A bounded buffer, producer and consumer.
+The assembly for inc: load cnt from memory into a register, add 1 to the register, store the register back into cnt, return. Three steps: load, update, store. The assembly for inc2: a single add of 1 directly to the memory word, then return. One instruction, but still not atomic.
 
-The slide's BoundedQueue is a template over T and a capacity N. It holds a mutex, two condition variables called not full and not empty, a std array of N elements as a ring buffer, and two counters, head and count, both starting at zero.
+Four observations. Long is 4 bytes on Windows, which follows the LLP64 model, so the instructions operate on 32-bit double words. In inc, another thread can run between any two of the three steps. In inc2, the single add to memory is still read, modify, write inside the CPU, and without a lock prefix another core can interleave; std atomic's fetch add emits a lock x-add, as class 15 shows. And in C plus plus, the racy version is undefined behaviour anyway: the compiler may keep cnt2 in a register for a whole loop.
 
-push takes x. It takes a unique lock on the mutex. It waits on not full with the predicate: count is less than N. It moves x into the slot at head plus count, modulo N, and increments count. Then it notifies one waiter on not empty.
+Three point two. A lost update, step by step.
 
-pop takes a unique lock. It waits on not empty with the predicate: count is greater than zero. It moves the element at head out into a local, advances head to head plus 1 modulo N, and decrements count. It notifies one waiter on not full, and returns the element.
+The counter in memory holds 5. Thread A loads 5 into its register. Thread B loads 5 into its register. Thread A adds 1, getting 6; memory still holds 5. Thread B adds 1, getting 6. Thread A stores 6; memory holds 6. Thread B stores 6; memory holds 6. Two increments, and the counter went up by one.
 
-The picture is a ring of six slots, N equal to 6, three of them full, with head at the first full slot and the tail after the last.
+Both threads loaded 5 before either stored, so each computed 6, and the second store overwrote the first. Any interleaving of the two threads' steps is possible, and only some lose updates. CS:APP section 12.5.1 draws all of them at once, as a progress graph.
 
-Three points. Wait with a lock and a predicate is the predicate loop written for you. There are two condition variables: producers wait for space, consumers wait for items, and each side notifies the other. CS APP section 12 point 5 point 4 builds the same structure with semaphores.
+Three point three. Progress graphs, from CS:APP section 12.5.1.
 
-The rules file's version stores the elements in a std deque with a runtime capacity instead of a fixed array: push waits until the size is below the capacity, pushes at the back, and notifies not empty; pop waits until the deque is not empty, moves the front out, pops it, notifies not full, and returns it.
+The horizontal axis is thread 1's progress through its instructions, H 1, L 1, U 1, S 1, T 1: head, load, update, store, tail. The vertical axis is thread 2's, H 2 to T 2. A state, a pair I 1 and I 2, means thread k has completed instruction I k. An execution is a monotone path from the origin to the corner where both threads have finished.
 
-A self-check question asks why wait must take the mutex as an argument. The answer is in the flow you heard: the wait must release that mutex and sleep as one atomic step, and relock it before returning.
+Each thread's critical section is its load, update and store. The interior of the product of the two critical sections is the unsafe region: both threads have loaded, and neither has stored.
 
-Checklist for part nine. You should be able to explain the predicate loop and why it is needed, describe push and pop step by step, and say why there are two condition variables.
+The deck draws two trajectories. A safe one, solid: thread 1 runs through its whole critical section first, then thread 2; it skirts the region, and the counter ends at 2. An unsafe one, dashed: the threads alternate and the path enters the region; the counter ends at 1.
 
-Part ten. Semaphores and reader-writer locks.
+A mutex makes the unsafe region unreachable: it forbids the states where both threads are inside.
 
-Semaphores, from Dijkstra, in CS APP section 12 point 5. A semaphore is a counter s that is never negative. P of s waits until s is greater than zero, then sets s to s minus 1. V of s sets s to s plus 1 and wakes a waiter. A binary semaphore, with initial value 1, acts as a mutex; a counting semaphore, with initial value N, counts free slots. POSIX provides sem wait and sem post; C plus plus 20 provides std counting semaphore. CS 61 calls the book "not as strong" on synchronisation: in C plus plus, prefer a mutex and a condition variable, which state the predicate explicitly.
+Three point four. A race, found and fixed.
 
-Reader-writer locks allow many readers or one writer: std shared mutex, with std shared lock for reading and std unique lock for writing; pthread rwlock in C. They pay off when reads dominate and critical sections are long enough to overlap. The risk: a steady stream of readers can starve writers, depending on the policy. And the shared lock still writes a shared counter, so short read sections on many cores can be slower than a plain mutex. Measure.
+The deck's code has a shared long counter and a std mutex. A function racy loops n times incrementing the counter: a data race. A function locked loops n times, and in each iteration creates a lock guard on the mutex and then increments the counter. And a std atomic long, with a function atomic inc that loops n times calling fetch add of 1.
 
-Checklist for part ten. You should be able to define P and V, say how a semaphore acts as a mutex or a slot counter, and say when a reader-writer lock loses to a plain mutex.
+On Linux, building with the thread sanitizer and debug information makes ThreadSanitizer report the two conflicting accesses with stack traces, even on runs that print the right answer. That is described; it does not link here.
 
-Part eleven. Byte-range locks, and the thread safety of functions.
+The fixes are a mutex around the increment, or std atomic. Observed in problem 2: the mutex and atomic counters both ended at exactly 2,000,000 in every run. Better still: give each thread a private sum and add the sums after join. No sharing, no contention.
 
-Byte-range locks are the idea behind Pset 6. The slide's RangeLock locks the half-open range from off to off plus len of one file. It holds a mutex, one condition variable, and a vector of held ranges, each a pair of start and end, end excluded.
+Three point five. Mutexes: what a lock costs.
 
-A private helper, overlaps, takes a start s and an end e and walks the held ranges; for each held range from hs to he, if s is less than he and hs is less than e, the ranges overlap and it returns true. Otherwise it returns false.
+Uncontended, on Linux, a lock is an atomic read-modify-write on the lock word, with no system call. Contended, the waiters sleep in the kernel, using futex, and are woken on unlock: system calls and context switches. And even uncontended, the lock word's cache line must move to the locking core, so threads on different cores taking the same lock make the line bounce between caches, as class 15 explains.
 
-lock takes off and len. It takes a unique lock on the mutex, waits on the condition variable until the range from off to off plus len overlaps nothing held, then appends that range to the held list.
+The key idea: a lock turns parallel work into serial work for the length of the critical section. Keep critical sections short, and do the expensive part, allocation, input and output, computation, outside them.
 
-unlock takes off and len. It takes a lock guard, erases that exact range from the held list, and calls notify all, because any waiter's range may be free now.
+The deck notes that Windows implements std mutex differently under MinGW, but the cost structure, an atomic fast path and a kernel wait when contended, is the same idea. Measure, do not assume.
 
-The mutex guards only the metadata; disjoint ranges are then used in parallel. The costs: a scan of every held range on each lock, and a thundering herd on notify all. The pset defines its own interface.
+Three point six. Lock granularity.
 
-The rules file adds: two ranges conflict if they overlap and at least one is a write lock. POSIX fcntl with the set-lock-and-wait command provides advisory record locks, described in The Linux Programming Interface chapter 55, and Pset 6 builds them for the io61 library. A self-check question asks for a lock order that keeps byte-range locks deadlock-free when one operation must lock two ranges; the rules file's hint is ordering by range start.
+The deck's picture: on the left, coarse locking, one lock over a whole hash table with eight buckets. On the right, fine locking, one lock per bucket.
 
-Eleven point one. Thread safety of functions, CS APP section 12 point 7.
+Coarse: simple and obviously correct, but operations on different keys still wait for each other. Fine: operations on different buckets proceed in parallel, at the cost of more locks and more memory; and operations that span buckets, such as resizing or iterating, must take several locks in a fixed order. Striping: k locks for n buckets, with n much larger than k; the lock for a bucket is its hash modulo k.
 
-Four classes of thread-unsafe function, each with an example and a fix.
+A global lock wins when critical sections are tiny, contention is low, or correctness across many objects matters more than throughput. That is rules-file self-check 5.
 
-Class 1: functions that do not protect shared variables, such as a global counter. Fix: a lock or an atomic.
+Checklist for part three. You should be able to describe the three instructions of inc and the single instruction of inc2, and say why neither is atomic. You should be able to walk the lost update from 5 to 6. You should be able to draw a progress graph, mark the unsafe region, and classify a trajectory. You should be able to give two fixes for a racy counter and the better third option. You should be able to describe the uncontended and contended costs of a lock. And you should be able to compare coarse, fine and striped locking.
 
-Class 2: functions that keep state across calls, such as rand and strtok. Fix: caller-held state, as in rand r and strtok r.
+Part four. Deadlock.
 
-Class 3: functions that return a pointer to a static, such as ctime and gethostbyname. Fix: the r variants, or lock-and-copy.
+Four point one. The wait-for graph.
 
-Class 4: functions that call a thread-unsafe function, meaning anything that calls the above. Fix: fix the callee.
+Thread 1 locks mutex a, then mutex b. Thread 2 locks mutex b, then mutex a. If each gets its first lock, both wait forever. In the deck's picture: mutex a is held by T1, T1 waits for mutex b, mutex b is held by T2, and T2 waits for mutex a. A cycle in the resource graph.
 
-Three more points. Reentrant functions touch no shared data at all; they are a subset of the thread-safe ones, and the only ones safe in signal handlers too. A function can be thread-safe, with locks inside, and still unsafe in a signal handler, because the handler may interrupt the thread that holds the lock. And for C plus plus standard containers, concurrent const calls are safe; any concurrent call that modifies needs external synchronisation.
+On a progress graph, CS:APP figure 12.44, the two forbidden regions of the mutexes overlap and create a deadlock region that no trajectory can leave.
 
-Checklist for part eleven. You should be able to describe lock, unlock and the overlap test of RangeLock, name the four classes of thread-unsafe function with an example each, and distinguish reentrant from thread-safe.
+And a rule of practice: never call unknown code, such as callbacks or virtual functions, while holding a lock. It may take locks in the other order.
 
-Part twelve. How much can threads buy? Amdahl's law.
+Four point two. Proposition: the lock-ordering rule, from CS:APP section 12.7.5.
 
-The setup: a fraction p of the work parallelises perfectly over n cores, and the rest is serial. The speedup, S of n, equals 1 divided by the quantity 1 minus p, plus p over n. As n goes to infinity, the p over n term vanishes, and S tends to 1 over the quantity 1 minus p.
+In the book's words: "Given a total ordering of all mutexes, a program is deadlock-free if each thread acquires its mutexes in order and releases them in reverse order."
 
-The worked example. With p equal to 0.9, no number of cores gives more than ten times. With n equal to 8: S equals 1 over the sum of 0.1 and 0.1125, which is about 4.7.
+Pause and try the proof before you go on.
 
-Three more points. Time inside critical sections counts as serial when threads contend for the lock. Real programs also pay for thread creation, load imbalance, and cache-line transfers between cores, so measured speedup sits below this bound. And measure speedup against the best serial program, not the parallel program run on one thread.
+The proof, by contradiction, in three steps. One: suppose threads T 1 to T k are deadlocked, where T i holds m i and waits for m i plus 1, which is held by T i plus 1, with indices taken modulo k. Two: T i acquires in increasing order and already holds m i, so the mutex it waits for is larger: m i is less than m i plus 1. Three: going around the cycle, m 1 is less than m 2, which is less than all the way to m k, which is less than m 1. That is impossible in a total order. End of proof.
 
-Checklist for part twelve. You should be able to state Amdahl's law and its limit, reproduce the 4.7 for p of 0.9 on 8 cores, and name three reasons measured speedup falls short.
+Ranks in practice: by address, by object ID, or by file offset; the last is the answer for byte-range locks, rules-file self-check 4.
 
-Pitfalls.
+Four point three. Two accounts: ordering by hand, or std scoped lock.
 
-The error is saying "it worked in testing". The correction is that a race may need a rare interleaving: run TSan, and run under load.
+An account holds a std mutex and a long balance, starting at zero. Three versions of transfer, each taking two accounts and an amount.
 
-The error is passing pointers to locals into threads that outlive the frame, such as the address of a loop counter in a loop that creates threads. The correction is to pass by value or give each thread storage that outlives it.
+Transfer bad creates a lock guard on the first account's mutex, then one on the second's, then moves the amount. If one thread calls transfer of a to b while another calls transfer of b to a, they can deadlock.
 
-The error is waiting with if instead of while on a condition variable. The correction is the predicate loop, or wait with a predicate.
+Transfer ordered first computes which account has the lower address, using std less, and calls that one first and the other second. It locks first, then second, then moves the amount. The rank is the address.
 
-The error is notifying without changing the state under the mutex. The correction is to change the state while holding the mutex, or wake-ups are lost.
+Transfer, the recommended one, creates a single std scoped lock on both mutexes, then moves the amount. Scoped lock, from C plus plus 17, uses a deadlock-avoidance algorithm, std lock, for any number of mutexes.
 
-The error is an inconsistent lock order across code paths, a then b here, b then a there. The correction is one global order, or scoped lock; otherwise a deadlock is latent.
+The edge case: transfer from an account to itself would deadlock transfer ordered on a non-recursive mutex, because it locks the same mutex twice. Check whether the two addresses are equal first.
 
-The error is holding a lock across input and output, allocation or unknown callbacks. The correction is to move that work outside; it is correct, but everything else waits, and callbacks may lock in the other order.
+Checklist for part four. You should be able to draw the two-thread wait-for cycle. You should be able to prove the lock-ordering rule by contradiction. And you should be able to describe the three transfer versions, and the self-transfer edge case.
 
-The error is returning a reference to data protected by a mutex and using it after unlocking. The correction is to copy the data out, or keep the lock held while using it.
+Part five. Condition variables and the bounded buffer.
 
-The error is using volatile as synchronisation. The correction is that it neither makes operations atomic nor orders them; use std atomic, class 15.
+Five point one. Waiting for a predicate.
 
-The error is forgetting join on a std thread. The correction is to join on every path or use std jthread, Effective Modern C plus plus item 37; the destructor of a joinable thread calls std terminate.
+The deck's flow chart. Lock the mutex m. Is the predicate true? If yes, use the state and unlock m. If no, call wait on the condition variable with the lock: atomically unlock m and sleep; on wake-up, relock m, and go back to the predicate test. Meanwhile, another thread locks the mutex, changes the state, unlocks, and calls notify one, which wakes the waiter.
 
-The error is believing in benign races on flags or counters. The correction is that a data race anywhere makes the whole program's behaviour undefined, not just the racy variable: benign races are bugs that have not shown up yet.
+The wait releases the mutex and sleeps as one step, so no notification can fall into the gap. It is the same problem, and the same fix, as sigsuspend in class 11.
 
-Spoken fact sheet. Pause after each prompt, answer, then listen.
+Always wait in a loop on the predicate: wake-ups can be spurious, and another thread may consume the state before you run. And the predicate's state must be changed under the same mutex, or the notification can still be lost.
 
-Prompt: what each thread owns. Answer: registers, program counter, stack, thread ID.
+Five point two. The lost wake-up, and why if is wrong.
 
-Prompt: the three instructions of plus plus counter. Answer: load, add, store.
+The deck shows two wrong versions and a right one, for a consumer that waits until a queue q is non-empty.
 
-Prompt: data race definition. Answer: same location, different threads, at least one write, not ordered by synchronisation; undefined behaviour.
+Wrong version 1: check whether the queue is empty without the lock, and if so, take a unique lock and wait. A producer can push and notify right between the check and the wait; the notification is lost, and the consumer sleeps.
 
-Prompt: uncontended lock cost on Linux. Answer: one atomic read-modify-write, no system call.
+Wrong version 2: take the unique lock, and if the queue is empty, wait once; then take the front element. A spurious wake-up, or another consumer that emptied the queue first, leaves the queue empty, and reading the front is undefined behaviour.
 
-Prompt: contended lock cost. Answer: sleep in the kernel through futex, with system calls and context switches.
+Right: take the unique lock, and call wait with the lock and a predicate that returns whether the queue is non-empty.
 
-Prompt: the Coffman conditions. Answer: mutual exclusion, hold-and-wait, no preemption, circular wait.
+Wait with a predicate is exactly "while the predicate is false, wait". The predicate is checked with the mutex held, and wait releases it atomically; a producer that changes the state must take the mutex, so it cannot slip in between the check and the sleep. Notifying while holding the lock, or right after releasing it, are both correct; changing the state without the lock is not.
 
-Prompt: what condition variable wait does. Answer: atomically unlocks and sleeps, and relocks on wake.
+Five point three. A bounded buffer, producer and consumer.
 
-Prompt: P and V. Answer: P waits until s is positive and decrements; V increments and wakes a waiter.
+The deck's class template, bounded queue of T, which is the rules file's code pattern. It holds a mutex, two condition variables called not full and not empty, a deque of T, and a constant capacity set by the constructor.
 
-Prompt: overlap test for half-open ranges. Answer: s less than he, and hs less than e.
+Push takes a value. In order: take a unique lock on the mutex; wait on not full until the deque's size is less than the capacity; move the value onto the back of the deque; notify one waiter on not empty.
 
-Prompt: Amdahl's law. Answer: 1 over the quantity 1 minus p, plus p over n; the limit is 1 over 1 minus p.
+Pop. In order: take a unique lock; wait on not empty until the deque is not empty; move the front element out and pop it; notify one waiter on not full; return the value.
 
-Prompt: p of 0.9 on 8 cores. Answer: about 4.7, and never more than ten.
+The picture is a ring of six slots, three filled. Two condition variables: producers wait for space, consumers wait for items, and each side notifies the other. CS:APP section 12.5.4 builds the same structure with semaphores, called sbuf.
 
-Implementation routines, described.
+Five point four. The bounded buffer, tested on this machine.
 
-Routine one, starting threads. In C, create with a function and a pointer to an argument that outlives the thread, check the return code, and join. In C plus plus, construct a jthread, which joins itself. The trap: a pointer to a loop variable, or a std thread left joinable.
+The program b q dot c p p, in the scratch folder, uses the class above with capacity 64. Four producers each push the numbers 1 to 250,000; four consumers each pop 250,000; the threads are std jthreads that join at the end of the scope. The check: the number of items and their sum must be exact. Observed, compiled with g plus plus 15.2 at optimisation level two with threads enabled: items 1,000,000, expected 1,000,000; sum 125,000,500,000, expected 125,000,500,000.
 
-Routine two, the racy counter fixed. Measure the racy version under TSan, then compare a lock guard per increment, an atomic fetch add, and a private per-thread sum added after join. The trap: trusting a run that printed the right total.
+A side lesson, also observed: the first version used long for the sum, and g plus plus warned of integer overflow in an expression of type long int, because long is 32 bits on Windows. Use long long or std int64 t.
 
-Routine three, the bounded buffer. Lock, wait on not full with the predicate, insert at head plus count modulo N, increment count, notify not empty; pop mirrors it. The trap: an if instead of a loop, or changing count outside the lock.
+And again: a passing run is evidence, not proof. The proof is the predicate argument; the test checks that we did not break it.
 
-Routine four, the range lock. Lock the metadata mutex, wait until the requested range overlaps nothing held, record it, release the mutex; on unlock, erase the range and notify all. The trap: locking two ranges in inconsistent order; order them by start.
+Checklist for part five. You should be able to describe the wait loop and why release-and-sleep must be atomic. You should be able to explain both wrong versions and the right one. You should be able to describe push and pop of the bounded queue with two condition variables. And you should be able to quote the test's checks, 1,000,000 items and a sum of 125,000,500,000, and the long-overflow lesson.
 
-Routine five, the speedup curve. Measure throughput at 1, 2, 4 threads and up to the core count, for coarse and fine locking, on a stated machine, against the best serial program.
+Part six. Semaphores, reader-writer and byte-range locks.
 
-Reading route and lab.
+Six point one. The bounded buffer with semaphores, from CS:APP section 12.5.4.
 
-Main book: CS APP, third edition, chapter 12, Concurrent Programming; read sections 12 point 3 to 12 point 5 and section 12 point 7 first. The rules file also lists section 12 point 6, Using Threads for Parallelism.
+The structure, called sbuf t, holds a pointer to an int buffer, its size n, a front index and a rear index, where the first item sits at the slot after front, modulo n. It also holds three semaphores: mutex, which protects the buffer and starts at 1; slots, the number of free slots, which starts at n; and items, the number of items, which starts at zero.
 
-CS 61 lecture notes, Synchronization 1 to 3.
+Insert takes the structure and an item. In order: P on slots, to wait for a free slot; P on mutex; advance rear, and store the item at rear modulo n; V on mutex; V on items, to announce an item.
 
-Williams, C plus plus Concurrency in Action, first edition, chapters 1 to 4, on threads, sharing data and synchronising, and chapter 6, lock-based data structures.
+This is simplified from CS:APP figures 12.24 and 12.25, where P and V wrap sem wait and sem post. Remove is symmetric: P on items, then the same locked section, then V on slots.
 
-Stroustrup, A Tour of C plus plus, second edition, chapter 15, Concurrency.
+Counting semaphores carry the predicate in their value. When is the mutex unnecessary? That is CS:APP practice problem 12.9, list L14 question 6.
 
-Meyers, Effective Modern C plus plus, chapter 7, The Concurrency API, items 35 to 39.
+Six point two. Semaphores and reader-writer locks.
 
-Kerrisk, The Linux Programming Interface, chapters 29 to 33 on POSIX threads, and chapter 55, File Locking.
+Semaphores: POSIX has sem wait and sem post; C plus plus 20 has std counting semaphore. CS 61 prefers a mutex plus a condition variable in C plus plus, because they state the predicate explicitly, while a semaphore hides it in a count.
 
-Stevens and Rago, Advanced Programming in the UNIX Environment, third edition, chapter 11, Threads, and chapter 12, Thread Control.
+Reader-writer locks allow many readers or one writer: std shared mutex, with a shared lock for reading and a unique lock for writing; pthread rwlock t in C. They pay off when reads dominate and the read sections are long enough to overlap. The policy risk: a stream of readers can starve writers; that is the first readers-writers problem, CS:APP figure 12.26. And the shared lock still writes a shared counter, so short read sections on many cores can be slower than a plain mutex. Measure.
 
-Tanenbaum and Bos, Modern Operating Systems, fourth edition, sections 2 point 3 to 2 point 5, and chapter 6, Deadlocks.
+Observed: the course's program q10 rw readers, which is CS:APP homework 12.19, reader priority, using POSIX semaphores on MinGW's winpthreads, printed reads 120,000, writes 60,000, shared value 60,000, with 60,000 expected.
 
-Guntheroth, Optimized C plus plus, chapter 12, Optimize Concurrency. And Gustedt, Modern C, chapter 18, Threads.
+Six point three. Byte-range locks: the idea behind problem set 6.
 
-Lab 14 is in the Labs folder under lab 14 concurrency. The main lab is CS 61 Pset 6, Flockchain: make the io61 library from class 12 thread-safe and add byte-range locks, called flocks. Alternatives: Brown CSCI 0300 Project 5A, Concurrent Store, on fine-grained locking, and Cornell CS 3410 A10, Concurrent Hash Table. Capstone option: the CMU Proxy Lab, a concurrent caching web proxy. Measurable output: the pset's tests passing with zero ThreadSanitizer reports, plus throughput against thread count, at 1, 2, 4 and so on up to your core count, for coarse and fine locking, on a stated machine.
+The deck's class, range lock, locks the half-open range from an offset up to offset plus length of one file. It holds a mutex, a condition variable, and a vector of the held ranges, each a start and an end. A helper, overlaps, takes a start s and an end e and returns true if any held range overlaps it: s less than the held end, and the held start less than e.
 
-Self-test. Pause after each question and answer it before moving on.
+Lock takes an offset and a length. In order: take a unique lock on the mutex; wait on the condition variable until the requested range overlaps no held range; append the range to the held list.
 
-Question one. Which of these are shared between threads: globals, heap, a local variable, registers, open descriptors, the stack of another thread? Pause.
+Unlock takes the same offset and length. In order: take a lock guard on the mutex; erase that range from the held list; notify all waiters, because any waiter's range may be free now.
 
-Question two. Draw an interleaving of two plus plus counter threads that loses an update. Why is the program undefined behaviour rather than merely wrong? Pause.
+The mutex guards only the metadata; disjoint ranges are then used in parallel. Two ranges conflict if and only if they overlap, which is s less than the held end and the held start less than e. The costs: a scan over all held ranges on every lock, and a thundering herd on notify all. Across processes, POSIX fcntl with the set-lock-and-wait command gives advisory record locks; Kerrisk's The Linux Programming Interface, chapter 55.
 
-Question three. Why must the condition variable wait take the mutex as an argument? Pause.
+Six point four. Byte-range locks, tested.
 
-Question four. Give a lock-ordering rule that makes the byte-range lock safe when one operation must lock two ranges. Pause.
+The course's range-lock program is the solution of an original exercise of the previous version of list L14; question 11 of the list is now Operating Systems: Three Easy Pieces, chapter 29, homework question 4. The program extends the class above with read and write modes: two ranges conflict if and only if they overlap and at least one is a write. Eight std jthreads each take 20,000 random ranges over 256 plain counters. 75 per cent are write locks, which increment every counter in the range; 25 per cent are read locks, which only read.
 
-Question five. When does a reader-writer lock lose to a plain mutex? Pause.
+The check: each counter must equal the number of write ranges that covered it, where each thread tallies its own. Observed: byte increments 997,646, and every byte matches its expected count: yes.
 
-Question six. Why is strtok thread-unsafe, and which class of CS APP section 12 point 7 is it? Pause.
+If two overlapping write ranges were ever held at once, some counter would lose an increment and the check would fail.
 
-Question seven. With p equal to 0.95, what is the speedup bound on 16 cores? On infinitely many? Pause.
+Deadlock: a thread holds at most one range at a time here, so there is no hold-and-wait. Holding several ranges needs an order, by start offset.
 
-Question eight. Is a race on a bool flag undefined behaviour? Pause.
+Six point five. Thread safety of functions, from CS:APP section 12.7. Four classes of thread-unsafe function.
 
-Question nine. When does a global lock beat fine-grained locking? Pause.
+Class 1: functions that do not protect shared variables, such as one that updates a global counter. The fix: a lock or an atomic.
 
-Question ten. What does TSan report, and why can a clean TSan run still hide a race? Pause.
+Class 2: functions that keep state across calls, such as rand and strtok. The fix: caller-held state, as in rand r and strtok r.
 
-Question eleven. What is the difference between std thread and std jthread on destruction? Pause.
+Class 3: functions that return a pointer to a static variable, such as ctime and gethostbyname. The fix: the r variants, or lock-and-copy.
 
-Glossary.
+Class 4: functions that call a thread-unsafe function: anything that calls the above. The fix: fix the callee.
 
-Thread: a control flow with its own registers and stack, sharing its process's address space.
+Reentrant functions touch no shared data at all; they are a subset of the thread-safe ones. A function can be thread-safe, with locks inside, and still be unsafe in a signal handler, because the handler may interrupt the very thread that holds the lock. And for C plus plus standard containers: concurrent const calls are safe, while any concurrent call that modifies needs external synchronization.
+
+Checklist for part six. You should be able to describe the semaphore bounded buffer and the role of each of its three semaphores. You should be able to compare semaphores with condition variables, and say when a reader-writer lock pays off and when it does not. You should be able to describe the range lock, its overlap test, and its two costs, and quote the test's result, 997,646 increments, every byte matching. And you should be able to name the four classes of thread-unsafe functions and their fixes.
+
+Part seven. How much can threads buy?
+
+Seven point one. Speedup and efficiency, from CS:APP section 12.6.
+
+The speedup on p cores, S p, equals T 1 divided by T p, where T k is the running time on k cores; this is strong scaling. The efficiency, E p, equals S p divided by p, which is T 1 divided by p times T p, reported as a percentage above zero and at most 100.
+
+T 1 should be the best sequential program, not the parallel program run on one thread; otherwise synchronization overhead inflates the speedup.
+
+Weak scaling is different: grow the problem with p, and keep the time per core constant.
+
+Seven point two. Proposition: Amdahl's law.
+
+If a fraction p of a program's sequential time parallelizes perfectly over n cores, and the rest is serial, then S of n equals 1 divided by the quantity 1 minus p, plus p over n. As n tends to infinity, S of n tends to 1 divided by 1 minus p.
+
+The derivation: normalize T 1 to 1. The serial part still takes 1 minus p; the parallel part takes p over n. So T n equals 1 minus p plus p over n, and S of n is T 1 over T n. As n tends to infinity, p over n tends to zero.
+
+Consequences. With p equal to 0.9, never more than 10 times; with n equal to 8, S is 1 divided by 0.1 plus 0.1125, about 4.7. Time spent inside contended critical sections counts as serial. And real programs also pay for thread creation, load imbalance and cache-line transfers, so the measured speedup sits below the bound. Class 15 gives the finer work-and-span model.
+
+Seven point three. Std jthread and cooperative cancellation.
+
+The deck's function poll takes a std stop token and loops, doing one unit of work per iteration, while no stop has been requested. Main constructs a std jthread running poll; the jthread passes its own stop token as the first argument. At the end of main, the jthread's destructor first requests a stop, then joins.
+
+No thread is killed from outside: the worker checks the token and returns. Killing a thread that holds a lock would leave the lock held forever. And std condition variable any has a wait overload that takes a stop token and wakes up on a stop request.
+
+Checklist for part seven. You should be able to define speedup and efficiency, and say why T 1 must be the best sequential program. You should be able to derive Amdahl's law and compute 4.7 for 90 per cent on 8 cores. And you should be able to describe cooperative cancellation with a jthread and a stop token, and why killing a thread is unsafe.
+
+Part eight. Worked examples.
+
+Worked example 1. An interleaving of badcnt. CS:APP third edition, practice problem 12.7, pages 1034 to 1035, list L14 question 1; the answer is in the book on page 1073.
+
+The setting: two threads each run a loop that increments a volatile long cnt, starting at zero. CS:APP splits thread i's loop into H i, the head; L i, the load of cnt into that thread's register r d x i; U i, the update of that register; S i, the store of the register back to cnt; and T i, the tail. The exercise gives an ordering of ten steps and asks you to fill in each thread's register and cnt after each step, and to say whether the ordering gives a correct value. The ordering is: thread 1 does H 1 and L 1; thread 2 does H 2, L 2, U 2 and S 2; then thread 1 does U 1, S 1 and T 1; and finally thread 2 does T 2.
+
+Pause here and fill in the values before you go on.
+
+The rule: L copies cnt into the thread's own register, U adds 1, S writes back, and H and T touch neither.
+
+The filled table. Step 1, H 1: cnt is 0. Step 2, L 1: thread 1's register is 0, cnt is 0. Step 3, H 2: cnt 0. Step 4, L 2: thread 2's register is 0, cnt 0. Step 5, U 2: thread 2's register is 1, cnt 0. Step 6, S 2: cnt becomes 1. Step 7, U 1: thread 1's register becomes 1, cnt 1. Step 8, S 1: cnt is written as 1. Step 9, T 1, and step 10, T 2: cnt stays 1.
+
+Thread 1 loaded 0 at step 2, and stored 0 plus 1 at step 8, overwriting thread 2's store of step 6.
+
+The answer: cnt equals 1 instead of 2, so the ordering is incorrect, which agrees with the book. The interpretation: each thread has its own registers; the only shared state is cnt. In C11 and C plus plus terms this is a data race, undefined behaviour whatever the interleaving.
+
+Worked example 2. Safe and unsafe trajectories. CS:APP third edition, practice problem 12.8, page 1037, with the answer on page 1074, and homework 12.18, page 1068; list L14 question 2.
+
+The task: using the progress graph of CS:APP figure 12.21, classify six trajectories as safe or unsafe. Practice problem 12.8 A: H 1, L 1, U 1, S 1, H 2, L 2, U 2, S 2, T 2, T 1. Part B: H 2, L 2, H 1, L 1, U 1, S 1, T 1, U 2, S 2, T 2. Part C: H 1, H 2, L 2, U 2, S 2, L 1, U 1, S 1, T 1, T 2. Homework 12.18 A: H 2, L 2, U 2, H 1, L 1, S 2, U 1, S 1, T 1, T 2. Part B: H 2, H 1, L 1, U 1, S 1, L 2, T 1, U 2, S 2, T 2. Part C: H 1, L 1, H 2, L 2, U 2, S 2, U 1, S 1, T 1, T 2.
+
+The method: the unsafe region is the interior of the critical-section rectangle, the states where both threads have completed L and neither has completed S. A trajectory is unsafe if and only if some prefix reaches such a state.
+
+Pause here and classify all six before you go on.
+
+The answers. 12.8 A: thread 1 completes S 1 before thread 2's L 2, so the threads are never both inside: safe. 12.8 B: after H 2, L 2, H 1, L 1, the state is L 1 and L 2, both loaded, neither stored: unsafe. 12.8 C: thread 2 finishes L 2, U 2, S 2 before L 1: safe. 12.18 A: after H 2, L 2, U 2, H 1, L 1, the state is L 1 and U 2: unsafe. 12.18 B: S 1 comes before L 2: safe. 12.18 C: after H 1, L 1, H 2, L 2, the state is L 1 and L 2: unsafe.
+
+Practice problem 12.8 agrees with the book on page 1074. The course's checker script also executes each trajectory on the register model: the safe ones end with cnt equal to 2, and the unsafe ones with 1. A mutex around L, U and S makes every unsafe state unreachable.
+
+Worked example 3. Lock ordering. CS:APP third edition, homework problem 12.30, page 1070, list L14 question 8; there is no answer in the book.
+
+The program, which deadlocks, uses three semaphores a, b and c, each initially 1. Thread 1: P of a, P of b, V of b, P of c, V of c, V of a. Thread 2: P of c, P of b, V of b, V of c, P of a, V of a. Thread 3: P of c, V of c, P of b, P of a, V of a, V of b. Part A: for each thread, list the pairs of mutexes it holds simultaneously. Part B: if a is less than b, which is less than c, which threads violate the lock-ordering rule? Part C: for those threads, give a new lock ordering that guarantees freedom from deadlock.
+
+Pause here and answer before you go on.
+
+Part A. Thread 1 keeps a throughout, so it holds a and b, then a and c. Thread 2 releases c before taking a, so it holds b and c. Thread 3 releases c before taking b, so it holds a and b.
+
+Part B. Thread 1 acquires a then b, and a then c: in order. Thread 2 acquires c then b: it violates the rule. Thread 3 acquires b then a: it violates the rule.
+
+Part C. Thread 2 becomes: P of b, P of c, V of c, V of b, P of a, V of a. Thread 3 becomes: P of c, V of c, P of a, P of b, V of b, V of a.
+
+The deck draws the three-thread cycle: T1 waits for c, held by T2; T2 waits for b, held by T3; T3 waits for a, held by T1.
+
+The check. The exhaustive search over interleavings in the course's checker script finds deadlocked states for the original program: the three-thread cycle just described, and a two-thread cycle, where T1 holds a and waits for b, and T3 holds b and waits for a. With threads 2 and 3 reordered, it finds none, as the lock-ordering proposition predicts.
+
+The interpretation: one out-of-order pair anywhere in the program is enough for a latent deadlock. Std scoped lock applies an ordering automatically for locks taken together; locks taken at different times need a documented global order.
+
+Worked example 4. Speedup and efficiency. CS:APP third edition, practice problem 12.11, page 1056, list L14 question 4; the answer is in the book on page 1074.
+
+The table, under strong scaling: with 1 thread on 1 core, the running time is 16; with 4 threads on 4 cores, 8; with 8 threads on 8 cores, 4. For 1 core, the speedup is 1 and the efficiency 100 per cent. Fill in the speedup and efficiency for 4 and 8 cores.
+
+Pause here and answer before you go on.
+
+S 4 equals 16 over 8, which is 2, and E 4 equals 2 over 4, which is 50 per cent. S 8 equals 16 over 4, which is 4, and E 8 equals 4 over 8, which is 50 per cent.
+
+The book's answer key prints E 8 as 25 per cent, which contradicts its own definition: E p equals T 1 over p times T p, which is 16 over 32. The list's remark on question 4 points this out.
+
+Worked example 5. Single-threaded versus multithreaded server. Modern Operating Systems, fourth edition, chapter 2, problem 17, page 175, list L14 question 5; there is no answer in the book.
+
+The problem, which was problem 1 of the motivation: 12 milliseconds per request when the data is in the block cache; one third of the time a disk operation adds 75 milliseconds, during which the thread sleeps. How many requests per second can the server handle single-threaded, and multithreaded?
+
+Pause here and answer before you go on.
+
+Single-threaded: each request occupies the server for its whole latency. The mean is two thirds times 12, plus one third times 12 plus 75, which is 8 plus 29, or 37 milliseconds. So 1000 over 37, about 27.03 requests per second.
+
+Multithreaded: disk waits overlap processing, and with enough threads the CPU limits the server at 12 milliseconds per request. So 1000 over 12, about 83.33 requests per second.
+
+The interpretation: a gain of about 3.1 times, from overlapping waits, not from extra CPUs. The deck notes that the third edition's manual solves the same model with 15 and 90 milliseconds, and the checker script reproduces both.
+
+Worked example 6. Joining oneself, observed. Kerrisk, The Linux Programming Interface, section 29.11, exercise 29-1, page 630, list L14 question 3; the answer is in appendix F.
+
+The question, in summary: what outcomes are possible if a thread calls pthread join on its own thread ID, from pthread self? Write a program to see what actually happens on Linux. And if a variable tid holds a thread ID, how can a thread avoid making a call to pthread join on tid that is equivalent to joining itself?
+
+Pause here and answer before you go on.
+
+One: SUSv3 allows two outcomes, blocking forever, a self-deadlock, or failing with the error E-DEADLK. Linux, with glibc, returns E-DEADLK; that is the book's answer, and no Linux machine was used here.
+
+Two: run on this machine, against MinGW-w64's winpthreads, the program q5 join self printed that joining pthread self returned 36, "Resource deadlock avoided", and that E-DEADLK equals 36. And the guarded helper, join unless self, returned 36 when given its own ID and 0 when given a peer.
+
+Three: the guard. If pthread equal says tid equals pthread self, return E-DEADLK instead of joining. Pthread t is opaque, so compare with pthread equal, never with the equality operator.
+
+Checklist for part eight. You should be able to fill in the badcnt table and explain why cnt ends at 1. You should be able to classify the six trajectories by the "both loaded, neither stored" test. You should be able to list held pairs, find the violators, and reorder threads 2 and 3 in homework 12.30, and describe the two deadlock cycles the search found. You should be able to compute speedups 2 and 4 and efficiency 50 per cent, and spot the book's 25 per cent error. You should be able to compute 27.03 and 83.33 requests per second. And you should be able to state the two outcomes of joining oneself, the observed error 36, and the guard with pthread equal.
+
+Part nine. Testing and measuring.
+
+Nine point one. ThreadSanitizer, on Linux or WSL2, described.
+
+You build with g plus plus in C plus plus 20 mode, with debug information, at optimisation level one, with the thread sanitizer, and run the program. ThreadSanitizer instruments every memory access and every synchronization operation, tracks happens-before with vector clocks, and reports a data race with both stacks and the creation sites of both threads.
+
+It reports races on runs that print the right answer, because it checks the definition, not the output.
+
+Its limits: it finds only races on the paths the run executes, so a clean run can hide a race elsewhere; it cannot be combined with the address sanitizer; and it costs a slowdown and memory overhead.
+
+On this machine, the thread sanitizer fails to link with mingw64 g plus plus 15.2, because there is no T-SAN runtime library. The lab target is zero ThreadSanitizer reports, on Linux.
+
+Nine point two. Stress tests and deadlock diagnosis.
+
+Checkable invariants: design tests whose result is exactly known, such as counts, sums and per-byte tallies, like the bounded-buffer test and the range-lock test above.
+
+Widen the windows: more threads than cores, tiny buffers of capacity 1, random yields or sleeps at suspected points, and thousands of repetitions.
+
+Deadlock: attach a debugger to the hung process and dump all the stacks, with gdb attached to the process ID and a backtrace of every thread, then look for a cycle of threads blocked in lock. Valgrind's Helgrind and DRD tools report lock-order violations even when no deadlock happened; that is Linux, and described.
+
+Exhaustive models for small protocols: enumerate all interleavings, as the checker script does for homework 12.30.
+
+Nine point three. Measuring throughput: the lab's table.
+
+What: the operations per second of the multithreaded test at 1, 2, 4 and 8 threads, coarse lock versus fine-grained, as the median of 5 runs, with the ratio of fine to coarse at each thread count.
+
+Record: the core count, from nproc; WSL2 or native; and the compiler and flags.
+
+Explain: flat or falling throughput as threads are added means a serialized critical section or a contended cache line, as class 15 explains; compare against Amdahl's bound.
+
+Threats: more threads than cores; turbo frequency changing with load; thread creation inside the timed region; and a test whose working set changes with the number of threads.
+
+The warning: no timings in this deck; they depend on cores, operating system and load. The lab measures them on your machine.
+
+Checklist for part nine. You should be able to say what ThreadSanitizer checks, its three limits, and why it does not run here. You should be able to name four ways to widen race windows and how to diagnose a hung process. And you should be able to describe the lab's throughput table and its threats.
+
+Part ten. Pitfalls and misconceptions.
+
+Pitfalls of lifetime. Passing pointers to locals into threads that outlive the frame: the address of a loop variable in a loop that creates threads, or the address of a buffer in a main that calls pthread exit; that is The Linux Programming Interface exercise 29-2, list L14 question 3. Forgetting join on a std thread: the destructor calls std terminate; use std jthread. Capturing by reference in a thread lambda: the referenced locals must outlive the thread. And returning a reference to protected data, then using it after unlocking.
+
+Pitfalls of synchronization. Waiting with if instead of while on a condition variable. Changing the predicate without the mutex: lost wake-ups. Inconsistent lock order across code paths: a latent deadlock. Holding a lock across input and output, allocation or callbacks: slow at best, deadlock at worst. So-called benign races on flags or counters: still undefined behaviour; use std atomic. And volatile as synchronization: it is neither atomic nor ordering, as class 15 shows.
+
+The deck's warning: a data race anywhere makes the whole program's behaviour undefined, not just the racy variable.
+
+Five misconceptions. "One instruction is atomic." An add to memory is not atomic across cores without a lock prefix, and in C plus plus the race is undefined behaviour anyway. "More threads, more speed." Only up to the serial fraction, the core count, and the contention on shared lines. "It passed many runs, so it is correct." Observed above: one racy run printed exactly 2,000,000. "A reader-writer lock is always faster for reads." Its shared counter is a contended write. "Long holds big sums." It is 32 bits on Windows, under LLP64.
+
+Part eleven. In-class exercises.
+
+Exercise 1. 90 per cent of a program's sequential running time parallelizes perfectly. Part a: what speedup does Amdahl's law predict on 8 cores, and on 64? Part b: what is the limit as the number of cores grows? Part c: how many cores give at least 8 times?
+
+Pause here and answer before you go on.
+
+The answer. Part a: S of 8 equals 1 divided by 0.1 plus 0.9 over 8, which is 1 over 0.2125, about 4.71. S of 64 equals 1 divided by 0.1 plus 0.9 over 64, which is 1 over 0.1140625, about 8.77. Part b: 1 divided by 1 minus 0.9, which is 10. Part c: S of n is at least 8 if and only if 0.9 over n is at most 0.025, that is, n at least 36. Going from 36 to 64 cores buys less than 0.8 times more: the serial 10 per cent dominates.
+
+Exercise 2. The Linux Programming Interface, exercise 29-2, list L14 question 3. The book shows a program whose thread function casts its argument to a pointer to a structure and works with the structure it points to. Main declares that structure as a local variable, creates a thread passing the structure's address, and then calls pthread exit. Aside from missing error checks and declarations, what is the problem?
+
+Pause here and answer before you go on.
+
+The answer. The buffer lives in main's stack frame. Pthread exit in main terminates the main thread, and its stack can be reused or freed while the other thread is still reading through the pointer: a dangling pointer, undefined behaviour. The process keeps running until the last thread exits, so the bug is real, not hypothetical. The fixes: allocate the buffer on the heap and have the thread free it; make it static; or have main join the thread before returning.
+
+Exercise 3. A mutex, a condition variable and a plain bool ready, initially false. The waiter takes a unique lock, and if ready is false, waits once, then consumes. The setter sets ready to true without taking the lock, then notifies one. What is wrong, and how do you fix it?
+
+Pause here and answer before you go on.
+
+The answer, three problems. One: ready is written without the mutex and read with it: a data race, undefined behaviour. Two: a lost wake-up: the setter can set ready and notify between the waiter's check and its wait; the notification has no waiter and is lost, and the waiter sleeps forever. Three: if instead of a loop: a spurious wake-up runs consume with ready still false.
+
+The fix. The waiter takes a unique lock and waits with a predicate that returns ready, then consumes. The setter, inside its own block, takes a lock guard on the mutex and sets ready to true; after the block, it notifies one.
+
+Exercise 4. Threads call transfer of a to b and transfer of b to a concurrently, where transfer locks the source account's mutex and then the destination's. Part a: show the deadlock with a wait-for graph. Part b: which Coffman condition does lock ordering break? Give two fixes.
+
+Pause here and answer before you go on.
+
+The answer. Part a: T1 holds a's mutex and waits for b's; T2 holds b's mutex and waits for a's. The cycle is T1 to T2 and back to T1. Part b: circular wait. The fixes: lock in a global order, for example by address with std less; or use a std scoped lock on both mutexes. Both must special-case a transfer from an account to itself.
+
+The wrap-up: the lab and the readings.
+
+Lab 14, in the folder lab 14 concurrency, on Linux: WSL2, a virtual machine, or the CS 61 Docker image, because ThreadSanitizer does not exist for MinGW gcc. The main task is Harvard CS 61 problem set 6, Flockchain: make io61 thread-safe, then add byte-range locks with blocking waits on condition variables. The alternatives: Brown CSCI 0300 project 5A, Concurrent Store; Cornell CS 3410 assignment 10, Concurrent Hash Table; and CMU's Proxy Lab. Argue the deadlock freedom of your lock order in writing, and run every test under ThreadSanitizer.
+
+The measurable output: every provided test passes with zero ThreadSanitizer data races; and the throughput, in operations per second as the median of 5, at 1, 2, 4 and 8 threads, coarse versus fine, with the ratio. The deliverable: code, ThreadSanitizer logs, and a results file.
+
+The summary of the class, in six statements. Threads share an address space; every shared write needs a rule; a data race is undefined behaviour. Progress graphs show why an unsynchronized read-modify-write loses updates, and a mutex makes the unsafe region unreachable. Deadlock needs four conditions, and a global lock order, or std scoped lock, breaks circular wait. Condition variables need a predicate loop, the state changed under the mutex, and an atomic release-and-sleep. Semaphores, reader-writer locks and byte-range locks trade simplicity for parallelism; measure. And Amdahl bounds the speedup, while ThreadSanitizer, checkable invariants and stress tests find what reasoning misses.
+
+Next class: the memory model and atomics. What "unlock synchronizes-with lock" means: happens-before, release and acquire, and seq cst. Why x86 lets Peterson's algorithm fail, and what the x-chg instruction has to do with it. And cache coherence, false sharing, lock-free stacks and ABA. To prepare: Williams, C plus plus Concurrency in Action, chapter 5.
+
+Support part one. Pitfalls, as error and correction.
+
+The error is incrementing a shared plain variable from two threads. The correction is a mutex, an atomic fetch add, or private per-thread sums added after join.
+
+The error is a plain or volatile bool flag between threads. The correction is std atomic of bool, or a mutex and condition variable.
+
+The error is waiting on a condition variable with if. The correction is wait with a predicate, which loops.
+
+The error is changing the predicate's state without the mutex. The correction is to change it under the same mutex the waiter uses, then notify.
+
+The error is locking two mutexes in different orders on different paths. The correction is a global order, by address, object ID or file offset, or std scoped lock for locks taken together.
+
+The error is a self-transfer that locks the same mutex twice. The correction is to check whether the two addresses are equal first.
+
+The error is holding a lock across input and output, allocation or a callback. The correction is to do the expensive or unknown work outside the critical section.
+
+The error is passing the address of a local to a thread that outlives the frame. The correction is heap allocation owned by the thread, static storage, or joining before the frame ends.
+
+The error is letting a joinable std thread be destroyed. The correction is std jthread, or join on every path.
+
+The error is comparing thread IDs with the equality operator. The correction is pthread equal.
+
+The error is summing into long on Windows. The correction is long long or std int64 t.
+
+The error is trusting a run that printed the right total. The correction is an argument, plus ThreadSanitizer on Linux.
+
+Support part two. A spoken fact sheet. Pause after each prompt, answer, then listen.
+
+Data race. Answer: two conflicting accesses in different threads, at least one not atomic, neither happening-before the other; the whole program's behaviour is undefined.
+
+Coffman conditions. Answer: mutual exclusion, hold and wait, no preemption, circular wait.
+
+Lock-ordering rule. Answer: with a total order on mutexes, acquiring in order and releasing in reverse order is deadlock-free; a cycle would need m 1 less than itself.
+
+Semaphore. Answer: P waits until s is positive and decrements; V increments and wakes one waiter; s is never negative.
+
+Condition-variable wait. Answer: atomically unlock and sleep, relock on wake-up; wake-ups may be spurious; always loop on the predicate.
+
+Speedup and efficiency. Answer: S p equals T 1 over T p; E p equals T 1 over p times T p.
+
+Amdahl. Answer: S of n equals 1 divided by 1 minus p plus p over n; the limit is 1 over 1 minus p. For 90 per cent: 4.71 on 8 cores, 8.77 on 64, limit 10, and at least 36 cores for 8 times.
+
+Server. Answer: 37 milliseconds mean, 27.03 requests per second single-threaded; 83.33 multithreaded; about 3.1 times.
+
+Observed counts. Answer: plain counter lost 58, 346 and 129; race2 printed 2,000,000, 1,981,278 and 1,221,625; bounded buffer 1,000,000 items, sum 125,000,500,000; reader-writer test 120,000 reads, 60,000 writes, shared value 60,000; range lock 997,646 increments, every byte matching; joining oneself returned 36, E-DEADLK.
+
+Increment in assembly. Answer: load, add 1, store, for the volatile version; one add to memory for the plain one, still not atomic without a lock prefix.
+
+Support part three. Implementation routines, described.
+
+Routine one, a thread with pthreads. Prepare the argument so that it outlives the thread; call pthread create with the handle, attributes, function and argument, and check the result; later call pthread join on the handle.
+
+Routine two, a counter under a mutex. In each iteration, create a lock guard on the mutex, increment, and let the guard unlock at the end of the scope. The trap: a long critical section, or a counter in an array shared with others.
+
+Routine three, the bounded queue. Push: lock; wait on not full until size is below capacity; push back; notify not empty. Pop: lock; wait on not empty until non-empty; move out the front; pop; notify not full; return. The trap: if instead of the predicate wait.
+
+Routine four, the semaphore buffer. Insert: P on slots, P on mutex, store at the advanced rear modulo n, V on mutex, V on items. Remove: P on items, P on mutex, take from the advanced front, V on mutex, V on slots.
+
+Routine five, the byte-range lock. Lock: take the metadata mutex; wait until the range overlaps no held range, where in the read-write version a conflict needs an overlap and at least one writer; record the range. Unlock: take the mutex; erase the range; notify all. The traps: holding several ranges without an order by start offset, and the herd on notify all.
+
+Routine six, the ordered transfer. If both accounts are the same, do nothing special or return; otherwise lock both with scoped lock, or lock the lower address first; move the amount.
+
+Routine seven, cooperative cancellation. Loop while no stop is requested on the token, doing one unit of work per iteration; let the jthread's destructor request the stop and join.
+
+Support part four. Reading route and exercises.
+
+The main reading is CS:APP third edition, chapter 12, Concurrent Programming, sections 12.3 to 12.7.
+
+Then Williams, C plus plus Concurrency in Action, chapters 2 to 4 and 6. The deck cites the first edition; the rules file cites the second edition, chapters 2, 3, 4, 6 and 10, and notes that the first edition is also on disk.
+
+Also: Stroustrup, A Tour of C plus plus, second edition, chapter 15, Concurrency. Meyers, Effective Modern C plus plus, chapter 7, items 35 to 39. Kerrisk, The Linux Programming Interface, chapters 29 to 33 on threads, and chapter 55, File Locking. Stevens and Rago, Advanced Programming in the UNIX Environment, third edition, chapter 11, Threads, and chapter 12, Thread Control. Tanenbaum and Bos, Modern Operating Systems, fourth edition, sections 2.3 and 2.5, and chapter 6, Deadlocks. Guntheroth, Optimized C plus plus, chapter 12; and Gustedt, Modern C, chapter 18.
+
+Exercises, by address only. CS:APP third edition: practice problem 12.7, pages 1034 to 1035, answer on page 1073; practice problem 12.8, page 1037, answer on page 1074; homework 12.18, page 1068; homework 12.19; homework 12.30, page 1070; practice problem 12.9; and practice problem 12.11, page 1056, answer on page 1074. Modern Operating Systems, fourth edition, chapter 2, problem 17, page 175. The Linux Programming Interface, exercises 29-1 and 29-2, page 630, answers in appendix F. Operating Systems: Three Easy Pieces, chapter 29, homework question 4, which is now list L14 question 11. And list L14, questions 1 to 8.
+
+Support part five. Self-test. Answer each question aloud in the pause.
+
+Question 1. Why does an increment from two threads lose updates? Name the three instructions involved.
+
+Pause.
+
+Because it is a load, an add, and a store, and another thread can load the old value between this thread's load and store, so one store overwrites the other.
+
+Question 2. Define a data race precisely. Is a race on a bool flag undefined behaviour?
+
+Pause.
+
+Two conflicting accesses in different threads, at least one non-atomic, not ordered by happens-before. Yes, a race on a bool is undefined behaviour.
+
+Question 3. Why must a condition-variable wait sit in a loop?
+
+Pause.
+
+Because wake-ups can be spurious, and another thread may have consumed the state before this one runs.
+
+Question 4. Give a lock order that makes a set of byte-range locks deadlock-free.
+
+Pause.
+
+Acquire ranges in increasing order of start offset, and release in reverse.
+
+Question 5. When does a global lock beat fine-grained locking?
+
+Pause.
+
+When critical sections are tiny, contention is low, or correctness across many objects matters more than throughput.
+
+Question 6. What does ThreadSanitizer report, and why can a clean run still hide a race?
+
+Pause.
+
+It reports data races with both stacks and the threads' creation sites; it only sees paths the run executed.
+
+Question 7. What is the difference between std thread and std jthread on destruction?
+
+Pause.
+
+A joinable std thread calls std terminate; a std jthread requests a stop and joins.
+
+Question 8. In homework 12.30, which threads violate the order a, b, c?
+
+Pause.
+
+Thread 2, which takes c then b, and thread 3, which takes b then a.
+
+Support part six. Glossary.
+
+Thread: a logical control flow in a process, with its own ID, registers, program counter and stack.
+
+Joinable thread: a thread that must be joined to release its resources.
+
+Detached thread: a thread whose resources are released automatically when it ends.
+
+Std jthread: a C plus plus 20 thread that requests a stop and joins in its destructor.
 
 Thread-local variable: a variable with one instance per thread.
 
-Data race: conflicting, unsynchronised accesses from two threads; undefined behaviour.
+Conflict: two accesses to one location, at least one a write.
 
-Critical section: code that at most one thread may execute at a time.
+Data race: conflicting accesses in different threads, at least one non-atomic, unordered by happens-before.
 
-Mutex: a lock providing mutual exclusion and memory ordering.
+Critical section: code that accesses shared state and must not overlap another on the same state.
 
-futex: the Linux kernel mechanism where contended lock waiters sleep.
+Mutex: a lock giving mutual exclusion and memory ordering between unlock and the next lock.
 
-Lock granularity: how much data one lock protects, from one global lock to one per record.
+Condition variable: a wait-and-notify object that atomically releases its mutex while sleeping.
 
-Lock striping: k locks shared by many buckets, chosen by hash modulo k.
+Spurious wake-up: a return from wait with no matching notification.
 
-Deadlock: a cycle of threads each waiting for a lock another holds.
+Lost wake-up: a notification sent when no thread is waiting yet, and therefore lost.
 
-Condition variable: a wait queue tied to a mutex, used to wait for a predicate.
-
-Spurious wakeup: a return from wait with no matching notification.
-
-Semaphore: a non-negative counter with P, wait and decrement, and V, increment and wake.
+Semaphore: a non-negative counter with P, which waits and decrements, and V, which increments and wakes.
 
 Reader-writer lock: a lock allowing many readers or one writer.
 
-Byte-range lock: a lock on a half-open range of a file's bytes.
+Byte-range lock: a lock on a range of offsets of a file; ranges conflict if they overlap and one is a write.
+
+Progress graph: a plot of two threads' progress whose paths are executions.
+
+Unsafe region: the states where both threads are inside their critical sections.
+
+Deadlock: threads each waiting for a resource held by another in the set.
+
+Wait-for graph: a graph whose cycle shows a deadlock.
+
+Lock ordering: acquiring mutexes in a fixed total order to rule out circular wait.
+
+Scoped lock: a C plus plus 17 guard that locks several mutexes with a deadlock-avoidance algorithm.
+
+Lock granularity: how much state one lock protects: coarse, fine or striped.
+
+Thread-safe function: a function correct when called from several threads at once.
 
 Reentrant function: a function that touches no shared data.
 
-ThreadSanitizer: the compiler instrumentation that reports data races the run reaches.
+Speedup and efficiency: T 1 over T p, and that divided by p.
 
-Amdahl's law: the speedup bound set by the serial fraction of a program.
+Amdahl's law: the speedup bound set by the serial fraction.
 
-The whole topic in five lines.
+ThreadSanitizer: a compiler instrumentation that reports data races by tracking happens-before.
 
-One: threads share code, globals, heap and descriptors, and own only registers and a stack.
+Support part seven. The whole class in five lines.
 
-Two: plus plus counter is load, add, store, and an unsynchronised conflicting access is a data race, which makes the whole program undefined.
+One: threads share one address space, and any data race, even on a bool, makes the whole program undefined.
 
-Three: mutexes serialise critical sections, RAII guards unlock on every path, and a global lock order removes deadlock.
+Two: an increment is load, add, store; a progress graph shows the unsafe region, and a mutex or an atomic makes it unreachable.
 
-Four: condition variables wait for a predicate, always in a loop, with the state changed under the same mutex.
+Three: deadlock needs four conditions, and a global lock order, or scoped lock, breaks circular wait.
 
-Five: ThreadSanitizer finds the races a run reaches, and Amdahl's law, 1 over the quantity 1 minus p plus p over n, bounds what threads can buy.
+Four: condition variables need a predicate loop, the state changed under the mutex, and an atomic release-and-sleep.
+
+Five: Amdahl bounds the speedup, and a passing run is evidence, never proof; the argument and ThreadSanitizer decide.

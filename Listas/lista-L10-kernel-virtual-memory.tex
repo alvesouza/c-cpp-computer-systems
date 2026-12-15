@@ -185,11 +185,10 @@ F & 14 & 0 & -- & -- & -- & --\\
 
 {\footnotesize\sloppy\noindent\textbf{Instructions.} Eleven exercises on Unit 10 (\texttt{rules/10\_kernel-virtual-memory.md},
 deck \texttt{Aula/class-10/class-10-kernel-virtual-memory.tex}): privileged instructions, address-space arithmetic, page
-tables, the TLB, end-to-end translation, multilevel tables, \texttt{mmap}, the x86-64 four-level walk and copy-on-write
-\texttt{fork}. Nine are real book exercises (CS:APP 3e ch.~9, MOS 4e ch.~1 and~3), reproduced verbatim from the PDFs;
-whatever a statement refers to (a section's assumptions, a figure, an earlier problem) follows it in a
-\emph{Referenced material} block. Two (Questions 10--11) are original exercises, marked as such, for the x86-64 walk
-and copy-on-write, which the books do not drill. \texttt{Listas/check/L10-check.py} reproduces and asserts every
+tables, the TLB, end-to-end translation, multilevel tables, \texttt{mmap}, the x86-64 four-level table and page faults,
+and \texttt{fork} with copy-on-write. All eleven are real book exercises (CS:APP 3e ch.~9, MOS 4e ch.~1 and~3,
+Bakhvalov 2e ch.~3, OSTEP ch.~5), reproduced verbatim from the PDFs; whatever a statement refers to (a section's
+assumptions, a figure, an earlier problem) follows it in a \emph{Referenced material} block. \texttt{Listas/check/L10-check.py} reproduces and asserts every
 number in the solutions; the programs are in \texttt{Listas/check/L10/}. Show your steps.\par}
 
 % =============================================================================
@@ -559,59 +558,42 @@ TLPI ch.~49; \texttt{rules/10\_kernel-virtual-memory.md}, ``mmap''.}
 \end{sol}
 
 % =============================================================================
-\bloco{4}{Harder: the x86-64 walk and copy-on-write}{original exercises \,\textbullet\, Questions 10--11}
+\bloco{4}{The x86-64 page table, the TLB and \texttt{fork}}{Bakhvalov ch.~3; OSTEP ch.~5 \,\textbullet\, Questions 10--11}
 
 % ---------------------------------------------------------------- Q10
-\questao{A four-level walk by hand.}
-\origem{original exercise on the x86-64 four-level page-table walk and PTE permission bits, built on
-\texttt{rules/10\_kernel-virtual-memory.md} (``Paging'', ``PTE bits'', code pattern \texttt{PAGEINDEX}), deck frames
-``x86-64: a four-level page table'', ``PTE bits that matter'' and ``Worked example'', and CS:APP \S9.7.1
-pp.~862--864.}
-
-x86-64 uses 48-bit virtual addresses, 4-KiB pages and four levels of page tables (L4 at the top, L1 the leaf); each
-table is a 4-KiB page of 512 eight-byte entries and \texttt{\%cr3} holds the physical address of the L4 table. In a PTE,
-bit 0 is P (present), bit 1 W (writable), bit 2 U (user), bit 5 A (accessed), bit 6 D (dirty), bit 63 NX (no execute),
-and bits 12--51 hold the physical address of the next table or of the page. A user access succeeds only if every
-level allows it.
-
-Let \texttt{\%cr3} $=$ \hx{1000} and consider the virtual address \hx{00007f123456789a}. The walk finds these PTEs:
-L4: \hx{0000000001234027}, L3: \hx{0000000002345007}, L2: \hx{0000000003456005}, L1: \hx{8000000004567067}.
-\begin{enumerate}[label=(\alph*),topsep=1pt]
-  \item Give the four table indices (hex and decimal) and the page offset.
-  \item Give the physical address of each PTE the MMU reads.
-  \item Decode the flags of each PTE. Which of a user-mode load, store and instruction fetch at this address succeed?
-  For those that do not, say what the hardware and the kernel do, assuming the kernel's own records describe this
-  region as read-only data.
-  \item Give the physical address of the byte.
-  \item How many memory references does this translation cost on a TLB miss, and what keeps that cost low in practice?
+\questao{The four-level page table, page faults, page sizes and the TLB.}
+\fonte{Bakhvalov, \textit{Performance Analysis and Tuning on Modern CPUs}, 2nd ed.\ (2024), Ch.~3 \textit{CPU
+Microarchitecture}, ``Questions and Exercises'', Questions 6, 7 and 8, printed p.~75 [PDF p.~75]; no answers given in
+the book.}
+\begin{enumerate}[label=\arabic*.]
+\setcounter{enumi}{5}
+\item What is the organization of the 4-level page table? What is a page fault?
+\item What is the default page size in x86 and ARM architectures?
+\item What role does the TLB (Translation Lookaside Buffer) play?
 \end{enumerate}
-Check (a), (b) and (d) with a short C program.
 \resolespaco
 
 \begin{sol}
 \begin{notacao}
   \item $\mathrm{idx}_\ell = (\mathrm{VA} \gg (12 + 9(3-\ell)))\ \&\ \hx{1FF}$ for $\ell = 0$ (L4) to $3$ (L1);
-  offset $=$ VA \& \hx{FFF}.
-  \item PTE address at a level $=$ table base $+ 8 \cdot \mathrm{idx}$; next base $=$ PTE \& \hx{000FFFFFFFFFF000}.
+  offset $=$ VA \& \hx{FFF}. PTE address $=$ table base $+ 8 \cdot \mathrm{idx}$; next base $=$ PTE \&
+  \hx{000FFFFFFFFFF000}.
 \end{notacao}
-\passo{(a)}{The low 48 bits are \hx{7f123456789a}. Bits 47--39: \hx{0FE} (254); bits 38--30: \hx{048} (72); bits
-29--21: \hx{1A2} (418); bits 20--12: \hx{167} (359); offset bits 11--0: \hx{89A}.}
-\passo{(b)}{L4 entry at $\hx{1000} + 8 \cdot 254 = \hx{17F0}$; L3 table base \hx{1234000}, entry at
-$\hx{1234000} + 8 \cdot 72 = \hx{1234240}$; L2 base \hx{2345000}, entry at \hx{2345D10}; L1 base \hx{3456000},
-entry at \hx{3456B38}.}
-\passo{(c), flags}{L4 \hx{\ldots027}: P W U A. L3 \hx{\ldots007}: P W U. L2 \hx{\ldots005}: P U (\emph{no W}).
-L1 \hx{8\ldots067}: P W U A D and NX.}
-\passo{(c), accesses}{Load: P and U at every level, so it succeeds. Store: L2 lacks W, and the effective permission is
-the AND along the walk, so the store raises a page fault (protection violation, error code ``present, write, user'').
-Instruction fetch: NX is set in the leaf, so it also faults. Since the kernel's records say the region is read-only
-data (not a copy-on-write area), the fault handler sends \texttt{SIGSEGV} to the process in both cases.}
-\passo{(d)}{PA $=$ (L1 PTE \& \hx{000FFFFFFFFFF000}) $|$ offset $=$ \hx{4567000} $|$ \hx{89A} $=$ \hx{456789A}.}
-\passo{(e)}{Four PTE reads (one per level) before the data access itself, so five memory references. In practice the
-TLB avoids the walk for almost all accesses; on a miss, the paging-structure caches (which keep upper-level entries)
-and the ordinary L1/L2 data caches (which hold recently used PTEs) make most of the four reads cheap; 2-MiB pages
-remove one level and cover 512 times more memory per TLB entry.}
-\passo{Check}{\texttt{Listas/check/L10/q10\_walk.c}, built with \texttt{gcc -std=c17 -O2 -Wall -Wextra -Wpedantic}
-(MSYS2 gcc 15) and run on Windows, printed:}
+\passo{6, organisation}{x86-64 translates 48-bit virtual addresses with 4-KiB pages. The VA splits into four 9-bit
+indices and a 12-bit offset (bits 47--39, 38--30, 29--21, 20--12, 11--0). \texttt{\%cr3} holds the physical address of
+the top table (L4, ``PML4''); each table is one 4-KiB page of $2^9=512$ eight-byte entries, and each entry holds the
+physical address of the next-level table (L3 ``PDPT'', L2 ``PD'', L1 ``PT'') or, at the leaf, of the page, plus flag
+bits: P (present, bit 0), W (bit 1), U (user, bit 2), A (accessed, bit 5), D (dirty, bit 6), NX (bit 63). The
+effective permission is the AND along the walk. A leaf at L2 or L3 (PS bit) maps a 2-MiB or 1-GiB page and ends the
+walk early; 5-level paging (LA57) adds a fifth table for 57-bit addresses. The tree is sparse: only the tables that
+cover mapped regions exist, which is why it beats a flat table ($2^{36}$ entries) by orders of magnitude.}
+\sloppy
+\passo{6, worked walk}{Take \texttt{\%cr3} $=$ \hx{1000}, VA $=$ \hx{00007f123456789a} and the PTEs L4
+\hx{0000000001234027}, L3 \hx{0000000002345007}, L2 \hx{0000000003456005}, L1 \hx{8000000004567067}. Indices 254, 72,
+418, 359, offset \hx{89A}; the MMU reads PTEs at physical addresses \hx{17F0}, \hx{1234240}, \hx{2345D10},
+\hx{3456B38}; PA $=$ \hx{4567000} $|$ \hx{89A} $=$ \hx{456789A}. Flags: every level has P and U, so a user load
+succeeds; L2 lacks W, so a store faults even though the leaf has W; the leaf has NX, so a fetch faults.
+\texttt{Listas/check/L10/q10\_walk.c} (MSYS2 gcc 15, \texttt{-O2 -Wall -Wextra -Wpedantic}) printed:}
 \begin{lstlisting}[language={}]
 L4 index = 0x0fe (254), PTE read at PA 0x17f0
 L3 index = 0x048 ( 72), PTE read at PA 0x1234240
@@ -621,61 +603,67 @@ offset = 0x89a
 user read ok, user write fault, user execute fault
 PA = 0x456789a
 \end{lstlisting}
-\textbf{Answer.} (a) 254, 72, 418, 359, offset \hx{89A}; (b) \hx{17F0}, \hx{1234240}, \hx{2345D10}, \hx{3456B38};
-(c) load succeeds; store and fetch fault (no W at L2; NX at L1) and the process gets \texttt{SIGSEGV}; (d) \hx{456789A};
-(e) 4 PTE reads + 1 data access on a TLB miss.
-\refbib{\texttt{rules/10\_kernel-virtual-memory.md}, ``Paging'', ``PTE bits'', ``TLB'', ``Page faults''; CS:APP \S9.7.1
-``Core i7 Address Translation''; deck frame ``Worked example: translate \texttt{0x7f1234567abc}''.}
+\passo{6, page fault}{A page fault is the exception (vector 14 on x86, a synchronous \emph{fault}) the MMU raises
+when the walk finds P $=0$ at some level or the access violates a permission bit; \texttt{\%cr2} holds the faulting
+VA and an error code says present/not-present, read/write, user/kernel. The kernel's handler consults its own records
+of the region: if the access is legal it allocates or zero-fills a frame, reads it from the file or swap (a
+\emph{major} fault, with disk I/O) or just fixes the PTE (a \emph{minor} fault, e.g.\ copy-on-write or a page already
+in the page cache), then returns to re-execute the faulting instruction; if not, it sends \texttt{SIGSEGV}.}
+\passo{7}{4 KiB on x86 (with 2-MiB and 1-GiB huge pages available). The book's summary gives 16 KB for ARM, which is
+the default on Apple silicon (macOS/iOS); the ARMv8 architecture itself offers 4-, 16- and 64-KiB translation
+granules, and most Linux distributions on ARM servers use 4 KiB (some use 64 KiB).}
+\passo{8}{The TLB caches recent VA$\to$PA translations (with their permission bits). A hit gives the frame in about a
+cycle, in parallel with the L1 cache lookup; a miss triggers the hardware page walk above, up to four dependent
+memory reads (softened by paging-structure caches and by PTEs sitting in L1/L2). Typical cores have small L1 ITLB and
+DTLB and a larger shared L2 TLB (STLB). TLB reach $=$ entries $\times$ page size, which is why huge pages help programs
+with large working sets; PCID/ASID tags let entries survive a context switch, and changing a mapping requires an
+invalidation (\texttt{invlpg}, TLB shootdown on other cores).}
+\par\textbf{Answer.} (6) A four-level radix tree of 512-entry tables indexed by 9-bit slices of the VA, rooted at
+\texttt{\%cr3}; a page fault is the MMU exception on a missing or forbidden translation, handled by the kernel
+(demand paging, copy-on-write, or \texttt{SIGSEGV}). (7) 4 KiB on x86; 16 KiB on Apple's ARM systems (4 KiB is common
+on ARM Linux). (8) The TLB caches translations so that almost no access pays for the page walk.
+\refbib{\texttt{rules/10\_kernel-virtual-memory.md}, ``Paging'', ``PTE bits'', ``TLB'', ``Page faults''; CS:APP \S9.6.2,
+\S9.7.1 ``Core i7 Address Translation''; Bakhvalov 2e \S3.7; deck frame ``x86-64: a four-level page table''.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q11
-\questao{Counting copies under copy-on-write \texttt{fork}.}
-\origem{original exercise on copy-on-write \texttt{fork}, built on \texttt{rules/10\_kernel-virtual-memory.md} (``fork and
-copy-on-write''), deck frame ``Copy-on-write \texttt{fork}'', CS:APP \S9.8.1 ``Shared Objects Revisited'' (private copy-on-write objects) and
-\S9.8.2 ``The \texttt{fork} Function Revisited'' (pp.~869--872), and the WeensyOS Pset 3b description.}
-
-A process owns 120 user pages: 20 read-only code pages and 100 private writable data pages. It calls \texttt{fork}.
-The kernel keeps a reference count per physical page. Rules for copy-on-write: at \texttt{fork} every user page is
-shared and its count becomes 2, and the PTEs of the writable pages are made read-only in \emph{both} processes. On a
-write fault to such a page, if the page's count is 2 the kernel copies it into a new page for the faulting process
-(count of the old page drops to 1), and if the count is already 1 it just makes the PTE writable again. Ignore
-page-table pages and kernel memory.
-
-After the \texttt{fork}, in this order: the child writes once to each of data pages 0--9; the child writes again to
-data pages 0, 1, 2; the parent writes to data pages 0, 1, 50, 51, 52. Then the child exits.
-\begin{enumerate}[label=(\alph*),topsep=1pt]
-  \item How many physical pages does an \emph{eager} \texttt{fork} (copy every writable page at \texttt{fork}, share
-  the code, as in the first version of WeensyOS Pset 3b) copy?
-  \item Under copy-on-write, how many write faults and how many page copies happen in total?
-  \item How many physical user pages are in use just before the child exits, and just after?
-  \item Why can the kernel not skip marking the \emph{parent's} PTEs read-only at \texttt{fork}?
+\questao{A variable across \texttt{fork}.}
+\fonte{Arpaci-Dusseau and Arpaci-Dusseau, \textit{Operating Systems: Three Easy Pieces} (v1.10, 2023), Ch.~5
+\textit{Interlude: Process API}, Homework (Code), Question 1, chapter page 14 (the PDF numbers pages per chapter)
+[PDF p.~76]; no answer given in the book.}
+\textit{Homework (Code).} In this homework, you are to gain some familiarity with the process management APIs about
+which you just read. Don't worry -- it's even more fun than it sounds! You'll in general be much better off if you
+find as much time as you can to write some code, so why not start now?
+\begin{enumerate}[label=\arabic*.]
+\item Write a program that calls \texttt{fork()}. Before calling \texttt{fork()}, have the main process access a
+variable (e.g., \texttt{x}) and set its value to something (e.g., \texttt{100}). What value is the variable in the
+child process? What happens to the variable when both the child and parent change the value of \texttt{x}?
 \end{enumerate}
 \resolespaco
 
 \begin{sol}
-\begin{notacao}
-  \item ref$(x)$: reference count of physical page $x$; ``fault'' $=$ write to a PTE that is currently read-only.
-\end{notacao}
-\passo{(a)}{An eager \texttt{fork} copies the 100 writable pages at once and shares the 20 code pages: 100 copies,
-even though the child will touch only 10 of them.}
-\passo{(b), child writes}{Pages 0--9 each have ref 2: 10 faults, 10 copies; the child's PTEs now point to its
-own writable copies, and the originals drop to ref 1. The second writes to 0, 1, 2 hit writable PTEs: no fault.}
-\passo{(b), parent writes}{Pages 0 and 1: the parent's PTEs are still read-only, so 2 faults, but ref $= 1$ (the child
-already left), so the kernel only makes them writable: 0 copies. Pages 50, 51, 52: ref 2, so 3 faults and 3 copies
-(the parent moves to new pages; the child keeps the originals).}
-\passo{(b), total}{Faults $= 10 + 2 + 3 = 15$; copies $= 10 + 3 = 13$, against 100 for the eager \texttt{fork}.}
-\passo{(c)}{Before the exit: the 120 original pages are all still referenced, plus 13 copies: 133 pages. The child's
-exit drops one reference from each page it maps: its 10 private copies and the originals of pages 50--52 (which only
-the child still used) reach 0 and are freed, $133 - 13 = 120$. The parent is back to 120 pages, 3 of them new frames.}
-\passo{(d)}{If the parent's PTE stayed writable, a parent store would change the shared frame in place and the child
-would see the parent's write, which breaks the separate-address-space semantics of \texttt{fork}. Both sides must fault
-on their first write so the kernel can decide who copies.}
-
-\textbf{Answer.} (a) 100 copies; (b) 15 faults, 13 copies; (c) 133 before the child exits, 120 after; (d) without the
-read-only PTE in the parent, the parent's writes would leak into the child. Simulated with reference counts in
-\texttt{Listas/check/L10-check.py}.
-\refbib{\texttt{rules/10\_kernel-virtual-memory.md}, ``fork and copy-on-write'', pitfall ``Leaking physical pages''; CS:APP
-\S9.8.1--9.8.2; MOS \S3.5.5 ``Shared Pages'' (copy on write); deck frame ``Copy-on-write \texttt{fork}''.}
+\passo{program}{\texttt{Listas/check/L10/q11\_fork\_x.c}: \texttt{x = 100}; \texttt{fork()}; the child prints
+\texttt{x} and \texttt{\&x}, sets \texttt{x = 200} and prints again; the parent sets \texttt{x = 300}, waits for the
+child and prints \texttt{x} and \texttt{\&x}. \emph{Not run here}: MinGW has no \texttt{fork}; build and run it on
+Linux (WSL2 or a VM). On Linux it prints \texttt{x = 100} then \texttt{x = 200} in the child, and \texttt{x = 300} in
+the parent, with the \emph{same} virtual address \texttt{\&x} in both.}
+\passo{value in the child}{\texttt{fork} gives the child a copy of the parent's address space as it was at the call,
+so the child starts with \texttt{x == 100}.}
+\passo{both change \texttt{x}}{Each process changes its own \texttt{x}: the child's 200 never reaches the parent and
+the parent's 300 never reaches the child. The equal addresses are \emph{virtual}: the same VA maps to different
+physical frames in the two page tables.}
+\passo{how the kernel does it}{Linux does not copy at \texttt{fork}; it makes both page tables map the same frames,
+marks the writable pages read-only in \emph{both} processes and counts references per frame. The first write by
+either process to the page holding \texttt{x} (a stack page here) raises a page fault; the handler sees a
+copy-on-write region with reference count 2, copies the frame for the writer and makes its PTE writable. When the
+other process later writes, the count is 1, so the kernel only makes the PTE writable again: one page copy in total
+for this program, not a copy of the whole address space. Marking the parent's PTE read-only is essential: otherwise
+the parent's store would land in the shared frame and the child would see 300.}
+\par\textbf{Answer.} The child sees \texttt{x == 100}. After both write, the child has its value and the parent has
+its own: the two \texttt{x}'s are separate (same virtual address, different physical pages), implemented lazily by
+copy-on-write.
+\refbib{\texttt{rules/10\_kernel-virtual-memory.md}, ``fork and copy-on-write''; CS:APP \S8.4.2, \S9.8.1--9.8.2; MOS
+\S3.5.5 ``Shared Pages''; OSTEP Ch.~5 \S5.1; deck frame ``Copy-on-write \texttt{fork}''.}
 \end{sol}
 
 \end{document}

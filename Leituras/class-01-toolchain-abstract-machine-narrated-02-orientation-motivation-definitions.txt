@@ -1,0 +1,181 @@
+Class 01. The C Toolchain and the C Abstract Machine. File 2 of 7: Parts one to three: orientation, motivation, and the formal setup.
+
+This is one file of the deep listening version of class 01, built from the final class 01 deck, the unit rules file and list L01. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Hexadecimal values are spelled in words after the word hex only where the value is the point. Every listing and tool output comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, where long is 4 bytes; Linux behaviour is labelled typical Linux. The class quotes no timings; CS APP's orders of magnitude are the book's, not measurements. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part one. Orientation: the agenda, where this class sits, the learning goals, and the toolchain behind every listing.
+
+The agenda. The deck runs in nine blocks. One, motivation: bits and context, and a program with two answers. Two, definitions: translation units, linkage, objects, lifetimes and observable behaviour. Three, the toolchain stage by stage: the preprocessor; the compiler, with its front, middle and back end; the assembler; and the linker. Four, the machine under the program, following chapter 1 of CS APP. Five, the C abstract machine: sequencing, the as-if rule, and the three kinds of "not exactly defined". Six, the daily tools: warnings, sanitizers, make, CMake and gdb. Seven, worked examples from list L01. Eight, the empirical side: how to test what the compiler does. Nine, pitfalls, in-class exercises, the lab and the readings.
+
+Where this sits. There is no previous class: this is the entry point of the course. This class covers what happens between the source file hello dot c and a running process, and what the C standard actually promises about your program. The next class, class 02, is about bits, integers and floating point: what the bytes mean. The model course is Harvard's CS 61, Fall 2026, Unit 1, Data representation, with the textbook map CS APP third edition, sections 1.1 to 1.4, and Problem Set 0, a C plus plus warm-up. The class also mirrors the Overview lecture of Carnegie Mellon's 15-213, Spring 2026, and its L0 C Programming Lab. The environment: the labs run on Linux x86-64, in a container, a virtual machine or WSL2, or on Windows with MinGW; the tools are gcc and clang, gdb, make and CMake.
+
+The learning goals. By the end of the class you can do six things. One, run each stage of the toolchain by hand, with the preprocess-only option dash capital E, the compile-to-assembly option dash capital S, the compile-and-assemble option dash c, and the link, and say what each output file contains. Two, tell which stage produced a given error message. Three, sketch the hardware a program runs on, the CPU, the buses, memory and disk, and trace the hello program through it. Four, state what the C abstract machine is, and why the compiler may delete, reorder or fold your code under the as-if rule. Five, distinguish implementation-defined, unspecified and undefined behaviour. Six, build with sensible warnings and sanitizers, and drive make, CMake and gdb.
+
+The toolchain behind every listing in these slides. Five facts, because every number in the class depends on them.
+
+First, the compiler is gcc 15.2 from MSYS2, targeting MinGW-w64, which is 64-bit Windows. Every assembly listing and every output of the symbol lister nm and of the disassembler objdump in the deck was produced on that machine, unless it carries the label "simplified" or "typical Linux".
+
+Second, the object files are in the Windows format, P E slash COFF, not the Linux format ELF. So there is no procedure linkage table suffix on calls, no readelf tool, and the section names differ: the read-only data section is called dot r data instead of dot r o data.
+
+Third, the data model is L L P 64: sizeof long is 4, and pointers are 8 bytes. The preprocessor confirms it: asked to dump its predefined macros, it reports a size of long of 4 and a size of pointer of 8. Linux x86-64 is L P 64, where long is 8.
+
+Fourth, the assembly listings were made at optimisation level two with an option that switches only the calling convention to System V, with unwind tables turned off and AT and T syntax, so arguments arrive in r d i, r s i and the rest, as in CS APP. The assembler directives, the lines that describe sections and alignment rather than instructions, were removed.
+
+Fifth, gcc 15 defaults to C 23: its standard-version macro reads 2023, month 11. So always pass the C 17 standard option, or whichever standard you mean.
+
+Discussion. Why does the deck spend a whole frame on its own toolchain before teaching anything? Because the class is about the difference between what the language promises and what one implementation happens to do. Every observation in the deck is an observation of one implementation. The size of long is the clearest case. On this machine it is 4 bytes; on Linux it is 8; both are correct C, because the standard leaves the size to the implementation. If you copied a Linux tool output into Windows reasoning, you would draw wrong conclusions. The habit to build from the first day is to name the compiler, the version, the target and the flags next to every observation. Class 07 uses the same habit for linking, and Classes 08 and 16 for timing.
+
+Think-aloud check. Why does the deck insist on passing the C 17 standard explicitly with gcc 15? Pause here and answer before you go on.
+
+Answer. Because the default dialect changed: gcc 15 compiles GNU C 23 by default, while gcc 13 defaulted to an older dialect. The same command line, with no standard option, therefore compiles a different language on different compiler versions. Rules that changed between C 17 and C 23, such as old-style function declarations, would behave differently. Passing the standard explicitly makes the language part of the recipe.
+
+Part two. Motivation: a program is bits plus context, one source file with two answers, and why a programmer should understand the compilation system.
+
+Two point one. A program is bits plus context.
+
+The deck shows the classic hello program: include the standard input and output header; define main taking no parameters and returning int; in its body, call printf with the string "hello, world" followed by a newline, then return 0.
+
+On disk this file is just a sequence of bytes. The deck's table gives the first eight bytes, the ASCII codes of the eight characters hash, i, n, c, l, u, d, e. In decimal they are 35, 105, 110, 99, 108, 117, 100 and 101. In hexadecimal they are two three, six nine, six e, six three, six c, seven five, six four and six five.
+
+The key idea, from CS APP section 1.1: the same bytes can be text, an integer, a float, or an instruction. Only the context, the program that reads them, decides.
+
+A book example beyond the deck. CS APP, section 1.1, Figure 1.2 on printed page 39, prints every byte of its version of hello dot c, which has seven lines and declares main with empty parentheses. The figure shows the bytes in rows of sixteen. Counting them, the whole file is 79 bytes; the narration's script rebuilt the file from the figure and confirmed the count and the first eight values. Three details in the figure are worth hearing. Each line ends with the invisible newline byte 10. Each space is the byte 32. And the two characters backslash n written inside the string are two separate bytes in the source file, 92 and 110: the backslash and the letter n. Only the compiler turns them into the single newline byte 10 in the program's data. The book then names the two kinds of files: a file made only of ASCII characters is a text file, and all other files are binary files.
+
+A second illustration, not from the book, to make "context decides" concrete. Take the four bytes 72, 101, 108 and 108. Read as ASCII characters they are the text H, e, l, l. Read as one little-endian 32-bit unsigned integer, with 72 as the least significant byte, they are the number 1819043144. Read as a 32-bit IEEE floating-point number, the same four bytes are about 1.143 times 10 to the 27. Nothing in the bytes says which reading is right. The program that loads them, and the type through which it loads them, decides. All three readings were computed by the narration's script.
+
+Why this matters for the rest of the class. The compiler is a program that reads your bytes as C text. The assembler reads its own output as assembly text. The linker reads object files as structured binary. The processor reads the final bytes as instructions. At each step the same principle holds: the meaning is in the reader. Class 02 develops the integer and floating-point readings; Class 05 the instruction reading.
+
+Two point two. One source file, two answers.
+
+The deck's second motivating program defines a small function, gt2, marked so that the compiler does not inline it. gt2 takes an int x, stores x plus 1 into a local variable y, with a comment that this overflows for INT MAX, and returns whether y is greater than x. The main function reads x from the first command-line argument if there is one, and otherwise uses INT MAX. It prints "gt2 of x equals" followed by the result.
+
+The deck ran it on INT MAX, 2147483647, with four builds, all observed with gcc 15.2 from MSYS2 in C 17 mode. Built at optimisation level zero, it prints 0. At optimisation level one, it prints 1. At optimisation level two, it prints 1. At optimisation level two with the option that makes signed overflow wrap, called dash f wrap v, it prints 0.
+
+The deck's claim: neither answer is a compiler bug. By the end of the class you can explain why both are allowed, and how to catch the bug that makes them differ.
+
+Before the explanation arrives in Part six, think about what each answer means. The answer 0 is what the hardware gives: 2147483647 plus 1 wraps to minus 2147483648, as in Part zero, and minus 2147483648 is not greater than 2147483647. The answer 1 is what mathematics gives: x plus 1 is always greater than x. The program cannot have both answers if C promised hardware wrapping, and it cannot have both if C promised mathematics. It has both because, for this one input, C promises nothing at all.
+
+A variation, from the deck's empirical section. With an argument of 5, every build prints 1: 5 plus 1 is 6, which fits easily in an int, so every correct build must compute 6 greater than 5, true. The disagreement appears only on the one input where the addition overflows. That is a pattern you will meet constantly: undefined behaviour usually hides at an edge of the input space, and the program looks correct everywhere else.
+
+Two point three. Why a programmer should understand the compilation system.
+
+CS APP section 1.3, "It Pays to Understand How Compilation Systems Work", on pages 42 and 43, gives three reasons.
+
+First, optimizing program performance. Is a switch statement faster than a chain of if statements? What does a function call cost? You answer these by reading the code the compiler emits. Classes 05, 06 and 16 do exactly that.
+
+Second, understanding link-time errors. In the book's words: what does it mean when the linker reports that it cannot resolve a reference? And what happens if two files define the same global? Class 07 answers both.
+
+Third, avoiding security holes. Buffer overflows come from not knowing how data and control information sit on the stack. That is Class 06.
+
+The deck adds a fourth reason for this course: knowing which promises the language makes tells you which of the compiler's transformations you may rely on. The gt2 program is the first example. If you believe C promises hardware wrapping, you will write overflow checks of the form "if x plus 1 is less than x", and the optimiser will delete them. Class 03 is devoted to that trap.
+
+Think-aloud checks for part two.
+
+Question one. A file contains the bytes 104, 105 and 10. If a text editor opens it, what do you see? If a program reads the first two bytes as a little-endian 16-bit integer, what number does it get? Pause here and answer before you go on.
+
+Answer. As text, 104 is h, 105 is i, and 10 is a newline: the word "hi" followed by a line break. As a little-endian 16-bit integer, the first byte, 104, is the low byte and the second, 105, the high byte: 105 times 256 plus 104, which is 26880 plus 104, that is 26984. Same bytes, two contexts, two meanings.
+
+Question two. The gt2 program printed 0 at optimisation level zero. Does that prove the level-zero build is the correct one? Pause here and answer before you go on.
+
+Answer. No. For the input INT MAX the addition overflows, a signed overflow, so the standard imposes no requirement on that execution. Level zero happens to show the hardware's wrap-around; level two happens to show the mathematical answer. Neither is "the right one", because there is no right one. The correct fix is in the source: do not overflow, or use unsigned arithmetic if wrap-around is what you mean, or compile with the wrapping option and accept a dialect that is no longer standard C.
+
+Part three. The formal setup: definitions.
+
+This part gives the vocabulary that every later claim uses. It has six groups: translation units and object files; declarations, definitions and linkage; objects, values and types; storage duration, lifetime and scope; observable behaviour; and the kinds of behaviour.
+
+Three point one. Translation units and object files.
+
+A source file is a text file of C. With every header it includes, after preprocessing, it forms a translation unit, abbreviated T U. The compiler sees one translation unit at a time; it never sees your whole program at once.
+
+A relocatable object file, with the suffix dot o, holds the machine code and data of one translation unit, with addresses not yet fixed, and a symbol table of what it defines and what it needs.
+
+An executable object file is the result of combining objects and libraries, with every reference resolved, ready to be loaded. CS APP section 7.3 names a third kind of object file, the shared object, which Class 07 treats.
+
+The compilation system is the set of programs that perform the four phases: the preprocessor, the compiler, the assembler and the linker. That is CS APP section 1.2, Figure 1.3.
+
+The compiler driver is the program gcc itself, which runs those programs in order.
+
+Discussion. Why does "one translation unit at a time" matter? Because it explains a whole family of errors. When the compiler translates main dot c, it cannot look inside twice dot c to see whether a function twice really exists or what its parameters are. It only knows what main dot c, with its headers, declares. So the compiler trusts declarations, and only the linker, which sees all the objects together, can discover that a promised definition is missing. Part four shows both kinds of error with real messages.
+
+Three point two. Declaration, definition and linkage.
+
+The deck shows a small file and labels each line. A line that declares a function f taking an int and returning an int, marked extern, without a body: a declaration. The function f with its body, returning x plus 1: a definition. A global int called counter, initialised to 1: a definition with external linkage. A file-scope int called hidden, marked static: a definition with internal linkage. An int called limit, marked extern, without an initialiser: a declaration only. And inside a function g, a local int: no linkage at all.
+
+A declaration says that a name exists and gives its type. A definition also creates the object or the function body. Linkage says whether the same name in another translation unit refers to the same entity: external linkage, yes; internal linkage, which a static at file scope gives, no; and none, for locals. The rule of thumb: declarations in headers, exactly one definition per program in a dot c file.
+
+A foundational example, an illustration, not from the book. Two files, a dot c and b dot c. Case one: each file contains a file-scope static int n, one initialised to 1 and the other to 2. The program links, and there are two independent variables, each visible only inside its own file, because internal linkage means the name n in one file never refers to the n in the other. Case two: each file contains a plain int n initialised to 1, without static. Now both names have external linkage, so they must refer to one entity, and that entity has two definitions. The linker refuses with "multiple definition of n". The deck shows exactly that message in Part four, for a variable called count defined in a header. Case three, the correct pattern: the header declares n with extern and no initialiser, a dot c defines it once, and b dot c only includes the header. Then every mention of n in both files refers to the single definition.
+
+Why each piece of the rule is needed. Without declarations, the compiler of b dot c could not know the type of n, and would either refuse or guess. Without the "exactly one definition" part, the linker would face an ambiguity it cannot resolve. Without internal linkage, every helper variable in every file would compete for one global namespace, and two libraries that both used a counter called count would collide.
+
+A common confusion: thinking that static always means "lives for the whole program". At file scope, static changes linkage, and the storage duration is static anyway. Inside a block, static changes storage duration, and there is no linkage either way. Worked example 4 in Part eight returns to this: the same keyword does two jobs.
+
+Three point three. Objects, values and types.
+
+An object is a region of storage whose contents represent values. A variable names an object; malloc creates one without a name.
+
+A value is what an object holds, interpreted through a type.
+
+The deck quotes Gustedt, Modern C, section 5.1, "The abstract state machine". Takeaway 5.2: all values are numbers or translate to numbers. Takeaway 5.3: all values have a type that is statically determined. Takeaway 5.5: a value's type determines the results of all operations.
+
+A running program is a sequence of states, the values of all objects, and every statement changes the state. That sequence is what the standard specifies: not registers, not addresses.
+
+A foundational example of takeaway 5.5, an illustration, not from the book. Divide 7 by 2. If both operands are int, the result is 3: integer division discards the fraction. If either is a double, the result is 3.5. The digits in the source are the same; the type alone decided the operation. The same is true of the comparison in the gt2 program: x plus 1 greater than x means one thing for int and another for unsigned, as Part six derives.
+
+Why "statically determined" matters. Because the type is known at compile time, the compiler can choose the right instruction for each operation before the program runs: a signed or an unsigned comparison, an integer or a floating-point division. It also means that the abstract machine's rules for an operation, including what is undefined, are fixed by the types in the source, not by the values at run time.
+
+Three point four. Storage duration, lifetime and scope.
+
+The deck gives a table with four storage durations. Automatic: the lifetime runs from entry to the block until it exits; declared by a local variable or a parameter. Static: the lifetime is the whole execution; declared at file scope, or with static inside a block. Allocated: from malloc until free; created by malloc, calloc or realloc. Thread: the whole life of the thread; declared with the thread-local keyword, which Class 14 uses.
+
+Seacord, Effective C, chapter 2: "Scope and lifetime are entirely different concepts. Scope applies to identifiers, whereas lifetime applies to objects."
+
+Using an object outside its lifetime, such as through a pointer to a dead local or to a freed block, is undefined behaviour.
+
+The key idea: "stack" and "heap" are not in the C standard. They are how an implementation realises automatic and allocated storage.
+
+A foundational example on scope versus lifetime, an illustration, not from the book. A function called next has a block-scope static int called seen, initialised to 0, and an automatic int called fresh, also initialised to 0. Each call increments both and returns seen times 10 plus fresh. Call it three times. First call: seen goes from 0 to 1, fresh is created as 0 and becomes 1; the result is 11. Second call: seen still holds 1 from before, because its lifetime is the whole program, so it becomes 2; fresh is created again from scratch at 0 and becomes 1; the result is 21. Third call: 31. Both names have the same scope, the function body, but their lifetimes differ completely. The static object survives between calls; the automatic one is born and dies with every call.
+
+What breaks without the distinction. Suppose a function returns the address of its automatic variable fresh. The scope question, "can the caller name fresh?", has the answer no, and that seems harmless because the caller uses a pointer, not the name. The lifetime question is the one that matters: fresh's lifetime ended when the function returned, so any use of that pointer is undefined behaviour. On real hardware the bytes are still there in the old stack frame, until the next call overwrites them, which is why such bugs often appear to work. Class 03 makes this its central example, and Class 06 shows the stack frames.
+
+Three point five. Observable behaviour.
+
+The standard requires only that a conforming implementation reproduce the program's observable behaviour. That is C 17, section 5.1.2.3, "Program execution". The least requirements are three. One, accesses to volatile objects are evaluated strictly by the rules of the abstract machine. Two, at program termination, all data written into files is identical to what the abstract machine would have produced. Three, the input and output dynamics of interactive devices: prompts appear before the program waits for input.
+
+The key idea: everything else, where a variable lives, in which order independent stores happen, whether a loop runs at all, is the implementation's business.
+
+A foundational example of the third requirement, an illustration, not from the book. A program prints "Enter a number" without a newline, then reads a number from the keyboard. Output to a terminal is usually buffered: the library collects characters and writes them in batches. If the batch were written only after the read, you would face a blank screen waiting for input you were never asked for. The interactive-device requirement forbids that outcome, which is why the standard library flushes a terminal's pending output before it waits for input, or why careful programs flush explicitly. What is observable is the order a person sees, prompt first, then the wait.
+
+A second illustration, not from the book, of what is not observable. A function stores 3 into a local variable, then 4, then returns it. No person, file or device can tell whether the store of 3 ever happened. So the implementation may skip it. Worked example 5 in Part eight shows gcc doing exactly that with a real function.
+
+Three point six. The kinds of behaviour.
+
+C 17 section 3.4 defines the terms used throughout the standard.
+
+Implementation-defined, section 3.4.1: unspecified behaviour where each implementation documents how the choice is made.
+
+Unspecified, section 3.4.4: the standard gives two or more possibilities and imposes no requirement on which is chosen in any instance.
+
+Undefined, section 3.4.3: behaviour, upon use of a nonportable or erroneous program construct or of erroneous data, for which the standard imposes no requirements.
+
+Defined: everything else. The abstract machine says exactly what happens.
+
+The deck's warning: "no requirements" covers the whole execution, including what happened before the faulty operation in program order.
+
+Discussion. Why would undefined behaviour reach backwards in time? Because the requirement is on the execution as a whole. An implementation is judged on whether its whole execution matches some allowed execution of the abstract machine. If the abstract machine's execution contains undefined behaviour at step 100, then there is no allowed execution to match, and the implementation is free from step 1. In practice this shows up when the compiler, reasoning that some later operation cannot be undefined, moves or deletes earlier code. Class 03 shows examples; Part six of this class gives the precise statement.
+
+A way to remember the four kinds, an illustration, not from the book, using a restaurant. Defined: the menu says exactly what you get. Implementation-defined: the menu says "soup of the day", and each restaurant posts which soup on the door. Unspecified: "a side of vegetables", and the kitchen may change which ones without telling you, even between two plates on the same table. Undefined: you ordered something that is not on the menu, and the restaurant owes you nothing at all, not even a refusal.
+
+Think-aloud checks for part three.
+
+Question one. Two files each contain a file-scope static int called total. Does the program link? Now remove static from both. Pause here and answer before you go on.
+
+Answer. With static, yes: each total has internal linkage, so they are two different objects that never meet in the linker. Without static, both have external linkage and both are definitions, so the linker reports a multiple definition of total. The reasoning goes through linkage, not storage duration, since the storage duration is static in both cases.
+
+Question two. Is "the variable lives on the stack" a statement about the C language? Pause here and answer before you go on.
+
+Answer. No. The language says the variable has automatic storage duration: its lifetime runs from entry into its block until the block exits. The stack is one implementation of that. Part six shows that an optimiser may keep such a variable only in a register, or remove it entirely when it can track its value.
+
+Question three. A program prints a line to the screen, computes a large intermediate result it never uses, and then writes a file. Which of these are observable behaviour? Pause here and answer before you go on.
+
+Answer. The printed line and the file contents are observable: the first is interactive output, the second is data written to a file at termination. The unused intermediate result is not observable, so an implementation may skip computing it. The test is always "could a person, a file or a volatile access tell the difference?"
+
+You should now be able to define a translation unit, a relocatable object and an executable; tell a declaration from a definition and say which linkage each name has; define object, value and type, and give Gustedt's three takeaways; name the four storage durations and separate scope from lifetime; list the three observable behaviours of C 17 section 5.1.2.3; and define implementation-defined, unspecified and undefined behaviour with their section numbers.

@@ -1,17 +1,64 @@
 \documentclass[aspectratio=169,11pt]{beamer}
 \input{../_preamble.tex}
+\usepackage{array}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
 \title{Class 07 --- Compilation, Linking and Loading}
 \subtitle{C and C++ through Computer Systems}
 \author{Self-study course}
 \date{}
 
+% captions for real tool output in this deck
+\newcommand{\realasm}{{\footnotesize gcc 15.2 \texttt{-O2 -mabi=sysv} (MSYS2), directives removed.}}
+\newcommand{\realrun}{{\footnotesize Real output, MSYS2 gcc 15.2 / GNU binutils (MinGW-w64, PE/COFF), Intel Core i7-9750H.}}
+\newcommand{\typlinux}{{\footnotesize Typical Linux output, not generated here.}}
+\newcommand{\simpl}{{\footnotesize Simplified (Linux ELF form), not compiler output.}}
+\newcommand{\csappfig}[1]{{\footnotesize Quoted from CS:APP3e Figure #1 (Linux x86-64), not generated here.}}
+\tikzset{sec/.style={draw, minimum width=34mm, minimum height=4.6mm, inner sep=1pt, font=\ttfamily\scriptsize},
+         box/.style={draw=gray, fill=gray!8, rounded corners=1pt, minimum height=6mm, align=center},
+         tool/.style={draw=accent, thick, fill=accent!10, minimum height=8mm, align=center}}
+% listings at 7pt: two-column frames hold ~44 characters per code line
+\lstset{basicstyle=\ttfamily\fontsize{7}{8.2}\selectfont}
+\lstdefinestyle{tiny}{basicstyle=\ttfamily\fontsize{6}{7}\selectfont}
+
 \begin{document}
 
 \frame{\titlepage}
 
+% ==================================================================
+% 1. OPENING
+% ==================================================================
+\begin{frame}{Agenda}
+\small
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{enumerate}
+  \item Motivation: link errors, a silent overwrite, one call with three fates
+  \item Compiler drivers and static linking (CS:APP \S7.1--7.2)
+  \item Object files and the relocatable ELF layout (\S7.3--7.4)
+  \item Symbols and symbol tables (\S7.5)
+  \item Symbol resolution: strong/weak, \texttt{-fno-common}, C++ names, static
+        libraries and the left-to-right scan (\S7.6)
+  \item Relocation: entries, PC-relative and absolute algorithms (\S7.7)
+\end{enumerate}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{enumerate}\setcounter{enumi}{6}
+  \item Executable object files and loading (\S7.8--7.9)
+  \item Shared libraries, \texttt{dlopen} (\S7.10--7.11)
+  \item PIC, GOT, PLT and lazy binding (\S7.12)
+  \item Library interpositioning at compile, link and run time (\S7.13)
+  \item Tools (\S7.14), build systems; empirical side: inspection, link maps,
+        \texttt{LD\_DEBUG}, measuring binding cost
+  \item Pitfalls, in-class exercises, lab, readings
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
 \begin{frame}{Where this sits}
 \begin{itemize}
-  \item \textbf{Previous class (06):} procedures and the stack at run time.
+  \item \textbf{Previous class (06):} procedures and the stack at run time. We wrote
+        \texttt{call g} many times; today: who fills in the address of \texttt{g}?
   \item \textbf{This class:} how separately compiled files become one program --- symbols,
         relocation, ELF, static and shared libraries, PIC, the GOT and PLT, interposition,
         and what C++ adds (mangling, inline functions, templates, the ODR).
@@ -27,16 +74,42 @@
 \begin{enumerate}
   \item Name the sections of a relocatable ELF object and say what each holds.
   \item Classify every symbol of a file as global, external or local, and predict how the
-        linker resolves duplicates.
-  \item Explain why library order on the command line matters for static libraries.
-  \item Compute a PC-relative and an absolute relocation by hand.
-  \item Explain PIC, the GOT and the PLT, lazy binding, and run-time interposition.
+        linker resolves duplicates, under the book's rules and under \texttt{-fno-common}.
+  \item Run the archive algorithm ($E$, $U$, $D$) by hand and explain why library order on
+        the command line matters.
+  \item Compute a PC-relative and an absolute relocation by hand, and check it against real
+        bytes.
+  \item Explain loading, shared libraries, PIC, the GOT and the PLT, lazy vs eager binding.
+  \item Interpose on a library function at compile, link and run time.
   \item Explain name mangling, \texttt{extern "C"}, COMDAT folding of inline/template code,
         and ODR violations.
 \end{enumerate}
 \end{frame}
 
-\begin{frame}[fragile]{Motivation: three messages and a silent bug}
+\begin{frame}{The toolchain behind every listing in these slides}
+\small
+\begin{itemize}
+  \item Compiler: \textbf{gcc/g++ 15.2} from MSYS2, target \textbf{MinGW-w64} (Windows x64),
+        GNU binutils (\texttt{ld}, \texttt{nm}, \texttt{objdump}, \texttt{ar}), Intel Core
+        i7-9750H. Every output marked \emph{real} was produced there.
+  \item Objects and executables here are \textbf{PE/COFF}, not ELF: relocation types are
+        \texttt{IMAGE\_REL\_AMD64\_*}, string literals go to \texttt{.rdata}, DLLs replace
+        \texttt{.so}, import tables replace the PLT. There is no \texttt{readelf},
+        \texttt{LD\_PRELOAD} or \texttt{LD\_DEBUG}.
+  \item ELF-only material is either quoted from CS:APP3e with the figure number, or labelled
+        \emph{typical Linux output, not generated here}, or \emph{simplified}.
+  \item The same ideas show up in both formats: symbols, sections, relocation entries,
+        archives, an indirection table for imported addresses.
+  \item Data model \textbf{LLP64}: \texttt{sizeof(long) == 4}; irrelevant to most of today.
+  \item Programs, outputs and the arithmetic script: \texttt{c07/} in the course build files;
+        the lab was built there from \texttt{Labs/lab-07-linking-loading/}.
+\end{itemize}
+\end{frame}
+
+% ==================================================================
+% 2. MOTIVATION
+% ==================================================================
+\begin{frame}[fragile]{Motivation (1): three messages and a silent bug}
 \begin{columns}[T]
 \begin{column}{0.48\textwidth}
 \begin{lstlisting}[language=bash]
@@ -49,6 +122,7 @@ $ ./prog
 libraries: libvector.so: cannot open
 shared object file
 \end{lstlisting}
+{\footnotesize Abridged messages; the third is the Linux loader's.}
 \end{column}
 \begin{column}{0.49\textwidth}
 \small
@@ -65,20 +139,142 @@ shared object file
 \end{columns}
 \end{frame}
 
-\begin{frame}{Static linking}
+\begin{frame}[fragile]{Motivation (2): the linker used to overwrite your variables}
+\begin{columns}[T]
+\begin{column}{0.42\textwidth}
+\begin{lstlisting}[language=C]
+/* foo5.c */
+#include <stdio.h>
+void f(void);
+int y = 15212;
+int x = 15213;
+int main() {
+    f();
+    printf("x = 0x%x y = 0x%x \n", x, y);
+    return 0;
+}
+/* bar5.c */
+double x;
+void f() { x = -0.0; }
+\end{lstlisting}
+{\footnotesize CS:APP3e \S7.6.1, pp.\ 718--719.}
+\end{column}
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -Og -fcommon -o foobar5c foo5.c bar5.c
+$ ./foobar5c
+x = 0x0 y = 0x80000000
+$ nm foobar5c.exe | grep ' [xy]$'
+0000000140009000 D x
+0000000140009004 D y
+$ gcc -Og -o foobar5 foo5.c bar5.c        # gcc >= 10 default
+ld: bar5.c:(.bss+0x0): multiple definition of `x';
+    foo5.c:(.data+0x0): first defined here
+\end{lstlisting}
+\realrun
+\small
+\begin{itemize}
+  \item Both files compile cleanly. Linked the old way, \texttt{bar5.c}'s 8-byte store
+        lands on \texttt{x} \emph{and} \texttt{y}.
+  \item Today's default turns it into a link error. Why both happen is the
+        \emph{symbol resolution} part of today.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Motivation (3): one \texttt{call}, three fates}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}[style=tiny]
+main2.o (relocatable): a hole and a note
+  24: e8 00 00 00 00   call 29 <main+0x29>
+          25: IMAGE_REL_AMD64_REL32  addvec
+
+prog_s.exe (linked with libvector.a): filled in
+  140008844: e8 17 8c ff ff  call 140001460 <addvec>
+
+prog_d.exe (linked with libvector.dll): via a stub
+  140008814: e8 c7 ff ff ff  call 1400087e0 <addvec>
+  1400087e0: ff 25 7a 6b 00 00
+                 jmp *0x6b7a(%rip)  # <__imp_addvec>
+\end{lstlisting}
+\realrun{} {\footnotesize Lab 07, \texttt{objdump -dr} / \texttt{-d}.}
+\end{column}
+\begin{column}{0.45\textwidth}
+\small
+\begin{itemize}
+  \item The compiler cannot know where \texttt{addvec} will be: it emits a placeholder
+        and a \emph{relocation entry}.
+  \item Static link: the linker writes the final displacement (we will compute
+        \texttt{17 8c ff ff} by hand).
+  \item Dynamic link: the call goes to a stub that jumps through a table the loader
+        fills in. On Linux that is the PLT and GOT.
+  \item By the end of the class you can explain every byte on the left.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 3. COMPILER DRIVERS, STATIC LINKING, OBJECT FILES
+% ==================================================================
+\begin{frame}[fragile]{Compiler drivers (CS:APP \S7.1, Figures 7.1--7.2)}
+\begin{columns}[T]
+\begin{column}{0.36\textwidth}
+\begin{lstlisting}[language=C]
+/* main.c */
+int sum(int *a, int n);
+int array[2] = {1, 2};
+int main() {
+    int val = sum(array, 2);
+    return val;
+}
+/* sum.c */
+int sum(int *a, int n) {
+    int i, s = 0;
+    for (i = 0; i < n; i++)
+        s += a[i];
+    return s;
+}
+\end{lstlisting}
+{\footnotesize CS:APP Figure 7.1 (blank lines removed).}
+\end{column}
+\begin{column}{0.61\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -v -Og -o prog main.c sum.c      (lines shortened)
+ .../15.2.0/cc1.exe -quiet -v ... main.c ...
+ .../bin/as.exe -v -o ...\Temp\ccl90apv.o ...
+ .../15.2.0/cc1.exe -quiet -v ... sum.c ...
+ .../bin/as.exe -v -o ...\Temp\ccwfcafx.o ...
+ .../15.2.0/collect2.exe -plugin ... (runs ld)
+$ gcc -Og -save-temps -c main.c   ->  main.i main.s main.o
+\end{lstlisting}
+\realrun
+\small
+\begin{itemize}
+  \item The \emph{driver} \texttt{gcc} runs the preprocessor (inside \texttt{cc1}), the
+        compiler \texttt{cc1}, the assembler \texttt{as} once per file, then the linker
+        (\texttt{collect2} $\to$ \texttt{ld}) once.
+  \item Each \texttt{.c} becomes a \emph{relocatable object file} independently: this is
+        separate compilation. Only the linker sees all of them.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Static linking (CS:APP \S7.2)}
 \begin{center}
-\begin{tikzpicture}[font=\footnotesize, >=Stealth,
-  f/.style={draw=gray, fill=gray!8, rounded corners=1pt, minimum height=6mm, align=center},
-  t/.style={draw=accent, thick, fill=accent!10, minimum height=8mm, align=center}]
-  \node[f] (m) at (0,1.4) {\texttt{main.c}};
-  \node[f] (s) at (0,0) {\texttt{sum.c}};
-  \node[t] (d1) at (2.8,1.4) {cpp, cc1, as};
-  \node[t] (d2) at (2.8,0) {cpp, cc1, as};
-  \node[f] (mo) at (5.4,1.4) {\texttt{main.o}};
-  \node[f] (so) at (5.4,0) {\texttt{sum.o}};
-  \node[f] (la) at (5.4,-1.3) {\texttt{libc.a} (archive of \texttt{.o})};
-  \node[t, minimum height=20mm] (ld) at (8.3,0.2) {Linker\\\texttt{ld}};
-  \node[f] (p) at (11.0,0.2) {\texttt{prog}\\fully linked\\executable};
+\begin{tikzpicture}[font=\footnotesize, >=Stealth]
+  \node[box] (m) at (0,1.4) {\texttt{main.c}};
+  \node[box] (s) at (0,0) {\texttt{sum.c}};
+  \node[tool] (d1) at (2.8,1.4) {cpp, cc1, as};
+  \node[tool] (d2) at (2.8,0) {cpp, cc1, as};
+  \node[box] (mo) at (5.4,1.4) {\texttt{main.o}};
+  \node[box] (so) at (5.4,0) {\texttt{sum.o}};
+  \node[box] (la) at (5.4,-1.3) {\texttt{libc.a} (archive of \texttt{.o})};
+  \node[tool, minimum height=20mm] (ld) at (8.3,0.2) {Linker\\\texttt{ld}};
+  \node[box] (p) at (11.0,0.2) {\texttt{prog}\\fully linked\\executable};
   \draw[->] (m) -- (d1); \draw[->] (s) -- (d2);
   \draw[->] (d1) -- (mo); \draw[->] (d2) -- (so);
   \draw[->] (mo) -- (ld); \draw[->] (so) -- (ld); \draw[->] (la) -- (ld);
@@ -94,10 +290,48 @@ The linker does two jobs (CS:APP \S7.2):
         every reference to use them, following the \emph{relocation entries} left by the
         assembler.
 \end{enumerate}
-The linker knows nothing about C types: only names, sections, sizes and bytes.
+\keyidea{The linker knows nothing about C types: only names, sections, sizes and bytes.}
 \end{frame}
 
-\begin{frame}{Anatomy of a relocatable ELF object}
+\begin{frame}{Object files: three kinds, several formats (CS:APP \S7.3)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\textbf{Definitions.}
+\begin{itemize}
+  \item \textbf{Relocatable object file} (\texttt{.o}): code and data in a form that can be
+        combined with other relocatable files at link time.
+  \item \textbf{Executable object file}: code and data that can be copied into memory and
+        run.
+  \item \textbf{Shared object file} (\texttt{.so}, \texttt{.dll}): a relocatable file of a
+        special kind that can be loaded and linked dynamically, at load time or run time.
+\end{itemize}
+\end{column}
+\begin{column}{0.46\textwidth}
+\small
+\textbf{Formats.}\par\smallskip
+\begin{tabular}{@{}ll@{}}
+\toprule
+System & Format\\
+\midrule
+Linux, BSD & ELF\\
+Windows & PE/COFF\\
+macOS & Mach-O\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.5em}
+\begin{itemize}
+  \item An \emph{object module} is a sequence of bytes; an object \emph{file} is a module
+        stored on disk.
+  \item \texttt{objdump -f} here: \texttt{prog.exe: file format pei-x86-64}, a
+        \texttt{.o}: \texttt{pe-x86-64}. \realrun
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Anatomy of a relocatable ELF object (CS:APP \S7.4, Figure 7.3)}
 \begin{columns}[c]
 \begin{column}{0.4\textwidth}
 \centering
@@ -113,6 +347,7 @@ The linker knows nothing about C types: only names, sections, sizes and bytes.
   \node[s, fill=gray!10] at (0,0.92) {\texttt{.debug}, \texttt{.line} (\texttt{-g})};
   \node[s, fill=gray!10] at (0,0.46) {\texttt{.strtab}};
   \node[s, fill=gray!25] at (0,0) {section header table};
+  \draw[decorate, decoration={brace, mirror}] (-1.9,4.4) -- (-1.9,0.2) node[midway, left, align=right] {sections};
 \end{tikzpicture}
 \end{column}
 \begin{column}{0.57\textwidth}
@@ -133,12 +368,88 @@ Section & Holds\\
 
 \vspace{0.4em}
 CS:APP writes \texttt{.rel.text}; x86-64 uses \texttt{.rela} sections, which store the
-addend explicitly. Inspect with \texttt{readelf -S}, \texttt{-s}, \texttt{-r}.
+addend explicitly. On Linux inspect with \texttt{readelf -S}, \texttt{-s}, \texttt{-r}.
+The ELF header (16-byte magic, word size, byte order, file type, machine) starts the file.
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Symbols}
+\begin{frame}[fragile]{The same idea on this machine: sections of a PE/COFF object}
+\begin{columns}[T]
+\begin{column}{0.56\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -O2 -c m.c && objdump -h m.o     (abridged)
+Idx Name          Size      File off  Algn
+  0 .text         00000000  00000000  2**4
+  1 .data         00000010  00000154  2**4
+                  CONTENTS, ALLOC, LOAD, RELOC, DATA
+  2 .bss          00000010  00000000  2**4
+                  ALLOC
+  3 .rdata        00000010  00000164  2**4
+                  CONTENTS, ALLOC, LOAD, READONLY, DATA
+  4 .text.startup 00000040  00000174  2**4
+                  CONTENTS, ALLOC, LOAD, RELOC, READONLY, CODE
+  5 .xdata.startup 00000008 000001b4  2**2
+  6 .pdata.startup 0000000c 000001bc  2**2
+\end{lstlisting}
+\realrun
+\end{column}
+\begin{column}{0.41\textwidth}
+\small
+\begin{itemize}
+  \item Same roles, other names: \texttt{.rdata} is PE's \texttt{.rodata};
+        \texttt{.pdata}/\texttt{.xdata} hold unwind tables.
+  \item \texttt{.bss} has a size (\texttt{0x10}) but flag \texttt{ALLOC} only: no
+        \texttt{CONTENTS}, file offset 0. It occupies no bytes in the file.
+  \item \texttt{RELOC}: the section has relocation entries.
+  \item At \texttt{-O2} gcc puts \texttt{main} in \texttt{.text.startup}, so
+        \texttt{.text} is empty.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 4. SYMBOLS
+% ==================================================================
+\begin{frame}[fragile]{Symbols and symbol tables (CS:APP \S7.5): definitions}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\small
+Each relocatable module $m$ has a symbol table with three kinds of symbols:
+\begin{itemize}
+  \item \textbf{Global}: defined by $m$, can be referenced by other modules
+        (non-\texttt{static} functions and globals).
+  \item \textbf{External}: referenced by $m$, defined elsewhere.
+  \item \textbf{Local}: defined and referenced only in $m$ (\texttt{static} functions
+        and variables).
+\end{itemize}
+\pitfall{Local \emph{linker} symbols are not local \emph{program} variables: automatic
+variables live on the stack and have no symbol at all.}
+\end{column}
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+typedef struct {
+    int   name;      /* String table offset */
+    char  type:4,    /* Function or data */
+          binding:4; /* Local or global */
+    char  reserved;  /* Unused */
+    short section;   /* Section header index */
+    long  value;     /* Section offset or
+                        absolute address */
+    long  size;      /* Object size in bytes */
+} Elf64_Symbol;
+\end{lstlisting}
+{\footnotesize CS:APP Figure 7.4 (comments shortened).}
+\footnotesize
+Pseudosections: \textbf{ABS} (not relocated), \textbf{UNDEF} (referenced here, defined
+elsewhere), \textbf{COMMON} (uninitialised data not yet allocated). They exist only in
+relocatable files.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Symbols in one file}
 \begin{columns}[T]
 \begin{column}{0.5\textwidth}
 \begin{lstlisting}[language=C]
@@ -146,155 +457,1149 @@ addend explicitly. Inspect with \texttt{readelf -S}, \texttt{-s}, \texttt{-r}.
 #include <stdio.h>
 int buf[2] = {1, 2};    // global, .data
 static int calls;       // local, .bss
-const char *msg = "hi"; // global, .data
+const char *msg = "hi"; // see next frame
 void swap(void);        // external
 int main(void) {
     static int once = 1; // local, .data
     int i = 0;           // NOT a symbol
     swap(); calls++;
-    printf("%d\n", buf[0] + i + once);
+    printf("%d %s\n", buf[0] + i + once, msg);
+    return calls;
 }
 \end{lstlisting}
 \end{column}
 \begin{column}{0.47\textwidth}
 \begin{lstlisting}[language=bash]
-$ nm m.o
+$ gcc -O0 -c m.c && nm m.o
 0000000000000000 D buf
 0000000000000000 b calls
 0000000000000000 T main
 0000000000000008 D msg
-0000000000000000 d once.0
-                 U printf
+0000000000000010 d once.0
+                 U __main
+                 U __mingw_printf
                  U swap
 \end{lstlisting}
-\small
+{\footnotesize Real (MSYS2 gcc 15.2, PE/COFF); section symbols removed.}
+\footnotesize
 \begin{itemize}
-  \item Upper case = global, lower case = local (\texttt{static}). \texttt{T}/\texttt{D}/%
-        \texttt{B}/\texttt{R}: text, data, bss, rodata. \texttt{U}: undefined here.
-  \item Automatic locals live on the stack: the linker never sees them.
-  \item \texttt{static} locals get a decorated name (\texttt{once.0}) to stay unique.
+  \item Upper case = global, lower case = local. \texttt{T}/\texttt{D}/\texttt{B}/%
+        \texttt{R}: text, data, bss, read-only; \texttt{U}: undefined.
+  \item \texttt{static} locals get a unique name (\texttt{once.0}).
+  \item MinGW adds \texttt{\_\_main} and \texttt{\_\_mingw\_printf}.
 \end{itemize}
 \end{column}
 \end{columns}
-{\footnotesize Exact \texttt{nm} output (offsets, the \texttt{.0} suffix) varies with the gcc
-version and flags.}
 \end{frame}
 
-\begin{frame}{Symbol resolution and duplicate names}
+\begin{frame}[fragile]{Where does \texttt{msg} live? \texttt{.data} vs \texttt{.data.rel.local}}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\footnotesize
+\texttt{const char *msg = "hi";} defines \emph{two} objects:
 \begin{itemize}
-  \item Local symbols are easy: unique within their object.
-  \item A reference to a global with no definition in this file is left as \texttt{U}; the
-        linker must find exactly one definition in the other inputs.
-  \item \textbf{Strong} symbols: functions and initialised globals. \textbf{Weak}:
-        \texttt{\_\_attribute\_\_((weak))} and, historically, uninitialised globals
-        (\texttt{COMMON}).
-  \item Rules (CS:APP \S7.6.1): two strong $\Rightarrow$ error; one strong + weak
-        $\Rightarrow$ the strong one; only weak $\Rightarrow$ any one of them.
-  \item Danger of the old rule: \texttt{int x;} in one file and \texttt{double x;} in another
-        silently shared 8 bytes of storage.
-  \item Since \textbf{GCC 10} the default is \texttt{-fno-common}: uninitialised globals are
-        strong definitions in \texttt{.bss}, so that bug is now a ``multiple definition''
-        error. Put \texttt{extern int x;} in the header and define it in one \texttt{.c}.
+  \item the string \texttt{"hi"}: read-only, in \texttt{.rodata} (PE: \texttt{.rdata});
+  \item the pointer \texttt{msg}: writable, initialised with an \emph{address}.
+\end{itemize}
+\begin{itemize}
+  \item \textbf{Non-PIC build:} the pointer goes in \texttt{.data}, with a relocation entry
+        that the static linker resolves.
+  \item \textbf{PIE/PIC build (ELF):} gcc puts the pointer in \texttt{.data.rel.local}: its
+        value depends on the load address, so it needs a \emph{dynamic} relocation. The
+        loader patches it, then (with RELRO) it can be made read-only.
+  \item \texttt{nm} still prints \texttt{D msg} in both cases.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[style=tiny]
+$ objdump -r -j .data m.o
+RELOCATION RECORDS FOR [.data]:
+OFFSET           TYPE                    VALUE
+0000000000000008 IMAGE_REL_AMD64_ADDR64  .rdata
+\end{lstlisting}
+\realrun{} {\footnotesize PE has no \texttt{.data.rel.local}: \texttt{msg} stays in
+\texttt{.data} (offset 8), relocated against \texttt{.rdata}.}
+\begin{lstlisting}[style=tiny]
+$ gcc -fPIC -c m.c && objdump -t m.o | grep -E 'msg|LC0'
+0000000000000000 g  O .data.rel.local 0000000000000008 msg
+$ objdump -r -j .data.rel.local m.o
+OFFSET           TYPE        VALUE
+0000000000000000 R_X86_64_64 .rodata
+\end{lstlisting}
+\typlinux
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{\texttt{nm} letters and where each kind of definition goes}
+\footnotesize
+\begin{tabular}{@{}llll@{}}
+\toprule
+C declaration (file scope unless noted) & symbol kind & section & \texttt{nm}\\
+\midrule
+\texttt{int f(void) \{\dots\}} & global & \texttt{.text} & \texttt{T}\\
+\texttt{static int g(void) \{\dots\}} & local & \texttt{.text} & \texttt{t}\\
+\texttt{int a = 3;} & global & \texttt{.data} & \texttt{D}\\
+\texttt{int b;} / \texttt{int b = 0;} (gcc $\ge$ 10 default) & global & \texttt{.bss} & \texttt{B}\\
+\texttt{int b;} with \texttt{-fcommon} & global, weak & COMMON & \texttt{C}\\
+\texttt{static int c;} & local & \texttt{.bss} & \texttt{b}\\
+\texttt{static int d = 5;} (also function-scope) & local & \texttt{.data} & \texttt{d}\\
+\texttt{const int k = 1;} & global & \texttt{.rodata}/\texttt{.rdata} & \texttt{R}\\
+\texttt{extern int e;} (used) / call to undefined \texttt{h()} & external & UNDEF & \texttt{U}\\
+\texttt{int x;} inside a function & none (stack) & --- & ---\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.5em}
+\small
+\begin{itemize}
+  \item Every row except \texttt{const int k} was observed in today's \texttt{nm} runs
+        (\texttt{m.o}, \texttt{swap.o}, \texttt{swap6.o}, \texttt{a.o}, \texttt{b.o}).
+  \item \texttt{.bss} vs COMMON is the CS:APP convention (\S7.5): COMMON for uninitialised
+        globals, \texttt{.bss} for uninitialised statics and zero-initialised data.
 \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{Static libraries and the order rule}
+\begin{frame}[fragile]{Worked example 1: symbol table of \texttt{swap.o} --- problem}
+\begin{columns}[T]
+\begin{column}{0.4\textwidth}
+\begin{lstlisting}[language=C]
+/* (a) m.c */
+void swap();
+int buf[2] = {1, 2};
+int main() {
+    swap();
+    return 0;
+}
+/* (b) swap.c */
+extern int buf[];
+int *bufp0 = &buf[0];
+int *bufp1;
+void swap() {
+    int temp;
+    bufp1 = &buf[1];
+    temp = *bufp0;
+    *bufp0 = *bufp1;
+    *bufp1 = temp;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.57\textwidth}
+\small
+\textbf{Source:} CS:APP3e Practice Problem 7.1, p.\ 714 (Figure 7.5) --- list L07, Q1.
+
+\vspace{0.3em}
+For each symbol defined or referenced in \texttt{swap.o}: does it have a \texttt{.symtab}
+entry? If so, which module defines it, is it local, global or extern, and which section
+(\texttt{.text}, \texttt{.data}, \texttt{.bss}, COMMON)?
+
+\vspace{0.3em}
+\textbf{Method.}
+\begin{enumerate}
+  \item Function or variable? Defined here or only declared?
+  \item \texttt{static} or not? Automatic?
+  \item Initialised (to non-zero)? Apply the \S7.5 convention for COMMON/\texttt{.bss}.
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 1: answer and the check}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Symbol & entry? & type & defined in & section\\
+\midrule
+\texttt{buf} & yes & extern & \texttt{m.o} & \texttt{.data}\\
+\texttt{bufp0} & yes & global & \texttt{swap.o} & \texttt{.data}\\
+\texttt{bufp1} & yes & global & \texttt{swap.o} & COMMON\\
+\texttt{swap} & yes & global & \texttt{swap.o} & \texttt{.text}\\
+\texttt{temp} & no & --- & --- & ---\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.4em}
+Agrees with the book's solution (p.\ 754) and list L07, Q1.
+\textbf{Interpretation:} \texttt{temp} is a stack slot; \texttt{bufp1} is COMMON only under
+the book's (pre-GCC 10) convention.
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -O2 -c swap.c && nm swap.o      (abridged)
+0000000000000000 R .refptr.buf
+                 U buf
+0000000000000000 D bufp0
+0000000000000000 B bufp1
+0000000000000000 T swap
+$ gcc -O2 -fcommon -c swap.c && nm swap.o
+                 U buf
+0000000000000000 D bufp0
+0000000000000008 C bufp1
+0000000000000000 T swap
+\end{lstlisting}
+\realrun
+\footnotesize
+\texttt{C}: COMMON, whose value field is the alignment (8). \texttt{.refptr.buf} is a
+MinGW pointer cell for the external \texttt{buf} (GOT-like; see PIC).
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2: \texttt{static} changes the table --- problem and answer}
+\begin{columns}[T]
+\begin{column}{0.36\textwidth}
+\begin{lstlisting}[language=C]
+extern int buf[];
+int *bufp0 = &buf[0];
+static int *bufp1;
+static void incr() {
+    static int count=0;
+    count++;
+}
+void swap() {
+    int temp;
+    incr();
+    bufp1 = &buf[1];
+    temp = *bufp0;
+    *bufp0 = *bufp1;
+    *bufp1 = temp;
+}
+\end{lstlisting}
+{\footnotesize CS:APP3e Homework 7.6, pp.\ 750--751 --- list L07, Q2.}
+\end{column}
+\begin{column}{0.61\textwidth}
+\small
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Symbol & entry? & type & defined in & section\\
+\midrule
+\texttt{buf} & yes & extern & \texttt{m.o} & \texttt{.data}\\
+\texttt{bufp0} & yes & global & \texttt{swap.o} & \texttt{.data}\\
+\texttt{bufp1} & yes & local & \texttt{swap.o} & \texttt{.bss}\\
+\texttt{swap} & yes & global & \texttt{swap.o} & \texttt{.text}\\
+\texttt{temp} & no & --- & --- & ---\\
+\texttt{incr} & yes & local & \texttt{swap.o} & \texttt{.text}\\
+\texttt{count} & yes & local & \texttt{swap.o} & \texttt{.bss}\\
+\bottomrule
+\end{tabular}
+\begin{lstlisting}[style=tiny]
+$ gcc -O0 -c swap6.c && nm swap6.o   (abridged)
+U buf     D bufp0   b bufp1   b count.0   t incr   T swap
+\end{lstlisting}
+\realrun
+\footnotesize
+\texttt{count} is initialised \emph{to zero}: \texttt{.bss}, as the list notes (the
+2nd-edition manual's \texttt{.data} contradicts the 3rd edition's convention).
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 5. SYMBOL RESOLUTION
+% ==================================================================
+\begin{frame}{Symbol resolution (CS:APP \S7.6): the problem}
+\begin{itemize}
+  \item \textbf{Local symbols} are easy: the compiler guarantees one definition per module
+        (and renames \texttt{static} locals, \texttt{once.0}).
+  \item \textbf{Global references} with no definition in the module are left as
+        \texttt{U}; the compiler assumes ``defined somewhere else''.
+  \item The linker must find \textbf{exactly one} definition for each, among all inputs.
+        None $\Rightarrow$ ``undefined reference''. Several $\Rightarrow$ the rules on the
+        next frame.
+  \item The input is the command line, read \textbf{left to right}: objects, archives,
+        shared libraries, in that order --- the order matters for archives.
+  \item C++ overloads complicate the names: the compiler \emph{mangles} parameter types into
+        the symbol so that \texttt{sum(int*,int)} and \texttt{sum(double*,int)} differ.
+\end{itemize}
+\keyidea{Resolution is a pure name-matching step. It never compares types: \texttt{int x}
+in one file can be bound to \texttt{double x} in another.}
+\end{frame}
+
+\begin{frame}{Strong and weak symbols: the three rules (CS:APP \S7.6.1)}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\small
+\textbf{Definition.} At compile time each global symbol is exported as
+\begin{itemize}
+  \item \textbf{strong}: functions and initialised globals;
+  \item \textbf{weak}: uninitialised globals (the book's world, i.e.\ COMMON), and anything
+        marked \texttt{\_\_attribute\_\_((weak))}.
+\end{itemize}
+\textbf{Rules} for a name with several definitions:
+\begin{enumerate}
+  \item Multiple strong symbols are not allowed: link error.
+  \item One strong and several weak: choose the strong one.
+  \item Several weak: choose \emph{any} of them.
+\end{enumerate}
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, node distance=4mm,
+  q/.style={draw, rounded corners=2pt, fill=accent!8, align=center, minimum width=26mm},
+  r/.style={draw, rounded corners=2pt, align=center, minimum width=20mm}]
+  \node[q] (a) {how many strong\\definitions?};
+  \node[r, fill=warn!15, below left=6mm and -2mm of a] (e) {$\ge 2$:\\error (rule 1)};
+  \node[r, fill=ok!15, below=6mm of a] (s) {exactly 1:\\take it (rule 2)};
+  \node[r, fill=gray!15, below right=6mm and -2mm of a] (w) {0:\\any weak one\\(rule 3)};
+  \draw[->] (a) -- (e); \draw[->] (a) -- (s); \draw[->] (a) -- (w);
+\end{tikzpicture}
+
+\vspace{0.6em}
+\small
+Rules 2 and 3 are \emph{silent}: no warning by default. That is where the overwrites of
+Motivation (2) come from.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Since GCC 10: \texttt{-fno-common} is the default}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item With \texttt{-fno-common}, \texttt{int x;} at file scope is an ordinary
+        \emph{strong} definition in \texttt{.bss} (\texttt{B}), not COMMON (\texttt{C}).
+  \item So two files with \texttt{int x;} now hit rule 1: ``multiple definition''.
+        Rules 2 and 3 only apply to explicit \texttt{\_\_attribute\_\_((weak))}.
+  \item The CS:APP problems assume the old default; the list answers both ways.
+  \item The fix is the same in both worlds: \texttt{extern int x;} in the header, exactly one
+        definition in one \texttt{.c}; \texttt{static} for file-private names.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -O2 -o ab2 a2.c b.c      # a2.c: int count;  b.c: int count = 3;
+ld: b.c:(.data+0x0): multiple definition of `count';
+    a2.c:(.bss+0x0): first defined here
+collect2.exe: error: ld returned 1 exit status
+$ gcc -Og -o foobar6 foo6.c bar6.c   # bar6.c: char main;
+ld: bar6.c:(.bss+0x0): multiple definition of `main';
+    foo6.c:(.text+0x0): first defined here
+\end{lstlisting}
+\realrun{} {\footnotesize Object paths shortened.}
+
+\vspace{0.3em}
+\small
+\texttt{ld --warn-common} (or \texttt{-Wl,--warn-common}) warns when COMMON symbols are
+merged, for code that still needs \texttt{-fcommon}.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{The \texttt{double x} overwrite, byte by byte}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, cell/.style={draw, minimum width=7.5mm, minimum height=5mm, font=\ttfamily\scriptsize}]
+  \node at (2.8,2.3) {before \texttt{f()}};
+  \foreach \i/\v in {0/6d,1/3b,2/00,3/00} \node[cell, fill=accent!12] at (\i*0.8,1.6) {\v};
+  \foreach \i/\v in {4/6c,5/3b,6/00,7/00} \node[cell, fill=ok!12] at (\i*0.8,1.6) {\v};
+  \node at (2.8,0.7) {after \texttt{x = -0.0} (8-byte store)};
+  \foreach \i/\v in {0/00,1/00,2/00,3/00} \node[cell, fill=warn!15] at (\i*0.8,0) {\v};
+  \foreach \i/\v in {4/00,5/00,6/00,7/80} \node[cell, fill=warn!15] at (\i*0.8,0) {\v};
+  \draw[decorate, decoration={brace, mirror}] (-0.4,-0.4) -- (2.8,-0.4) node[midway, below] {\texttt{x} at \texttt{0x140009000}};
+  \draw[decorate, decoration={brace, mirror}] (2.8,-0.4) -- (6.0,-0.4) node[midway, below] {\texttt{y} at \texttt{0x140009004}};
+\end{tikzpicture}
+
+\vspace{0.3em}
+{\footnotesize Little-endian bytes; addresses from the real \texttt{nm foobar5c.exe}.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item With \texttt{-fcommon}: \texttt{bar5.c}'s \texttt{double x;} is weak,
+        \texttt{foo5.c}'s \texttt{int x = 15213;} strong. Rule 2 binds \texttt{bar5.c}'s
+        references to the 4-byte \texttt{int}.
+  \item $-0.0$ is \texttt{0x8000000000000000}: the low 4 bytes (all zero) land on
+        \texttt{x}, the high 4 (\texttt{0x80000000}) on \texttt{y}, which follows it.
+  \item Printed: \texttt{x = 0x0 y = 0x80000000}, exactly the book's output.
+  \item Fix (CS:APP Homework 7.7, list L07 Q5): \texttt{static double x;} in
+        \texttt{bar5.c}. Real run: \texttt{x = 0x3b6d y = 0x3b6c}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 3: multiply-defined symbols --- problem}
+\small
+\textbf{Source:} CS:APP3e Practice Problem 7.2, p.\ 720 (list L07, Q3) and Homework 7.8,
+pp.\ 751--752 (list L07, Q4). Write REF(x.i) $\to$ DEF(x.k), ``error'' (rule 1) or
+``unknown'' (rule 3), for references in each module.
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[style=tiny]
+7.2 A. /* Module 1 */      /* Module 2 */
+       int main() { }      int main;  int p2() { }
+7.2 B. void main() { }     int main = 1;  int p2() { }
+7.2 C. int x;              double x = 1.0;
+       void main() { }     int p2() { }
+\end{lstlisting}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[style=tiny]
+7.8 A. int main() { }      static int main=1;
+                           int p2() { }
+7.8 B. int x;              double x;
+       void main() { }     int p2() { }
+7.8 C. int x=1;            double x=1.0;
+       void main() { }     int p2() { }
+\end{lstlisting}
+\end{column}
+\end{columns}
+{\footnotesize Layout compressed; 7.8 A as printed in the 2nd edition (the Global Edition
+misprints \texttt{1[}, as the list notes).}
+
+\vspace{0.3em}
+\textbf{Method:} classify every definition (function / initialised = strong; uninitialised =
+weak; \texttt{static} = local, out of the contest), then apply rules 1--3. Then ask what
+today's \texttt{gcc} does.
+\end{frame}
+
+\begin{frame}{Worked example 3: answers and today's gcc}
+\footnotesize
+\begin{tabular}{@{}lL{0.27\textwidth}L{0.24\textwidth}L{0.33\textwidth}@{}}
+\toprule
+Case & strong / weak & book's answer & gcc 15.2 (real link)\\
+\midrule
+7.2 A & fn \texttt{main} / weak \texttt{int main} & DEF(main.1), DEF(main.1) & error by default; links with \texttt{-fcommon}\\
+7.2 B & two strong & error & error either way\\
+7.2 C & weak \texttt{int x} / strong \texttt{double x} & DEF(x.2), DEF(x.2) & error by default; links with \texttt{-fcommon}\\
+7.8 A & \texttt{static} in module 2: local & DEF(main.1), DEF(main.2) & links\\
+7.8 B & two weak & unknown & error by default; \texttt{-fcommon}: one COMMON block\\
+7.8 C & two strong & error & error either way\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.5em}
+\begin{itemize}
+  \item Answers as in the book (p.\ 754) and list L07, Q3--Q4; the gcc column is the list's
+        observed result on this machine.
+  \item \textbf{Interpretation:} under \texttt{-fno-common} only explicitly weak symbols can
+        lose silently. 7.2 C is the \texttt{foo5}/\texttt{bar5} bug in miniature.
+  \item In 7.2 C (book's world), module 1 reads the low 4 bytes of a \texttt{double} as an
+        \texttt{int}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{A variable called \texttt{main} (CS:APP Homework 7.9 --- list L07, Q6)}
+\begin{columns}[T]
+\begin{column}{0.4\textwidth}
+\begin{lstlisting}[language=C]
+/* foo6.c */
+void p2(void);
+int main() {
+    p2();
+    return 0;
+}
+/* bar6.c */
+#include <stdio.h>
+char main;
+void p2() {
+    printf("0x%x\n", main);
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.57\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -Og -fcommon -o foobar6c foo6.c bar6.c && ./foobar6c
+0x48
+$ objdump -d --disassemble=main foobar6c.exe
+140001450:  48 83 ec 28     sub  $0x28,%rsp
+140001454:  e8 07 01 00 00  call 140001560 <__main>
+140001459:  e8 12 00 00 00  call 140001470 <p2>
+\end{lstlisting}
+\realrun
+\small
+\begin{itemize}
+  \item \texttt{char main;} is weak, the function \texttt{main} strong: rule 2 binds the
+        ``variable'' to the first byte of \texttt{main}'s code.
+  \item \texttt{0x48} is the REX.W prefix of \texttt{sub \$imm,\%rsp}. The book's Linux
+        output is also \texttt{0x48}; nothing ``initialised'' it.
+  \item Default flags: ``multiple definition of \texttt{main}''.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------- C++ ------------------
+\begin{frame}[fragile]{C++ and the linker (1): mangled names}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C++]
+int sum(int *a, int n) { ... }
+double sum(double *a, int n) { ... }
+extern "C" int csum(int *a, int n)
+{ return sum(a, n); }
+template <class T>
+T maxv(T a, T b) { return a < b ? b : a; }
+inline int twice(int x) { return 2 * x; }
+int use(int a, int b)
+{ return maxv(a, b) + twice(a); }
+void f(long, char*) {}
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+$ c++filt _Z3sumPii _Z1flPc
+sum(int*, int)
+f(long, char*)
+\end{lstlisting}
+\end{column}
+\begin{column}{0.49\textwidth}
+\begin{lstlisting}[style=tiny]
+$ g++ -O0 -c cxx.cpp && nm cxx.o     (abridged)
+0000000000000102 T _Z1flPc
+000000000000004d T _Z3sumPdi
+0000000000000000 T _Z3sumPii
+00000000000000cf T _Z3useii
+0000000000000000 T _Z4maxvIiET_S0_S0_
+0000000000000000 T _Z5twicei
+00000000000000ab T csum
+$ nm -C cxx.o | grep maxv
+0000000000000000 T int maxv<int>(int, int)
+\end{lstlisting}
+\realrun
+\footnotesize
+\begin{itemize}
+  \item Itanium C++ ABI: \texttt{\_Z}, length-prefixed name, parameter codes
+        (\texttt{i} int, \texttt{d} double, \texttt{l} long, \texttt{Pc} \texttt{char*}).
+  \item \texttt{extern "C"} switches mangling off: \texttt{csum}, callable from C and
+        findable by \texttt{dlsym}/\texttt{GetProcAddress}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{C++ and the linker (2): COMDAT, inline functions and the ODR}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C++]
+// a.cpp
+inline int version() { return 1; }
+int version_a() { return version(); }
+// b.cpp
+inline int version() { return 2; }
+int version_b() { return version(); }
+// main.cpp prints version_a(), version_b()
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+-O0, link main.o a.o b.o:  a=1 b=1
+-O0, link main.o b.o a.o:  a=2 b=2
+-O2 (each TU inlines):     a=1 b=2
+$ nm a.o | grep version
+0000000000000000 t .text$_Z7versionv
+0000000000000000 T _Z7versionv
+\end{lstlisting}
+\realrun{} {\footnotesize (list L07, Q11).}
+\end{column}
+\begin{column}{0.5\textwidth}
+\footnotesize
+\begin{itemize}
+  \item \textbf{Inline functions and template instantiations} are emitted in every
+        translation unit that uses them, each in a COMDAT (``keep one'') section; the
+        linker keeps one copy and discards the rest. No duplicate-symbol error.
+  \item PE shows a COMDAT section \texttt{.text\$\_Z7versionv} with a \texttt{T} symbol;
+        on ELF the same thing is a COMDAT group and \texttt{nm} prints \texttt{W} (weak).
+  \item \textbf{ODR}: all copies must be identical. Here they differ: undefined
+        behaviour, no diagnostic required. The result depends on link order and
+        optimisation level.
+  \item Global constructors run before \texttt{main} in an unspecified order across files:
+        the ``static initialisation order fiasco''.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{C++ and the linker (3): calling C from C++}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+/* add.h, shipped without C++ support */
+int add(int a, int b);
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+$ gcc -c add.c ; g++ -c main.cpp
+$ nm main.o | grep add       U _Z3addii
+$ nm add.o  | grep add       T add
+$ g++ -o m main.o add.o
+undefined reference to `add(int, int)'
+\end{lstlisting}
+{\footnotesize Observed on this machine (list L07, Q11 (a)); \texttt{ld} demangles the name
+in the message.}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+/* add.h, usable from C and C++ */
+#ifdef __cplusplus
+extern "C" {
+#endif
+int add(int a, int b);
+#ifdef __cplusplus
+}
+#endif
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item Now \texttt{main.o} references plain \texttt{add}; it links and prints 5.
+  \item The lab's \texttt{vector.h} uses exactly this guard.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------- static libraries ------------------
+\begin{frame}[fragile]{Static libraries (CS:APP \S7.6.2, Figures 7.6--7.8)}
 \begin{columns}[T]
 \begin{column}{0.47\textwidth}
 \begin{lstlisting}[language=bash]
 gcc -c addvec.c multvec.c
 ar rcs libvector.a addvec.o multvec.o
-gcc -c main.c
-gcc main.o -L. -lvector -o prog   # OK
-gcc -L. -lvector main.o -o prog   # fails
+gcc -c main2.c
+gcc main2.o -L. -lvector -o prog   # OK
+gcc -L. -lvector main2.o -o prog   # fails
 \end{lstlisting}
 \small
-An archive is a bundle of \texttt{.o} files with an index. The linker copies in only the
-members that define a currently unresolved symbol.
+\begin{itemize}
+  \item An archive is a bundle of \texttt{.o} files with an index (\texttt{ar t} lists the
+        members, \texttt{s} builds the index).
+  \item The linker copies in only the \emph{members} that define a currently unresolved
+        symbol --- the unit is the member, not the function.
+\end{itemize}
 \end{column}
 \begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=tiny]
+$ ar t build/libvector.a
+addvec.o
+multvec.o
+$ nm build/prog_s.exe | grep -E ' (addvec|multvec|addcnt|multcnt)$'
+000000014000e040 B addcnt
+0000000140001460 T addvec
+$ ./build/prog_s.exe
+z = [4 6], addcnt = 1
+\end{lstlisting}
+\realrun{} {\footnotesize Lab 07, \texttt{mingw32-make all inspect}.}
 \small
-Left to right over the command line, keep three sets (CS:APP \S7.6.3):
 \begin{itemize}
-  \item $E$: objects to merge; $U$: unresolved references; $D$: defined symbols.
-  \item A \texttt{.o}: add to $E$, update $U$ and $D$.
-  \item An archive: add each member that defines something in $U$; repeat until no change.
-  \item At the end, $U \neq \emptyset$ $\Rightarrow$ ``undefined reference''.
+  \item \texttt{main2.c} calls only \texttt{addvec}: \texttt{multvec.o} is not in the
+        executable, and neither is \texttt{multcnt}.
+  \item Why archives: one file to ship, only what is used gets linked.
 \end{itemize}
-Consequences: put libraries \emph{after} the objects that use them; mutual dependencies need
-repetition (\texttt{-lx -ly -lx}) or \texttt{--start-group}.
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Relocation entries}
+\begin{frame}{The archive algorithm (CS:APP \S7.6.3)}
+\small
+The linker keeps three sets, initially empty: $E$ (object files to merge), $U$ (unresolved
+symbols), $D$ (symbols defined so far). For each input $f$, left to right:
+\begin{enumerate}
+  \item $f$ is an \textbf{object file}: add $f$ to $E$; update $U$ and $D$ with its
+        definitions and references.
+  \item $f$ is an \textbf{archive}: for each member $m$ that defines a symbol in $U$, add
+        $m$ to $E$ and update $U$, $D$. Iterate over the members until $U$ and $D$ stop
+        changing (fixed point). Discard the members not in $E$.
+  \item After the last input: $U \neq \emptyset$ $\Rightarrow$ error, ``undefined
+        reference''. Otherwise merge and relocate the files in $E$.
+\end{enumerate}
+\textbf{Consequences.}
+\begin{itemize}
+  \item A library must come \emph{after} every object or library that references it.
+  \item Mutual dependencies between archives need repetition (\texttt{-lx -ly -lx}) or
+        \texttt{-Wl,--start-group \dots{} --end-group}.
+  \item Shared libraries are not scanned this way for members, but GNU \texttt{ld} still
+        processes them in command-line order.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Worked trace: \texttt{gcc main2.o libvector.a}}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  st/.style={draw, rounded corners=2pt, align=left, fill=gray!6, minimum height=14mm},
+  lab/.style={font=\footnotesize\bfseries, anchor=south}]
+  \node[st, text width=17mm] (s0) at (0,0) {$E=\emptyset$\\$U=\emptyset$\\$D=\emptyset$};
+  \node[lab] at (s0.north) {start};
+  \node[st, text width=40mm] (s1) at (4.0,0) {$E=\{$main2.o$\}$\\$U=\{$addvec, addcnt, printf$\}$\\$D=\{$main, x, y, z$\}$};
+  \node[lab] at (s1.north) {after \texttt{main2.o} (object)};
+  \node[st, text width=44mm] (s2) at (9.4,0) {addvec.o defines addvec, addcnt: \textbf{in}\\multvec.o defines nothing in $U$: \textbf{out}\\$U=\{$printf$\}$, $D$ += addvec, addcnt};
+  \node[lab] at (s2.north) {after \texttt{libvector.a} (archive)};
+  \draw[->, thick] (s0) -- (s1); \draw[->, thick] (s1) -- (s2);
+  \node[st, text width=70mm, minimum height=9mm, fill=ok!8] (s3) at (4.0,-2.1) {implicit libraries (here \texttt{libmsvcrt.a}, \texttt{libmingwex.a}, \dots):\\printf resolved, $U=\emptyset$ $\Rightarrow$ merge $E$, link succeeds};
+  \draw[->, thick] (s2.south) |- (s3.east);
+  \node[st, text width=110mm, minimum height=9mm, fill=warn!8] (bad) at (5.2,-3.6) {reverse order \texttt{-lvector main2.o}: at the archive $U=\emptyset$, so nothing is pulled; then main2.o adds addvec, addcnt to $U$; at the end $U\neq\emptyset$ $\Rightarrow$ ``undefined reference''};
+\end{tikzpicture}
+
+\vspace{0.3em}
+\footnotesize Simplified sets: the real \texttt{main2.o} also references \texttt{\_\_main} and
+calls \texttt{\_\_mingw\_printf} (see its \texttt{nm} output); the logic is identical.
+\end{frame}
+
+\begin{frame}[fragile]{The order rule, observed}
 \begin{columns}[T]
-\begin{column}{0.48\textwidth}
-\begin{lstlisting}[language=bash]
-$ objdump -dr main.o      # abridged
-...
-  12: e8 00 00 00 00     call 17 <main+0x17>
-         13: R_X86_64_PLT32  sum-0x4
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -o prog_bad.exe -Lbuild -lvector build/main2.o
+ld: build/main2.o:main2.c:(.text.startup+0x25):
+    undefined reference to `addvec'
+ld: build/main2.o:main2.c:(.rdata$.refptr.addcnt
+    [.refptr.addcnt]+0x0): undefined reference to `addcnt'
+collect2.exe: error: ld returned 1 exit status
+$ gcc -o prog_ok.exe build/main2.o -Lbuild -lvector
+$                                    (no output: success)
 \end{lstlisting}
+\realrun
+\end{column}
+\begin{column}{0.45\textwidth}
 \small
 \begin{itemize}
-  \item The assembler emitted \texttt{e8} (call) with a 4-byte placeholder at offset
-        \texttt{0x13} and a relocation entry: symbol \texttt{sum}, type, addend $-4$.
-  \item CS:APP shows \texttt{R\_X86\_64\_PC32}; current binutils emit
-        \texttt{R\_X86\_64\_PLT32} for calls --- resolved the same way when \texttt{sum} is
-        in the executable.
+  \item The message names the \emph{referencing} place: section \texttt{.text.startup},
+        offset \texttt{0x25} --- exactly the relocation entry for the \texttt{call addvec}.
+  \item \texttt{addcnt} is referenced from a pointer cell (\texttt{.refptr.addcnt}), not
+        from code: MinGW reaches external data through such cells.
+  \item Debug recipe: who references it (\texttt{nm | grep ' U '}), who defines it, and is
+        the definer \emph{after} the user on the command line?
 \end{itemize}
 \end{column}
-\begin{column}{0.49\textwidth}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 4: minimal command lines --- problem}
 \small
-\textbf{PC-relative} (\texttt{R\_X86\_64\_PC32}): the CPU adds the field to the address of the
-\emph{next} instruction.
+\textbf{Source:} CS:APP3e Homework 7.10, pp.\ 752--753 --- list L07, Q7 (twin of Practice
+Problem 7.3, p.\ 725).
+
+\vspace{0.3em}
+Let $a$ and $b$ denote object modules or static libraries in the current directory, and let
+$a\to b$ denote that $a$ depends on $b$, in the sense that $b$ defines a symbol that is
+referenced by $a$. For each of the following scenarios, show the minimal command line (i.e.,
+one with the least number of object file and library arguments) that will allow the static
+linker to resolve all symbol references:
+\begin{enumerate}[A.]
+  \item \texttt{p.o} $\to$ \texttt{libx.a} $\to$ \texttt{p.o}
+  \item \texttt{p.o} $\to$ \texttt{libx.a} $\to$ \texttt{liby.a} and \texttt{liby.a}
+        $\to$ \texttt{libx.a}
+  \item \texttt{p.o} $\to$ \texttt{libx.a} $\to$ \texttt{liby.a} $\to$ \texttt{libz.a} and
+        \texttt{liby.a} $\to$ \texttt{libx.a} $\to$ \texttt{libz.a}
+\end{enumerate}
+\textbf{Method:} run $E$, $U$, $D$ forward; whenever an archive member adds a reference to a
+library already passed, that library must appear again later. Assume (as the problem
+intends) that the symbol needed later lives in a member not yet pulled in.
+\end{frame}
+
+\begin{frame}{Worked example 4: answers}
+\small
+\begin{itemize}
+  \item \textbf{A.} \texttt{p.o} is an object: all its definitions are in $D$ before
+        \texttt{libx.a} is scanned, so the back-reference resolves at once:
+        \texttt{gcc p.o libx.a}.
+  \item \textbf{B.} After \texttt{p.o libx.a liby.a}, a \texttt{liby.a} member references a
+        \texttt{libx.a} symbol not pulled the first time: $U\neq\emptyset$. Repeat it:
+        \texttt{gcc p.o libx.a liby.a libx.a}.
+  \item \textbf{C.} Same cycle, and both need \texttt{libz.a}, which must follow the last
+        scan that can add a reference to it: \texttt{gcc p.o libx.a liby.a libx.a libz.a}.
+\end{itemize}
+\textbf{Check (list L07, Q7).} A script built every scenario as real archives and tried every
+command line by increasing length with MinGW \texttt{gcc}/GNU \texttt{ld}: minimal lengths
+2, 4, 5 as above. In C, \texttt{p.o libx.a liby.a libz.a libx.a} also worked, but only
+because the two \texttt{libz} symbols sat in one member already pulled in.
+
+\vspace{0.3em}
+\textbf{Interpretation:} minimality is at the granularity of archive \emph{members}; when in
+doubt, \texttt{--start-group}/\texttt{--end-group} makes \texttt{ld} rescan a group until
+nothing changes, at some link-time cost.
+\end{frame}
+
+% ==================================================================
+% 6. RELOCATION
+% ==================================================================
+\begin{frame}{Relocation (CS:APP \S7.7): two steps}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\small
+\begin{enumerate}
+  \item \textbf{Relocating sections and symbol definitions.} Merge all sections of the same
+        type (all \texttt{.data} into one \texttt{.data}, \dots), assign run-time
+        addresses to the merged sections and to every symbol they define. Now every
+        instruction and global has a unique address.
+  \item \textbf{Relocating symbol references within sections.} Patch every reference in
+        code and data so it points to the right run-time address, guided by the
+        \emph{relocation entries}.
+\end{enumerate}
+\keyidea{After step 1 the linker knows ADDR($s$) of every section and ADDR(sym) of every
+symbol. Step 2 is arithmetic on those numbers.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, s/.style={draw, minimum width=17mm, minimum height=5mm, align=center}]
+  \node[s, fill=accent!15] (mt) at (0,2) {main.o .text};
+  \node[s, fill=ok!15] (md) at (0,1.4) {main.o .data};
+  \node[s, fill=accent!15] (st) at (0,0.4) {sum.o .text};
+  \node[s, fill=ok!15] (sd) at (0,-0.2) {sum.o .data};
+  \node[s, fill=accent!15, minimum height=10mm] (t) at (3.6,1.6) {.text\\(merged)};
+  \node[s, fill=ok!15, minimum height=10mm] (d) at (3.6,0.0) {.data\\(merged)};
+  \draw[->] (mt.east) -- (t.west); \draw[->] (st.east) -- (t.west);
+  \draw[->] (md.east) -- (d.west); \draw[->] (sd.east) -- (d.west);
+  \node[font=\tiny, align=left] at (3.6,2.55) {ADDR(.text) assigned};
+  \node[font=\tiny, align=left] at (3.6,-0.85) {ADDR(.data) assigned};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Relocation entries (CS:APP \S7.7.1, Figure 7.9)}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+typedef struct {
+    long offset;    /* Offset of the reference
+                       to relocate */
+    long type:32,   /* Relocation type */
+         symbol:32; /* Symbol table index */
+    long addend;    /* Constant part of
+                       relocation expression */
+} Elf64_Rela;
+\end{lstlisting}
+{\footnotesize CS:APP Figure 7.9 (comments shortened).}
+\end{column}
+\begin{column}{0.52\textwidth}
+\footnotesize
+\begin{itemize}
+  \item One entry per reference whose final address the assembler cannot know: code in
+        \texttt{.rela.text}, data in \texttt{.rela.data}.
+  \item ELF defines 32 relocation types; the two basic ones are
+        \texttt{R\_X86\_64\_PC32} (32-bit PC-relative) and \texttt{R\_X86\_64\_32}
+        (32-bit absolute).
+  \item Both serve the \emph{small code model}: code and data under 2\,GB in total.
+  \item Current binutils emit \texttt{R\_X86\_64\_PLT32} for calls; for a symbol in the same
+        executable it is resolved exactly like \texttt{PC32}.
+  \item PE/COFF here: \texttt{IMAGE\_REL\_AMD64\_REL32} (PC-relative),
+        \texttt{\_ADDR64} (absolute); the addend is stored in the field itself.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{The relocation algorithm (CS:APP Figure 7.10)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+foreach section s {
+    foreach relocation entry r {
+        /* ptr to reference to be relocated */
+        refptr = s + r.offset;
+        /* Relocate a PC-relative reference */
+        if (r.type == R_X86_64_PC32) {
+            refaddr = ADDR(s) + r.offset;
+            *refptr = (unsigned) (ADDR(r.symbol)
+                       + r.addend - refaddr);
+        }
+        /* Relocate an absolute reference */
+        if (r.type == R_X86_64_32)
+            *refptr = (unsigned) (ADDR(r.symbol)
+                                  + r.addend);
+    }
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\textbf{PC-relative:} the CPU adds the 32-bit field to the address of the \emph{next}
+instruction.
 \[
 \begin{aligned}
 \mathit{refaddr} &= \mathrm{ADDR}(s) + r.\mathit{offset}\\
-*\mathit{refptr} &= \mathrm{ADDR}(r.\mathit{symbol}) + r.\mathit{addend} - \mathit{refaddr}
+*\mathit{refptr} &= \mathrm{ADDR}(r.\mathit{symbol}) + r.\mathit{addend}\\
+ &\quad - \mathit{refaddr}
 \end{aligned}
 \]
-\textbf{Absolute} (\texttt{R\_X86\_64\_32}, \texttt{\_64}):
+\textbf{Absolute:}
 \[
 *\mathit{refptr} = \mathrm{ADDR}(r.\mathit{symbol}) + r.\mathit{addend}
 \]
-The addend $-4$ compensates for the PC already pointing past the 4-byte field
-(CS:APP \S7.7.2).
+\textbf{Why addend $-4$?} When the CPU uses the field, PC already points 4 bytes past the
+field's start (the field is the last part of the instruction):
+next PC $= \mathit{refaddr} + 4$, so field $=$ target $-$ (refaddr $+ 4$).
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Worked exercise: patch the call}
+\begin{frame}[fragile]{CS:APP's example: \texttt{main.o} before relocation (Figure 7.11)}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}[style=tiny]
+0000000000000000 <main>:
+   0:  48 83 ec 08      sub    $0x8,%rsp
+   4:  be 02 00 00 00   mov    $0x2,%esi
+   9:  bf 00 00 00 00   mov    $0x0,%edi      %edi = &array
+              a: R_X86_64_32 array
+   e:  e8 00 00 00 00   callq  13 <main+0x13> sum()
+              f: R_X86_64_PC32 sum-0x4
+  13:  48 83 c4 08      add    $0x8,%rsp
+  17:  c3               retq
+\end{lstlisting}
+\csappfig{7.11}
+\end{column}
+\begin{column}{0.42\textwidth}
 \small
-After merging, the linker placed \texttt{main}'s \texttt{.text} at
-$\mathrm{ADDR}(s) = \texttt{0x401000}$ and \texttt{sum} at $\texttt{0x401040}$. The relocation
-is at offset \texttt{0x13}, addend $-4$. A second entry patches \texttt{movl \$array, \%edi}
-(type \texttt{R\_X86\_64\_32}, addend 0) and \texttt{array} lands at \texttt{0x404020}.
-\begin{enumerate}
-  \item What 4 bytes does the linker write into the call?
-  \item Check your answer the way the CPU will use it.
-  \item What bytes does it write for \texttt{\$array}?
-\end{enumerate}
-\pause
-\textbf{Answers.}
-(1) $\mathit{refaddr} = \texttt{0x401000} + \texttt{0x13} = \texttt{0x401013}$;
-value $= \texttt{0x401040} - 4 - \texttt{0x401013} = \texttt{0x29}$, stored little-endian as
-\texttt{29 00 00 00}.
-(2) The call ends at \texttt{0x401017}; next PC $+$ \texttt{0x29} $=$ \texttt{0x401040}
-$=$ \texttt{sum}. \checkmark
-(3) $\texttt{0x404020} + 0$, stored as \texttt{20 40 40 00}. An absolute 32-bit address only
-works if the program is linked below 4\,GiB --- one reason position-independent executables
-use RIP-relative addressing instead.
+Two relocation entries:
+\begin{itemize}
+  \item \texttt{call sum}: \texttt{r.offset = 0xf}, \texttt{r.symbol = sum},
+        \texttt{PC32}, \texttt{r.addend = -4}.
+  \item \texttt{mov \$array,\%edi}: \texttt{r.offset = 0xa}, \texttt{r.symbol = array},
+        \texttt{R\_X86\_64\_32}, \texttt{r.addend = 0}.
+\end{itemize}
+The linker has decided (\S7.7.2):
+ADDR(.text) $=$ \texttt{0x4004d0}, ADDR(sum) $=$ \texttt{0x4004e8}, ADDR(array) $=$
+\texttt{0x601018}.
+\end{column}
+\end{columns}
 \end{frame}
 
-\begin{frame}{Executable object files and loading}
+\begin{frame}[fragile]{Computing both references (CS:APP \S7.7.2, Figure 7.12)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\textbf{PC-relative, \texttt{call sum}:}
+\[
+\begin{aligned}
+\mathit{refaddr} &= \texttt{0x4004d0} + \texttt{0xf} = \texttt{0x4004df}\\
+*\mathit{refptr} &= \texttt{0x4004e8} + (-4) - \texttt{0x4004df} = \texttt{0x5}
+\end{aligned}
+\]
+Check: the call is at \texttt{0x4004de}, next PC \texttt{0x4004e3};
+$\texttt{0x4004e3} + \texttt{0x5} = \texttt{0x4004e8}$ $=$ \texttt{sum}. \checkmark
+
+\vspace{0.4em}
+\textbf{Absolute, \texttt{\$array}:}
+\[
+*\mathit{refptr} = \texttt{0x601018} + 0 = \texttt{0x601018}
+\]
+stored little-endian as \texttt{18 10 60 00}.
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[style=tiny]
+00000000004004d0 <main>:
+  4004d0: 48 83 ec 08     sub    $0x8,%rsp
+  4004d4: be 02 00 00 00  mov    $0x2,%esi
+  4004d9: bf 18 10 60 00  mov    $0x601018,%edi
+  4004de: e8 05 00 00 00  callq  4004e8 <sum>
+  4004e3: 48 83 c4 08     add    $0x8,%rsp
+  4004e7: c3              retq
+\end{lstlisting}
+\csappfig{7.12(a)}
+\small
+These are also the answers of Practice Problem 7.4 (address \texttt{0x4004df}, value
+\texttt{0x5}). The loader can now copy these bytes into memory unchanged.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{The same program on this machine: \texttt{objdump -dr main.o}}
+\begin{columns}[T]
+\begin{column}{0.56\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -Og -c main.c && objdump -dr main.o
+0000000000000000 <main>:
+   0: 48 83 ec 28           sub    $0x28,%rsp
+   4: e8 00 00 00 00        call   9 <main+0x9>
+          5: IMAGE_REL_AMD64_REL32  __main
+   9: ba 02 00 00 00        mov    $0x2,%edx
+   e: 48 8d 0d 00 00 00 00  lea    0x0(%rip),%rcx
+          11: IMAGE_REL_AMD64_REL32 .data
+  15: e8 00 00 00 00        call   1a <main+0x1a>
+          16: IMAGE_REL_AMD64_REL32 sum
+  1a: 48 83 c4 28           add    $0x28,%rsp
+  1e: c3                    ret
+\end{lstlisting}
+\realrun{} {\footnotesize (Windows x64 ABI: first argument in \texttt{\%rcx}.)}
+\end{column}
+\begin{column}{0.41\textwidth}
+\small
+\begin{itemize}
+  \item Same shape: placeholder bytes \texttt{00 00 00 00} plus an entry naming offset,
+        type and symbol.
+  \item \texttt{\&array} is \emph{not} an absolute \texttt{mov}: it is a RIP-relative
+        \texttt{lea} against \texttt{.data} (where \texttt{array} sits at offset 0).
+        Windows images are based at \texttt{0x140000000}, above 4\,GiB, so a 32-bit
+        absolute address could not hold it.
+  \item The extra \texttt{call \_\_main} runs MinGW's global constructors.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Checking the linker's arithmetic on real bytes}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}[style=tiny]
+$ nm prog.exe | grep -E ' (main|sum|array)$'
+0000000140003000 D array
+0000000140001450 T main
+0000000140001470 T sum
+$ objdump -d --disassemble=main prog.exe
+140001450: 48 83 ec 28           sub  $0x28,%rsp
+140001454: e8 17 01 00 00        call 140001570 <__main>
+140001459: ba 02 00 00 00        mov  $0x2,%edx
+14000145e: 48 8d 0d 9b 1b 00 00  lea  0x1b9b(%rip),%rcx
+140001465: e8 06 00 00 00        call 140001470 <sum>
+\end{lstlisting}
+\realrun
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\textbf{\texttt{call sum}} (entry at offset \texttt{0x16}):
+\[
+\begin{aligned}
+\mathit{refaddr} &= \texttt{0x140001450} + \texttt{0x16}\\ &= \texttt{0x140001466}\\
+\text{value} &= \texttt{0x140001470} - 4\\ &\quad - \texttt{0x140001466}\\ &= \texttt{0x6}
+\end{aligned}
+\]
+\textbf{\texttt{lea array}} (offset \texttt{0x11}):
+\[
+\begin{aligned}
+&\texttt{0x140003000} - 4 - \texttt{0x140001461}\\ &= \texttt{0x1b9b}
+\end{aligned}
+\]
+Both match the bytes \texttt{06 00 00 00} and \texttt{9b 1b 00 00}.
+\checkmark{} {\footnotesize (script \texttt{c07/src/check.py})}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 5: relocating a PC-relative call --- problem}
+\small
+\textbf{Source:} CS:APP3e Homework 7.12, p.\ 753 --- list L07, Q8 (twin of Practice
+Problem 7.5).
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+Consider the call to function \texttt{swap} in object file \texttt{m.o} (Problem 7.6).
+\begin{lstlisting}[style=tiny]
+   9:    e8 00 00 00 00     callq   e <main+0xe>     swap()
+\end{lstlisting}
+with the following relocation entry:
+\begin{lstlisting}[style=tiny]
+r.offset = 0xa
+r.symbol = swap
+r.type   = R_X86_64_PC32
+r.addend = -4
+\end{lstlisting}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{enumerate}[A.]
+  \item Suppose that the linker relocates \texttt{.text} in \texttt{m.o} to address
+        \texttt{0x4004e0} and \texttt{swap} to address \texttt{0x4004f8}. Then what is the
+        value of the relocated reference to \texttt{swap} in the \texttt{callq}
+        instruction?
+  \item Suppose that the linker relocates \texttt{.text} in \texttt{m.o} to address
+        \texttt{0x4004d0} and \texttt{swap} to address \texttt{0x400500}. Then what is the
+        value of the relocated reference to \texttt{swap} in the \texttt{callq}
+        instruction?
+\end{enumerate}
+\end{column}
+\end{columns}
+\vspace{0.3em}
+\textbf{Method:} refaddr $=$ ADDR($s$) $+$ \texttt{r.offset}; value $=$ ADDR(swap) $+$
+addend $-$ refaddr; verify with next PC $+$ value $=$ target.
+\end{frame}
+
+\begin{frame}{Worked example 5: steps and answer}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\textbf{A.}
+\[
+\begin{aligned}
+\mathit{refaddr} &= \texttt{0x4004e0} + \texttt{0xa} = \texttt{0x4004ea}\\
+\text{value} &= \texttt{0x4004f8} - 4 - \texttt{0x4004ea} = \texttt{0xa}
+\end{aligned}
+\]
+Bytes \texttt{e8 0a 00 00 00}. Check: next PC $=\texttt{0x4004ee}$,
+$\texttt{0x4004ee} + \texttt{0xa} = \texttt{0x4004f8}$. \checkmark
+
+\vspace{0.4em}
+\textbf{B.}
+\[
+\begin{aligned}
+\mathit{refaddr} &= \texttt{0x4004d0} + \texttt{0xa} = \texttt{0x4004da}\\
+\text{value} &= \texttt{0x400500} - 4 - \texttt{0x4004da} = \texttt{0x22}
+\end{aligned}
+\]
+Bytes \texttt{e8 22 00 00 00}; $\texttt{0x4004de} + \texttt{0x22} = \texttt{0x400500}$.
+\checkmark
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, c/.style={draw, minimum height=5mm, font=\ttfamily\scriptsize}]
+  \node[c, minimum width=6mm, fill=gray!15] (op) at (0,0) {e8};
+  \node[c, minimum width=24mm, fill=accent!15, right=0mm of op] (f) {0a 00 00 00};
+  \node[above=1mm of op.north west, anchor=south west] {\texttt{0x4004e9}};
+  \node[below=1mm of f.south west, anchor=north west] {refaddr \texttt{0x4004ea}};
+  \node[c, minimum width=14mm, right=12mm of f] (sw) {swap};
+  \node[above=1mm of sw] {\texttt{0x4004f8}};
+  \draw[->, thick] (f.south east) to[bend right=30] node[below] {$+\texttt{0xa}$ from next PC \texttt{0x4004ee}} (sw.south);
+\end{tikzpicture}
+
+\vspace{0.8em}
+\small
+\textbf{Answer:} A \texttt{0xa}, B \texttt{0x22} (list L07, Q8; asserted in the list's
+check script and in \texttt{c07/src/check.py}).
+
+\vspace{0.3em}
+\textbf{Interpretation:} the value depends only on the \emph{distance} between the call and
+its target; moving both by the same amount changes nothing. That is why PC-relative code
+can be loaded anywhere.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 6: the lab's \texttt{call addvec}, a negative displacement}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=tiny]
+main2.o:   24: e8 00 00 00 00   call 29 <main+0x29>
+                 25: IMAGE_REL_AMD64_REL32  addvec
+prog_s.exe:
+0000000140008820 <main>:
+  140008844: e8 17 8c ff ff   call 140001460 <addvec>
+  140008849: 48 8b 05 60 20 00 00
+             mov 0x2060(%rip),%rax  # <.refptr.addcnt>
+0000000140001460 <addvec>:
+\end{lstlisting}
+\realrun{} {\footnotesize Lab 07, Task 2(b).}
+\small
+\textbf{Problem.} From the entry (offset \texttt{0x25} in \texttt{main}'s section) and the
+addresses, compute the 4 bytes and compare.
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\textbf{Steps.}
+\[
+\begin{aligned}
+\mathit{refaddr} &= \texttt{0x140008820} + \texttt{0x25}\\ &= \texttt{0x140008845}\\
+\text{value} &= \texttt{0x140001460} - 4\\ &\quad - \texttt{0x140008845}\\
+             &= -\texttt{0x73e9}
+\end{aligned}
+\]
+As a 32-bit two's-complement word: \texttt{0xffff8c17}, little-endian
+\texttt{17 8c ff ff}. \checkmark
+
+\vspace{0.3em}
+\textbf{Interpretation.} \texttt{addvec} came from the archive, which the linker placed
+\emph{before} \texttt{main} in \texttt{.text}, so the displacement is negative. The field is
+signed: $\pm 2$\,GiB reach, the small code model's limit.
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 7. EXECUTABLES AND LOADING
+% ==================================================================
+\begin{frame}{Executable object files (CS:APP \S7.8, Figure 7.13)}
 \begin{columns}[c]
 \begin{column}{0.45\textwidth}
 \centering
 \begin{tikzpicture}[font=\scriptsize, >=Stealth, s/.style={draw, minimum width=30mm, minimum height=4.6mm}]
   \node[s, fill=gray!25] (eh) at (0,3.2) {ELF header};
-  \node[s, fill=gray!25] (ph) at (0,2.74) {program header table};
+  \node[s, fill=gray!25] (ph) at (0,2.74) {segment header table};
   \node[s, fill=accent!15] (it) at (0,2.28) {\texttt{.init}, \texttt{.text}};
   \node[s, fill=accent!15] (ro) at (0,1.82) {\texttt{.rodata}};
   \node[s, fill=ok!15] (da) at (0,1.36) {\texttt{.data}};
@@ -307,122 +1612,531 @@ use RIP-relative addressing instead.
 \end{tikzpicture}
 \end{column}
 \begin{column}{0.52\textwidth}
-\footnotesize
+\small
 \begin{itemize}
+  \item Fully linked: no \texttt{.rel} sections are needed any more (for a non-PIE static
+        executable).
+  \item The ELF header also records the \emph{entry point}: the address of the first
+        instruction to run.
   \item Sections are for the linker; \emph{segments} (program headers,
         \texttt{readelf -l}) are for the loader: contiguous chunks mapped with one set of
         permissions.
-  \item \texttt{execve} maps the segments (pages are loaded on demand, Class 10),
-        zero-fills \texttt{.bss}, sets up the stack, and jumps to the \emph{entry point}.
-  \item The entry point \texttt{\_start} (from \texttt{crt1.o}) calls
-        \texttt{\_\_libc\_start\_main}, which runs initialisers (including C++ global
-        constructors) and then \texttt{main}; \texttt{main}'s return value goes to
-        \texttt{exit}.
-  \item A dynamically linked program first runs the dynamic loader named in its
-        \texttt{PT\_INTERP} header (\texttt{ld-linux-x86-64.so.2}).
+  \item \texttt{.init} holds \texttt{\_init}, called by the start-up code.
+  \item Alignment rule: \texttt{vaddr mod align = off mod align}, so file pages map
+        straight onto memory pages.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Shared libraries and dynamic linking}
+\begin{frame}[fragile]{The program header table and the size of \texttt{.bss}}
+\begin{lstlisting}[style=tiny]
+    Read-only code segment
+1   LOAD off    0x0000000000000000 vaddr 0x0000000000400000 paddr 0x0000000000400000 align 2**21
+2        filesz 0x000000000000069c memsz 0x000000000000069c flags r-x
+    Read/write data segment
+3   LOAD off    0x0000000000000df8 vaddr 0x0000000000600df8 paddr 0x0000000000600df8 align 2**21
+4        filesz 0x0000000000000228 memsz 0x0000000000000230 flags rw-
+\end{lstlisting}
+\csappfig{7.14}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\textbf{CS:APP Homework 7.11 (list L07, Q9).} The data segment occupies \texttt{0x230}
+bytes in memory, but only the first \texttt{0x228} come from the file. Why?
+
+\vspace{0.3em}
+\textbf{Answer.} The segment is \texttt{.data} followed by \texttt{.bss}; \texttt{.bss}
+has no file bytes, the loader zero-fills it. $\texttt{0x230} - \texttt{0x228} = 8$ bytes of
+\texttt{.bss}.
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\textbf{Check here} (\texttt{static char big[1 << 20];}):
+\begin{itemize}
+  \item zero-initialised: \texttt{bss.exe} is 122{,}571 bytes; \texttt{.bss} size
+        \texttt{0x1001a0}, flag \texttt{ALLOC} only;
+  \item one non-zero initialiser (\texttt{= \{1\}}): \texttt{bssd.exe} is 1{,}171{,}147
+        bytes --- the MiB moved into \texttt{.data}.
+\end{itemize}
+\realrun
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Loading (CS:APP \S7.9): the run-time memory image}
+\begin{columns}[c]
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, r/.style={draw, minimum width=42mm, align=center}]
+  \node[r, fill=gray!30, minimum height=7mm] at (0,4.3) {kernel memory\\(invisible to user code)};
+  \node[r, fill=accent!10, minimum height=6mm] (stk) at (0,3.25) {user stack\\(created at run time)};
+  \node[r, minimum height=6mm, fill=white] at (0,2.3) {\ \\[-1mm]$\downarrow$ \qquad \qquad $\uparrow$};
+  \node[r, fill=ok!10, minimum height=6mm] at (0,1.55) {memory-mapped region\\for shared libraries};
+  \node[r, fill=warn!8, minimum height=5mm] at (0,0.8) {run-time heap (\texttt{malloc})};
+  \node[r, fill=ok!20, minimum height=5mm] at (0,0.3) {r/w: \texttt{.data}, \texttt{.bss}};
+  \node[r, fill=accent!20, minimum height=5mm] at (0,-0.2) {r-x: \texttt{.init}, \texttt{.text}, \texttt{.rodata}};
+  \node[anchor=east] at (-2.15,-0.2) {\texttt{0x400000}};
+  \node[anchor=east] at (-2.15,3.6) {$2^{48}-1$};
+  \draw[decorate, decoration={brace}] (2.2,0.55) -- (2.2,-0.45) node[midway, right, align=left] {from\\file};
+\end{tikzpicture}
+{\footnotesize After CS:APP Fig.\ 7.15; gaps and ASLR not shown, not to scale.}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item The shell calls \texttt{execve}; the \textbf{loader} maps the segments (pages are
+        loaded on demand, Class 10), zero-fills \texttt{.bss}, sets up the stack with
+        \texttt{argc}, \texttt{argv}, \texttt{envp}, and jumps to the \emph{entry point}.
+  \item The entry point is \texttt{\_start} (from \texttt{crt1.o}); it calls
+        \texttt{\_\_libc\_start\_main}, which initialises the environment (including C++
+        global constructors), calls \texttt{main} and passes its return value to
+        \texttt{exit}.
+  \item With ASLR the stack, heap and shared-library regions move on every run; their
+        relative order stays the same.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Loading on this machine: PE headers and the entry point}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=tiny]
+$ objdump -p build/prog_s.exe     (abridged)
+Magic                  020b    (PE32+)
+AddressOfEntryPoint    0000000000001400
+ImageBase              0000000140000000
+SectionAlignment       00001000
+FileAlignment          00000200
+DllCharacteristics     00000160
+                       HIGH_ENTROPY_VA
+                       DYNAMIC_BASE
+                       NX_COMPAT
+$ nm build/prog_s.exe | grep CRTStartup
+0000000140001400 T mainCRTStartup
+\end{lstlisting}
+\realrun
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item Entry RVA \texttt{0x1400} $+$ ImageBase $=$ \texttt{0x140001400} $=$
+        \texttt{mainCRTStartup}: MinGW's \texttt{\_start}. It copies \texttt{argv}, calls
+        \texttt{main} and then \texttt{exit}; \texttt{main}'s first instruction after the
+        prologue, \texttt{call \_\_main}, runs the global constructors.
+  \item \texttt{SectionAlignment} \texttt{0x1000}: each section starts on its own 4\,KiB
+        page (\texttt{.text} at \texttt{0x140001000}, \texttt{.data} at
+        \texttt{0x140009000}, \dots), the PE form of the segment alignment rule.
+  \item \texttt{DYNAMIC\_BASE}: the loader may move the image (ASLR) and then applies the
+        base relocations in \texttt{.reloc}; \texttt{NX\_COMPAT}: data is not executable.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 8. SHARED LIBRARIES AND DLOPEN
+% ==================================================================
+\begin{frame}{Shared libraries and dynamic linking (CS:APP \S7.10, Figure 7.16)}
 \begin{center}
-\begin{tikzpicture}[font=\footnotesize, >=Stealth,
-  f/.style={draw=gray, fill=gray!8, rounded corners=1pt, minimum height=6mm, align=center},
-  t/.style={draw=accent, thick, fill=accent!10, minimum height=8mm, align=center}]
-  \node[f] (mo) at (0,1.0) {\texttt{main.o}};
-  \node[f] (so) at (0,0) {\texttt{libvector.so}\\\texttt{libc.so}};
-  \node[t] (ld) at (2.6,0.5) {Linker\\\texttt{ld}};
-  \node[f] (p) at (5.4,0.5) {\texttt{prog}\\partially linked:\\relocation + symbol\\info, no lib code};
-  \node[t] (ldso) at (8.6,0.5) {Loader \texttt{execve}\\+ dynamic linker\\\texttt{ld-linux.so}};
-  \node[f] (so2) at (8.6,-1.2) {\texttt{libvector.so}, \texttt{libc.so}\\(code + data)};
-  \node[f] (mem) at (11.8,0.5) {fully linked\\in memory};
+\begin{tikzpicture}[font=\footnotesize, >=Stealth]
+  \node[box] (mo) at (0,1.0) {\texttt{main2.o}};
+  \node[box] (so) at (0,0) {\texttt{libvector.so}\\\texttt{libc.so}};
+  \node[tool] (ld) at (2.6,0.5) {Linker\\\texttt{ld}};
+  \node[box] (p) at (5.4,0.5) {\texttt{prog2l}\\partially linked:\\relocation + symbol\\info, no lib code};
+  \node[tool] (ldso) at (8.6,0.5) {Loader \texttt{execve}\\+ dynamic linker\\\texttt{ld-linux.so}};
+  \node[box] (so2) at (8.6,-1.2) {\texttt{libvector.so}, \texttt{libc.so}\\(code + data)};
+  \node[box] (mem) at (11.8,0.5) {fully linked\\in memory};
   \draw[->] (mo) -- (ld); \draw[->] (so) -- (ld); \draw[->] (ld) -- (p);
   \draw[->] (p) -- (ldso); \draw[->] (so2) -- (ldso); \draw[->] (ldso) -- (mem);
 \end{tikzpicture}
 \end{center}
 \small
 \begin{itemize}
-  \item At link time only symbol and relocation information is taken from the
-        \texttt{.so}; the code is mapped at load time (or later, via \texttt{dlopen}).
-  \item One copy of a library's code pages is shared in physical memory by every process
-        that uses it; each process gets private copies of its writable data.
-  \item Update the library, and every program uses the new version without relinking ---
-        and without being retested (versioning, sonames: ACC ch.\ 10).
+  \item \texttt{gcc -shared -fpic -o libvector.so addvec.c multvec.c}; then
+        \texttt{gcc -o prog2l main2.c ./libvector.so}. No library code is copied into
+        \texttt{prog2l}.
+  \item At load time the loader sees \texttt{.interp} (\texttt{PT\_INTERP}), runs the dynamic
+        linker, which relocates \texttt{libc.so} and \texttt{libvector.so} into memory and
+        patches \texttt{prog2l}'s references to them, then passes control to the program.
+  \item One copy of a library's code pages is shared by every process; each process gets
+        private copies of its writable data. Update the library and every program uses the
+        new version without relinking (versioning, sonames: Stevanovic ch.\ 10).
 \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{Position-independent code and the GOT}
+\begin{frame}[fragile]{Shared libraries on this machine: a DLL and its import table}
 \begin{columns}[T]
+\begin{column}{0.53\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -shared -o build/libvector.dll build/addvec.pic.o build/multvec.pic.o
+$ gcc -o build/prog_d.exe build/main2.o build/libvector.dll
+$ objdump -p build/prog_d.exe            (abridged)
+  DLL Name: libvector.dll
+  vma:     Ordinal  Hint  Member-Name
+  0000f358  <none>  0000  addcnt
+  0000f360  <none>  0001  addvec
+$ objdump -p build/libvector.dll         (export table)
+  [   0] +base[   1]  0000 addcnt
+  [   1] +base[   2]  0001 addvec
+  [   2] +base[   3]  0002 multcnt
+  [   3] +base[   4]  0003 multvec
+$ ldd build/prog_d.exe
+  ntdll.dll => /c/WINDOWS/SYSTEM32/ntdll.dll
+  ...
+  libvector.dll => /d/.../c07/lab/build/libvector.dll
+\end{lstlisting}
+\realrun{} {\footnotesize Load addresses removed from \texttt{ldd}.}
+\end{column}
+\begin{column}{0.44\textwidth}
+\small
+\begin{itemize}
+  \item The executable records \emph{which} DLL and \emph{which} names it needs, nothing
+        else --- the PE form of ELF's \texttt{NEEDED} entries and dynamic relocations.
+  \item The DLL exports all four globals: unlike an archive, the whole library is mapped,
+        whether you call \texttt{multvec} or not.
+  \item MSYS2 ships an \texttt{ldd} that works on PE files: it lists the DLLs the loader
+        would map, like Linux \texttt{ldd}.
+  \item Linux equivalent: \texttt{readelf -d prog\_d | grep NEEDED} (lab Task 1).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Loading and linking from applications (CS:APP \S7.11)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C,style=tiny]
+#include <dlfcn.h>
+int x[2] = {1, 2}, y[2] = {3, 4}, z[2];
+int main() {
+    void *handle;
+    void (*addvec)(int *, int *, int *, int);
+    char *error;
+    handle = dlopen("./libvector.so", RTLD_LAZY);
+    if (!handle) { fprintf(stderr, "%s\n", dlerror()); exit(1); }
+    addvec = dlsym(handle, "addvec");
+    if ((error = dlerror()) != NULL) { ... exit(1); }
+    addvec(x, y, z, 2);
+    printf("z = [%d %d]\n", z[0], z[1]);
+    if (dlclose(handle) < 0) { ... }
+    return 0;
+}
+\end{lstlisting}
+{\footnotesize Abridged from CS:APP Figure 7.17 (\texttt{dll.c}); Linux only, not run here.
+Build: \texttt{gcc -rdynamic -o prog2r dll.c -ldl}.}
+\end{column}
 \begin{column}{0.47\textwidth}
+\footnotesize
+\begin{itemize}
+  \item \texttt{dlopen} loads and links a library \emph{while the program runs}
+        (\texttt{RTLD\_NOW}: resolve at once; \texttt{RTLD\_LAZY}: on first use).
+  \item \texttt{dlsym} looks a symbol up by \emph{name} (\texttt{extern "C"} in C++).
+  \item Uses: plug-ins, servers loading new handlers without restarting, JNI.
+\end{itemize}
+\begin{lstlisting}[style=tiny]
+/* Windows: LoadLibraryA / GetProcAddress / FreeLibrary */
+$ gcc -O2 -o dll3.exe dll3.c && ./dll3.exe
+z = [4 6]
+$ objdump -p dll3.exe | grep 'DLL Name'
+        DLL Name: KERNEL32.dll
+        DLL Name: msvcrt.dll
+\end{lstlisting}
+{\footnotesize Real (MSYS2 gcc 15.2). \texttt{libvector.dll} is not imported: it is opened at
+run time.}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 9. PIC, GOT, PLT
+% ==================================================================
+\begin{frame}{Position-independent code (CS:APP \S7.12): the problem}
+\begin{itemize}
+  \item Goal: one copy of a shared library's code in memory, shared by every process, mapped
+        at \emph{any} address (ASLR, different library sets per program).
+  \item So the code must run without being modified: \textbf{position-independent code}
+        (PIC), \texttt{gcc -fpic}/\texttt{-fPIC}. Shared libraries must always be compiled
+        this way; PIE executables use \texttt{-fpie}/\texttt{-pie}.
+  \item References \emph{inside} the module are easy: PC-relative addressing, fixed by the
+        static linker.
+  \item References to globals and functions that may live in \emph{another} module need
+        help: the module cannot know where that module will be mapped.
+  \item Key fact: the distance between a module's code segment and its data segment is a
+        constant fixed at link time, wherever the module is loaded.
+\end{itemize}
+\keyidea{Put the unknown addresses in a table in the \emph{data} segment (writable,
+per-process), and reach the table PC-relatively from the code.}
+\end{frame}
+
+\begin{frame}{PIC data references: the Global Offset Table (Figure 7.18)}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  g/.style={draw, minimum width=34mm, minimum height=4.8mm, fill=ok!12, font=\ttfamily\scriptsize},
+  c/.style={draw, minimum width=50mm, minimum height=4.8mm, fill=accent!10, font=\ttfamily\scriptsize, align=left}]
+  \node[font=\footnotesize\bfseries] at (0,3.9) {data segment: GOT};
+  \node[g] (g0) at (0,3.4) {GOT[0]: \dots};
+  \node[g] (g1) at (0,2.92) {GOT[1]: \dots};
+  \node[g] (g2) at (0,2.44) {GOT[2]: \dots};
+  \node[g, fill=ok!30] (g3) at (0,1.96) {GOT[3]: \&addcnt};
+  \node[font=\footnotesize\bfseries] at (0,1.0) {code segment: addvec};
+  \node[c] (i1) at (0,0.5) {mov 0x2008b9(\%rip),\%rax \# \%rax = *GOT[3]};
+  \node[c] (i2) at (0,0.02) {addl \$0x1,(\%rax) \hspace{11mm} \# addcnt++};
+  \draw[<->, thick, warn] (2.7,1.96) -- node[right, align=left, text=black] {fixed distance\\\texttt{0x2008b9}\\at run time} (2.7,0.5);
+\end{tikzpicture}}
+
+{\footnotesize After CS:APP Figure 7.18 (\texttt{libvector.so}).}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item The GOT has one 8-byte entry per global object (variable or function) the module
+        references, and a relocation record for each.
+  \item At load time the dynamic linker writes each entry with the absolute address of
+        the object. Each module that references globals has its own GOT.
+  \item Code loads the address from GOT[$i$] PC-relatively, then dereferences it.
+  \item Here \texttt{addcnt} is defined in \texttt{libvector.so} itself; the compiler still
+        used the general GOT path, because it could be interposed by another module.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{PIC data references in real code}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
 \begin{lstlisting}[language=C]
 extern int g;
 int get(void) { return g; }
 \end{lstlisting}
 \begin{lstlisting}
-# executable, non-PIC (typical)
+# non-PIC executable (typical Linux)
 get:
     movl  g(%rip), %eax
     ret
-# gcc -O2 -fPIC, shared lib (typical)
+# gcc -O2 -fPIC, shared lib (typical Linux)
 get:
     movq  g@GOTPCREL(%rip), %rax # &g
     movl  (%rax), %eax           # g
     ret
 \end{lstlisting}
+\simpl
 \end{column}
-\begin{column}{0.5\textwidth}
+\begin{column}{0.49\textwidth}
+\begin{lstlisting}
+# this machine, with or without -fPIC
+get:
+    movq    .refptr.g(%rip), %rax
+    movl    (%rax), %eax
+    ret
+    .section .rdata$.refptr.g, "dr"
+    .linkonce discard
+.refptr.g:
+    .quad   g
+\end{lstlisting}
+\realasm
 \small
 \begin{itemize}
-  \item A shared library can be mapped at any address, and its code pages must stay
-        read-only and shared: no load-time patching of \texttt{.text}.
-  \item Key fact: the distance between the library's code and its data segment is fixed
-        at link time. Code reaches its own data with RIP-relative addressing.
-  \item For symbols that may live in \emph{another} module, the code reads the address from
-        the \textbf{Global Offset Table} (GOT), a table in the data segment that the dynamic
-        linker fills in.
-  \item Cost: one extra load per access to an external global.
+  \item MinGW always reaches an external variable through a pointer cell
+        \texttt{.refptr.g}: the PE form of a GOT entry, merged across objects
+        (\texttt{.linkonce discard}).
+  \item \texttt{-fPIC} changes nothing on PE: all x86-64 PE code is already RIP-relative.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Function calls through the PLT}
-\begin{columns}[c]
-\begin{column}{0.55\textwidth}
+\begin{frame}{PIC function calls: PLT and GOT (CS:APP Figure 7.19)}
 \centering
 \begin{tikzpicture}[font=\scriptsize, >=Stealth,
-  b/.style={draw, align=left, fill=accent!8, minimum width=34mm},
+  b/.style={draw, align=left, fill=accent!8, font=\ttfamily\scriptsize},
   g/.style={draw, fill=ok!12, minimum width=24mm, minimum height=5mm}]
-  \node[b] (call) at (0,2.8) {\texttt{call addvec@plt}};
-  \node[b] (plt) at (0,1.5) {\texttt{PLT[2]:}\\\texttt{\ \ jmp *GOT[4]}\\\texttt{\ \ pushq \$1}\\\texttt{\ \ jmp PLT[0]}};
-  \node[b] (plt0) at (0,0.0) {\texttt{PLT[0]:} push \texttt{GOT[1]}\\\texttt{\ \ jmp *GOT[2]} (resolver)};
-  \node[g] (got4) at (4.4,1.5) {\texttt{GOT[4]}};
-  \node[g] (fn) at (4.4,2.8) {\texttt{addvec} in \texttt{.so}};
-  \draw[->] (call) -- (plt);
-  \draw[->] (plt.east) -- (got4.west);
-  \node[above, align=center] at ($(plt.east)!0.5!(got4.west)$) {read slot};
-  \draw[->] (plt) -- (plt0);
-  \draw[->] (plt0.east) -| node[pos=0.7, right, align=left]{resolver\\writes the\\real address} (got4.south);
+  \node[b] (call) at (0,2.6) {callq 0x4005c0 \ \# call addvec()};
+  \node[b] (plt) at (0,1.35) {PLT[2]: 4005c0: jmpq *GOT[4]\\\ \ \ \ \ \ \ \ 4005c6: pushq \$0x1\\\ \ \ \ \ \ \ \ 4005cb: jmpq 4005a0};
+  \node[b] (plt0) at (0,0.0) {PLT[0]: 4005a0: pushq *GOT[1]\\\ \ \ \ \ \ \ \ 4005a6: jmpq *GOT[2] \# dynamic linker};
+  \node[g] (got4) at (6.4,1.35) {\texttt{GOT[4]}};
+  \node[g] (fn) at (6.4,2.6) {\texttt{addvec} in \texttt{.so}};
+  \draw[->] (call) -- node[left]{1} (plt);
+  \draw[->] (plt.east) -- node[above]{2: read slot} (got4.west);
+  \draw[->] (plt) -- node[left]{3} (plt0);
+  \draw[->] (plt0.east) -| node[pos=0.75, right, align=left]{4: resolver writes\\\texttt{\&addvec}} (got4.south);
   \draw[->, thick, ok] (got4.north) -- node[right]{later calls} (fn.south);
 \end{tikzpicture}
+
+\vspace{0.4em}
+\raggedright\footnotesize
+\begin{itemize}
+  \item \textbf{PLT} (code segment): a 16-byte stub per called function; PLT[0] jumps into
+        the dynamic linker, PLT[1] calls \texttt{\_\_libc\_start\_main}.
+  \item \textbf{GOT} (data segment): GOT[0] address of \texttt{.dynamic}, GOT[1] relocation
+        info, GOT[2] dynamic linker entry point; GOT[4] pairs with PLT[2] for
+        \texttt{addvec}.
+  \item Initially GOT[4] $=$ \texttt{0x4005c6}: the \emph{second} instruction of PLT[2].
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Lazy binding step by step (CS:APP \S7.12)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\textbf{First call of \texttt{addvec}}
+\begin{enumerate}
+  \item The program calls PLT[2] instead of \texttt{addvec}.
+  \item \texttt{jmpq *GOT[4]}: GOT[4] still points to the next instruction of PLT[2], so
+        control falls back into the stub.
+  \item PLT[2] pushes the ID of \texttt{addvec} (\texttt{0x1}) and jumps to PLT[0].
+  \item PLT[0] pushes GOT[1] (relocation info) and jumps through GOT[2] into the dynamic
+        linker, which finds \texttt{addvec}, \textbf{overwrites GOT[4]} with its address,
+        and jumps there.
+\end{enumerate}
 \end{column}
-\begin{column}{0.42\textwidth}
+\begin{column}{0.47\textwidth}
+\small
+\textbf{Every later call}
+\begin{enumerate}
+  \item Control passes to PLT[2] as before.
+  \item \texttt{jmpq *GOT[4]} now goes straight to \texttt{addvec}.
+\end{enumerate}
+\vspace{0.4em}
+\keyidea{Lazy binding moves the cost of resolving a function from load time to its first
+call, and pays nothing for functions that are never called. After that, a call costs one
+extra indirect jump and memory reference.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Lazy versus eager binding}
+\begin{itemize}
+  \item \textbf{Lazy} (\texttt{-Wl,-z,lazy}): resolve a function at its first call (the walk
+        above). Startup pays only for the functions \emph{called}.
+  \item \textbf{Eager} (\texttt{-Wl,-z,now}, \texttt{DT\_FLAGS BIND\_NOW}; or
+        \texttt{LD\_BIND\_NOW=1} at run time; or \texttt{dlopen(\dots, RTLD\_NOW)}):
+        resolve every jump slot at load time. Startup pays for every function the module
+        \emph{references}, called or not.
+  \item Why eager is common anyway: with \emph{full RELRO} (\texttt{-z relro -z now}) the
+        GOT is made read-only after loading, so an overwritten GOT entry cannot redirect a
+        call; errors for missing symbols appear at startup, not mid-run. Some distributions
+        link with \texttt{-z now} by default (the lab's Makefile states both flags
+        explicitly).
+  \item \texttt{-fno-plt}: call through the GOT directly (\texttt{call *f@GOTPCREL(\%rip)}),
+        no PLT stub, implies eager binding.
+  \item Design rule for an experiment: the gap between lazy and eager appears only when the
+        executable \emph{references} many functions it does not \emph{call}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{The PE contrast: import address table, no lazy binding}
+\begin{columns}[T]
+\begin{column}{0.53\textwidth}
+\begin{lstlisting}[style=tiny]
+prog_d.exe, main:
+ 140008814: e8 c7 ff ff ff   call 1400087e0 <addvec>
+ 140008819: 48 8b 05 a0 20 00 00
+            mov 0x20a0(%rip),%rax   # <__fu0_addcnt>
+stub generated by ld from the import library:
+00000001400087e0 <addvec>:
+ 1400087e0: ff 25 7a 6b 00 00
+            jmp *0x6b7a(%rip)       # 14000f360 <__imp_addvec>
+\end{lstlisting}
+\realrun{} {\footnotesize Lab 07, Task 2(d), Windows column.}
 \small
 \begin{itemize}
-  \item Each external function gets a PLT stub (code) and a GOT slot (data).
-  \item \textbf{Lazy binding}: the slot initially points back into the stub (the
-        \texttt{pushq}), so the first call goes to the dynamic linker, which finds
-        \texttt{addvec}, writes its address into the slot, and jumps there. Later calls: one
-        indirect jump.
-  \item Classic layout from CS:APP \S7.12. Hardened distributions often bind everything at
-        load time (\texttt{-z now}) and make the GOT read-only afterwards (full RELRO).
+  \item \texttt{\_\_imp\_addvec} is a slot of the \textbf{import address table} (IAT,
+        \texttt{0x14000f360}; RVA \texttt{0xf360} in the import listing).
+\end{itemize}
+\end{column}
+\begin{column}{0.44\textwidth}
+\small
+\begin{itemize}
+  \item The IAT plays the GOT's role; the \texttt{jmp *\_\_imp\_addvec} stub plays the
+        PLT entry's, without the \texttt{push}/\texttt{jmp PLT[0]} half.
+  \item The Windows loader fills every IAT slot \emph{before} any code runs: always eager
+        for ordinary imports, so no resolver stub is needed (delay-load is a separate,
+        opt-in mechanism).
+  \item Data: \texttt{addcnt} is reached through a pointer cell that MinGW's start-up code
+        patches (``pseudo-relocation'', \texttt{\_\_fu0\_addcnt}), since \texttt{main2.c}
+        was not compiled with \texttt{dllimport}.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Library interpositioning at run time}
+% ==================================================================
+% 10. INTERPOSITIONING
+% ==================================================================
+\begin{frame}{Library interpositioning (CS:APP \S7.13): three moments}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  ph/.style={draw, rounded corners=2pt, fill=accent!10, minimum width=34mm, minimum height=8mm, align=center},
+  how/.style={align=left, text width=36mm}]
+  \node[ph] (c) at (0,0) {\textbf{compile time}\\preprocessor};
+  \node[ph] (l) at (4.4,0) {\textbf{link time}\\static linker};
+  \node[ph] (r) at (8.8,0) {\textbf{run time}\\dynamic linker};
+  \draw[->, thick] (c) -- (l); \draw[->, thick] (l) -- (r);
+  \node[how, below=3mm of c] {\texttt{\#define malloc(s) mymalloc(s)}\\in a local \texttt{malloc.h};\\build with \texttt{-I.}\\sees: calls in recompiled source};
+  \node[how, below=3mm of l] {\texttt{-Wl,--wrap,malloc}:\\\texttt{malloc} $\to$ \texttt{\_\_wrap\_malloc},\\\texttt{\_\_real\_malloc} $\to$ \texttt{malloc}\\sees: every statically linked object};
+  \node[how, below=3mm of r] {\texttt{LD\_PRELOAD=./mymalloc.so}\\+ \texttt{dlsym(RTLD\_NEXT,"malloc")}\\no rebuild at all\\sees: every dynamic reference};
+\end{tikzpicture}
+
+\vspace{0.6em}
+\small
+\begin{itemize}
+  \item Idea: intercept calls to a library function and run your own wrapper, which usually
+        calls the real one. Uses: counting and tracing (\texttt{malloc}, I/O), leak
+        checkers, profilers, fault injection, sandboxing.
+  \item The later the moment, the more call sites it sees --- and the less it needs from
+        the program's build.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Compile- and link-time interpositioning (Figs.\ 7.20--7.21)}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C,style=tiny]
+/* malloc.h -- found first with -I. */
+#include <stdlib.h>
+#define malloc(size) mymalloc(size)
+#define free(ptr) myfree(ptr)
+void *mymalloc(size_t size);
+void myfree(void *ptr);
+/* mymalloc_ct.c -- compiled WITHOUT -I. */
+void *mymalloc(size_t size) { n_malloc++; return malloc(size); }
+void myfree(void *ptr)      { n_free++; free(ptr); }
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+gcc -c mymalloc_ct.c
+gcc -I. -o ct prog_ct.c mymalloc_ct.o
+\end{lstlisting}
+{\footnotesize From list L07, Q10 (a).}
+\end{column}
+\begin{column}{0.49\textwidth}
+\begin{lstlisting}[language=C,style=tiny]
+/* mymalloc_lt.c */
+void *__real_malloc(size_t size);
+void __real_free(void *ptr);
+void *__wrap_malloc(size_t size) { n_malloc++; return __real_malloc(size); }
+void __wrap_free(void *ptr)      { n_free++; __real_free(ptr); }
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+gcc -c mymalloc_lt.c prog.c
+gcc -Wl,--wrap,malloc -Wl,--wrap,free -o lt prog.o mymalloc_lt.o
+$ objdump -r prog.o | grep -E 'malloc|free'   (abridged)
+0000000000000013 IMAGE_REL_AMD64_REL32  malloc
+0000000000000044 IMAGE_REL_AMD64_REL32  free
+\end{lstlisting}
+\realrun
+\footnotesize
+\texttt{--wrap} acts on these \emph{undefined} references: they resolve to
+\texttt{\_\_wrap\_malloc}; \texttt{\_\_real\_malloc} goes to the real one. Works on PE.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Run-time interpositioning with \texttt{LD\_PRELOAD} (Linux)}
 \begin{columns}[T]
 \begin{column}{0.55\textwidth}
 \begin{lstlisting}[language=C]
@@ -454,71 +2168,139 @@ LD_PRELOAD=./mymalloc.so ./prog
 \footnotesize
 \begin{itemize}
   \item \texttt{LD\_PRELOAD} libraries are searched first, so their \texttt{malloc}
-        \emph{interposes} on libc's for every call site in the process.
+        \emph{interposes} on libc's for every dynamic call site in the process --- the
+        program's and the libraries' own.
   \item \texttt{RTLD\_NEXT} finds the next definition in search order: the real one.
-  \item Compile-time (macros) and link-time (\texttt{--wrap}) variants: CS:APP \S7.13.
-  \item Same mechanism behind profilers and leak checkers.
+  \item The \texttt{busy} guard stops the recursion \texttt{fprintf} $\to$
+        \texttt{malloc} $\to$ \texttt{fprintf}; the lab prints from a destructor with
+        \texttt{write(2)} instead.
+  \item Linux only; not run on this machine (PE has no equivalent of \texttt{LD\_PRELOAD}).
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{C++ and the linker}
+\begin{frame}[fragile]{Worked example 7: explain the counts --- problem}
 \begin{columns}[T]
-\begin{column}{0.46\textwidth}
-\begin{lstlisting}[language=C++]
-int sum(int *a, int n);    // _Z3sumPii
-double sum(double *a, int n);
-                           // _Z3sumPdi
-extern "C" int csum(int *a, int n);
-                           // csum
-template <class T>
-T maxv(T a, T b)
-{ return a < b ? b : a; }
-inline int twice(int x) { return 2 * x; }
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+/* prog.c */
+int main(void)
+{
+    int *a = malloc(10 * sizeof *a);
+    char *b = malloc(100);
+    char *c = strdup("hello");
+    free(a);
+    a = malloc(20 * sizeof *a);
+    printf("%s\n", c);
+    free(a); free(b); free(c);
+    return 0;
+}
 \end{lstlisting}
-\begin{lstlisting}[language=bash]
-$ nm -C a.o | grep maxv
-0000000000000000 W int maxv<int>(int, int)
-\end{lstlisting}
+{\footnotesize Includes omitted. Original exercise of list L07, Q10 (no book exercise
+covers interpositioning).}
 \end{column}
-\begin{column}{0.51\textwidth}
-\footnotesize
-\begin{itemize}
-  \item \textbf{Mangling} puts parameter types into the symbol so overloads get distinct
-        names; \texttt{extern "C"} turns it off to call C or be called from C.
-  \item \textbf{Inline functions and template instantiations} are emitted in every
-        translation unit that uses them, as weak symbols in COMDAT groups; the linker keeps
-        one copy and discards the rest (\texttt{W} in \texttt{nm}).
-  \item \textbf{ODR}: all those copies must be identical. If two files define different
-        \texttt{twice}, the linker silently keeps one --- undefined behaviour, no diagnostic
-        required.
-  \item Global constructors run before \texttt{main} in an unspecified order across files:
-        the ``static initialisation order fiasco''.
-\end{itemize}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=tiny]
+$ ./ct.exe                      (compile time)
+hello
+compile-time: malloc=3 free=4
+$ ./lt.exe                      (link time)
+hello
+link-time: malloc=5 free=4
+$ ./lt.exe a bb ccc
+hello
+link-time: malloc=8 free=4
+\end{lstlisting}
+\realrun{} {\footnotesize No \texttt{-O} flag.}
+\small
+\textbf{Questions.} (1) Why does compile time count 3 \texttt{malloc}s but 4
+\texttt{free}s? (2) Where do link time's 2 extra \texttt{malloc}s come from, and why 3 more
+with three arguments? (3) What would \texttt{LD\_PRELOAD} on Linux see?
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Tools}
-\begin{lstlisting}[language=bash]
+\begin{frame}[fragile]{Worked example 7: answers and the \texttt{-O2} twist}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\small
+\begin{enumerate}
+  \item The 3 \texttt{malloc}s written in \texttt{main} are renamed; \texttt{strdup}'s
+        allocation happens inside the C runtime DLL and is not. But \texttt{free(c)} is in
+        \texttt{main}: 4 \texttt{free}s. Unbalanced counts are the hazard of compile-time
+        wrapping.
+  \item \texttt{--wrap} also rewrites MinGW's statically linked start-up code, which copies
+        \texttt{argv} with $1 + \texttt{argc}$ \texttt{malloc}s: $3 + 2 = 5$; with
+        \texttt{argc} $= 4$, $3 + 5 = 8$. \texttt{strdup}'s call is still inside the DLL.
+  \item On Linux every dynamic reference binds to the preloaded \texttt{malloc}, including
+        the one inside \texttt{strdup} and libc's own (e.g.\ the \texttt{stdout} buffer):
+        expect \texttt{malloc} $\ge 4$. Not run here (list L07 marks it unverified).
+\end{enumerate}
+\end{column}
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -O2 -S -o - prog.c | grep call
+        call    __main
+        call    strdup
+        call    puts
+        call    free
+$ gcc -O2 -c prog.c -o prog2.o   (then link with --wrap)
+$ ./lt2.exe
+hello
+link-time: malloc=2 free=1
+\end{lstlisting}
+\realrun
+\small
+At \texttt{-O2} gcc deletes \texttt{malloc}/\texttt{free} pairs whose memory is never
+used. Only the start-up \texttt{malloc}s and \texttt{free(c)} remain to be wrapped;
+compile-time wrapping would survive (\texttt{mymalloc} is opaque).
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% TOOLS AND BUILD SYSTEMS
+% ==================================================================
+\begin{frame}[fragile]{Tools for manipulating object files (CS:APP \S7.14)}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}[language=bash,style=tiny]
+# Linux (ELF)
 readelf -h prog          # ELF header: type (EXEC/DYN), entry point
-readelf -S x.o           # sections      readelf -l prog   # segments
-readelf -s x.o           # symbol table  readelf -r x.o    # relocations
-readelf -d prog          # dynamic section: NEEDED libraries, RPATH, BIND_NOW
-objdump -dr x.o          # disassembly with relocation entries
-nm -C x.o                # symbols, C++ names demangled
-c++filt _Z3sumPii        # -> sum(int*, int)
+readelf -S x.o           # sections      readelf -l prog  # segments
+readelf -s x.o           # symbol table  readelf -r x.o   # relocations
+readelf -d prog          # dynamic section: NEEDED, RUNPATH, BIND_NOW
+objdump -R prog          # dynamic relocations (JUMP_SLOT, GLOB_DAT)
 ldd prog                 # which .so files the loader would use
 LD_DEBUG=bindings ./prog # trace symbol binding at run time (glibc)
+# both formats (GNU binutils)
+nm -C x.o                # symbols, C++ names demangled
+objdump -dr x.o          # disassembly with relocation entries
+objdump -h x.o / -p prog # section headers / PE headers, imports
+size x.o ; strings x.o ; strip prog ; ar t lib.a
+c++filt _Z3sumPii        # -> sum(int*, int)
 \end{lstlisting}
+\end{column}
+\begin{column}{0.42\textwidth}
 \small
 \begin{itemize}
-  \item When a link fails, ask: which object references the symbol (\texttt{nm | grep U}),
-        which one defines it, and is the defining file on the command line \emph{after} the
-        user?
+  \item CS:APP's list: \texttt{ar}, \texttt{strings}, \texttt{strip}, \texttt{nm},
+        \texttt{size}, \texttt{readelf}, \texttt{objdump}, \texttt{ldd}.
   \item A PIE executable shows as type \texttt{DYN} in \texttt{readelf -h}.
+  \item On this machine every line in the second block was run; the first block needs
+        Linux/WSL2.
 \end{itemize}
+\begin{lstlisting}[style=tiny]
+$ size main.o sum.o prog.exe
+   text    data     bss     dec     hex filename
+    100      16       0     116      74 main.o
+    112       0       0     112      70 sum.o
+  12592     224     384   13200    3390 prog.exe
+\end{lstlisting}
+\realrun
+\end{column}
+\end{columns}
 \end{frame}
 
 \begin{frame}[fragile]{Build systems and physical design}
@@ -550,7 +2332,272 @@ target_link_libraries(prog PRIVATE vector)
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Worked exercise: resolve the symbols}
+% ==================================================================
+% 11. EMPIRICAL SIDE
+% ==================================================================
+\begin{frame}{Empirical (1): an inspection workflow for any binary}
+\small
+\begin{tabular}{@{}L{0.30\textwidth}L{0.30\textwidth}L{0.32\textwidth}@{}}
+\toprule
+Question & Linux (ELF) & This machine (PE)\\
+\midrule
+What does this \texttt{.o} define / need? & \texttt{nm}, \texttt{readelf -s} & \texttt{nm}, \texttt{objdump -t}\\
+Which places will be patched? & \texttt{objdump -dr}, \texttt{readelf -r} & \texttt{objdump -dr}, \texttt{objdump -r}\\
+Which archive member got linked, and why? & \texttt{-Wl,-Map}, \texttt{-Wl,--trace} & same (GNU \texttt{ld})\\
+Which libraries at run time? & \texttt{ldd}, \texttt{readelf -d} & \texttt{ldd}, \texttt{objdump -p}\\
+Lazy or eager? RELRO? & \texttt{readelf -d} (\texttt{FLAGS}), \texttt{-l} (\texttt{GNU\_RELRO}) & always eager imports\\
+How are symbols bound at run time? & \texttt{LD\_DEBUG=bindings} & ---\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3em}
+\begin{itemize}
+  \item Always confirm a prediction on the artefact itself: the deck's tables of symbols,
+        relocations and imports were all read off real files with these tools.
+  \item Threat: output formats differ between binutils versions and object formats (e.g.\
+        \texttt{nm} prints \texttt{W} for an ELF COMDAT function, \texttt{T} on PE).
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Empirical (2): ask the linker --- \texttt{--trace} and link maps}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -o prog_tr.exe build/main2.o build/libvector.a -Wl,--trace
+.../lib/crt2.o
+.../15.2.0/crtbegin.o
+build/main2.o
+build/libvector.a
+.../lib/libmingw32.a
+.../15.2.0/libgcc.a
+.../lib/libmingwex.a
+.../lib/libmsvcrt.a
+.../lib/libkernel32.a      ... (21 inputs in all)
+$ gcc ... -Wl,-Map=build/prog.map
+Archive member included to satisfy reference by file (symbol)
+build/libvector.a(addvec.o)   build/main2.o (addvec)
+...
+ .text  0x0000000140001460  0x40 build/libvector.a(addvec.o)
+                0x0000000140001460                addvec
+\end{lstlisting}
+\realrun{} {\footnotesize Paths shortened.}
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{--trace} prints every input file in the order \texttt{ld} opens it: the
+        hidden start-up objects and the implicit libraries the driver adds.
+  \item The map file answers ``why is this in my binary?'': each archive member pulled,
+        the file and symbol that pulled it, and the final address and size of every
+        input section.
+  \item \texttt{multvec.o} appears nowhere: the archive algorithm, observed.
+  \item Use both when a link fails or a binary is unexpectedly large.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Empirical (3): watching the dynamic linker (Linux)}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}[language=bash,style=tiny]
+LD_DEBUG=help ./prog           # list the categories
+LD_DEBUG=libs ./prog           # library search paths tried
+LD_DEBUG=bindings ./prog       # each symbol -> defining object
+LD_DEBUG=statistics ./prog     # relocations processed, time spent
+LD_DEBUG=statistics LD_BIND_NOW=1 ./prog
+readelf -d prog | grep -E 'NEEDED|RUNPATH|FLAGS'
+objdump -R prog | grep JUMP_SLOT   # lazily bound functions
+\end{lstlisting}
+{\footnotesize Commands only: Linux/glibc, not run on this machine.}
+\end{column}
+\begin{column}{0.45\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{statistics} reports, at exit, the number of relocations processed and the
+        time spent relocating --- the quantities of lab Task 4(a).
+  \item \texttt{bindings} shows interposition at work: which object each symbol bound to
+        (with \texttt{LD\_PRELOAD}, your library).
+  \item \texttt{libs} debugs ``cannot open shared object file'' (Motivation 1).
+  \item Record the glibc version (\texttt{ldd --version}): output and defaults change
+        between versions.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Empirical (4): measuring lazy vs eager startup --- method}
+\small
+\begin{itemize}
+  \item \textbf{What to compare} (lab Task 4): a library with $N$ functions; executables
+        linked \texttt{-z lazy} and \texttt{-z now}; \texttt{LD\_DEBUG=statistics} for the
+        relocation count and time; wall time with \texttt{perf stat -r 200} or
+        \texttt{hyperfine -N --warmup 20}.
+  \item \textbf{What eager costs}: one resolution per function the executable
+        \emph{references}. A program that references and calls only \texttt{f0} has one
+        jump slot either way, so expect no gap there; the gap needs many references that are
+        not called (or \texttt{LD\_BIND\_NOW=1}, which also binds the libraries' own slots).
+  \item \textbf{Estimator}: median of $\ge 200$ runs with the spread (IQR), not the mean of
+        a few; vary $N$ to see the trend.
+  \item \textbf{Threats}: page cache (warm up), CPU frequency scaling and noise, process
+        creation dominating the measurement, binary size differing between variants,
+        distribution defaults (\texttt{-z now}) silently overriding your flag --- check
+        \texttt{readelf -d} for \texttt{BIND\_NOW}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Empirical (5): eager import binding, measured on this machine}
+\begin{columns}[T]
+\begin{column}{0.53\textwidth}
+\small
+Windows binds every import at load time, so we can measure the cost of eager binding:
+\texttt{libmany.dll} with $N$ functions; \texttt{ref\_one.exe} imports \texttt{f0} only;
+\texttt{ref\_all.exe} imports all $N$ but (without arguments) calls only \texttt{f0}.
+
+\vspace{0.3em}
+\scriptsize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+binary & imports & median, ms & IQR, ms\\
+\midrule
+$N=5000$, \texttt{ref\_one} & 1 & 19.35 & 18.58--20.28\\
+$N=5000$, \texttt{ref\_all} & 5000 & 19.78 & 19.03--20.65\\
+$N=20000$, \texttt{ref\_one} & 1 & 19.49 & 18.73--20.34\\
+$N=20000$, \texttt{ref\_all} & 20000 & 20.83 & 19.94--21.68\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.2em}
+Real: Intel Core i7-9750H, Windows 11, gcc 15.2 \texttt{-O1}; 300 interleaved runs each
+after 20 warm-ups, timed from Python \texttt{subprocess} (\texttt{c07/src/bind/}).
+\end{column}
+\begin{column}{0.44\textwidth}
+\footnotesize
+\textbf{Reading.} Binding 5{,}000 unused imports added about 0.4\,ms to the median start
+time, 20{,}000 about 1.3\,ms; at 5{,}000 the IQRs overlap. A whole start-and-exit, timed this way, takes about 19\,ms: the binding cost is small
+next to process creation.
+
+\vspace{0.3em}
+\textbf{Threats.}
+\begin{itemize}
+  \item \texttt{ref\_all.exe} is also larger (1.2\,MB and 4.1\,MB vs 0.26\,MB): part of
+        the gap may be reading the bigger import tables and image, not binding alone.
+  \item Laptop, no frequency pinning: IQRs about
+        1.7\,ms wide.
+  \item This is PE, not ELF lazy binding: repeat lab Task 4 on Linux for the real
+        lazy/eager comparison.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Empirical (6): testing link-level properties}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=bash,style=tiny]
+# a static-library test: nothing unexpected got linked
+nm prog_s | grep -q ' multvec$' && echo FAIL
+# a library exports only its API (ELF)
+gcc -fvisibility=hidden -shared ...   # mark API with
+                                      # __attribute__((visibility("default")))
+nm -D --defined-only libvector.so
+# shared library with no undefined references left over
+gcc -shared -Wl,--no-undefined ...    # or -Wl,-z,defs
+# ODR violations across TUs, with LTO
+g++ -flto -Wodr ...
+# old code that still needs -fcommon
+gcc -fcommon -Wl,--warn-common ...
+\end{lstlisting}
+{\footnotesize Commands; the ELF-only lines need Linux.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item Treat symbol tables as testable output: a CI step can assert which symbols a
+        library exports and which members a binary pulled.
+  \item Hidden visibility shrinks the dynamic symbol table, avoids GOT/PLT indirection for
+        internal calls, and prevents accidental interposition.
+  \item \texttt{--no-undefined} turns a load-time ``undefined symbol'' into a link-time
+        error.
+  \item \texttt{-Wodr} only sees what LTO sees; most ODR violations remain undiagnosed ---
+        prevention (one definition in one header) beats detection.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 12. PITFALLS
+% ==================================================================
+\begin{frame}{Pitfalls (1): definitions and declarations}
+\begin{itemize}
+  \item Defining (not declaring) variables in headers: \texttt{int count;} in a header
+        included by two \texttt{.c} files is a duplicate definition since GCC 10 --- and a
+        silent shared variable before. Header: \texttt{extern int count;}.
+  \item Defining a non-\texttt{inline} function in a header included twice: duplicate
+        symbol.
+  \item Forgetting \texttt{static} on file-private helpers and globals: they collide with
+        someone else's \texttt{helper} or \texttt{count}.
+  \item Mismatched declarations across files (\texttt{extern int *a;} vs
+        \texttt{int a[10];}, \texttt{int x} vs \texttt{double x}): the linker matches names
+        only, never types.
+  \item ``Fixing'' a multiple-definition error with \texttt{-fcommon}: it restores the
+        silent overwrite of Motivation (2).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (2): libraries and order}
+\begin{itemize}
+  \item Libraries before objects on the link line (\texttt{gcc -lm prog.o}): the archive is
+        scanned while $U$ is still empty.
+  \item Circular dependencies between archives: one pass is not enough; repeat the library
+        or use \texttt{--start-group}.
+  \item Expecting a whole archive to be linked: only members that resolve something are
+        pulled. A member whose only purpose is a constructor or a registration side effect
+        is silently dropped (\texttt{-Wl,--whole-archive} forces it).
+  \item Shipping a binary that finds a different \texttt{.so}/\texttt{.dll} at run time
+        than at link time: search paths, \texttt{rpath}, the DLL search order.
+  \item Assuming \texttt{-fPIC} is harmless everywhere: on ELF it adds GOT indirection
+        for external data; measure hot paths.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (3): C++}
+\begin{itemize}
+  \item Calling C from C++ without \texttt{extern "C"}: ``undefined reference to
+        \texttt{add(int, int)}'' --- the C++ side asked for \texttt{\_Z3addii}.
+  \item ODR violations: different inline/template definitions, or one class defined
+        differently under different macros (\texttt{NDEBUG}, packing), linked silently; the
+        behaviour changes with link order and \texttt{-O} level (WE: \texttt{a=1 b=1},
+        \texttt{a=2 b=2}, \texttt{a=1 b=2}).
+  \item Depending on the initialisation order of globals in different files; use a
+        function-local static (``construct on first use'').
+  \item \texttt{dlsym(h, "add")} on a C++ library without \texttt{extern "C"}: the exported
+        name is mangled.
+  \item Throwing exceptions or passing STL objects across a shared-library boundary built
+        with a different compiler or standard library: an ABI mismatch, not a link error.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (4): interposition and dynamic linking}
+\begin{itemize}
+  \item An \texttt{LD\_PRELOAD} \texttt{malloc} wrapper that calls \texttt{printf}, which
+        calls \texttt{malloc}: infinite recursion. Report with \texttt{write(2)} or a
+        re-entrancy guard.
+  \item Compile-time wrapping counts only recompiled call sites: allocations inside
+        libraries are invisible, so \texttt{malloc} and \texttt{free} counts do not balance.
+  \item Link-time wrapping and \texttt{-O2}: the optimiser may delete the calls you meant to
+        count.
+  \item Static executables ignore \texttt{LD\_PRELOAD}: there is no dynamic linker.
+  \item Reading ``Linux'' advice on Windows: PE has no PLT, no lazy binding of ordinary
+        imports, no \texttt{LD\_PRELOAD}; the ch.\ 7 tools need Linux/WSL2.
+\end{itemize}
+\end{frame}
+
+% ==================================================================
+% 13. IN-CLASS EXERCISES
+% ==================================================================
+\begin{frame}[fragile]{In-class exercise 1: resolve the symbols}
 \begin{columns}[T]
 \begin{column}{0.47\textwidth}
 \begin{lstlisting}[language=C]
@@ -574,44 +2621,123 @@ status of \texttt{gcc a.c b.c \&\& ./a.out; echo \$?}.
 \footnotesize
 \begin{tabular}{@{}llll@{}}
 \toprule
-File & Symbol & Kind & Where\\
+File & Symbol & Kind & Where (\texttt{nm})\\
 \midrule
-\texttt{a.o} & \texttt{x} & global & \texttt{.data}\\
-& \texttt{count} & local & \texttt{.bss}\\
+\texttt{a.o} & \texttt{x} & global & \texttt{.data} (\texttt{D})\\
+& \texttt{count} & local & \texttt{.bss} (\texttt{b})\\
 & \texttt{f} & external & --- (\texttt{U})\\
-& \texttt{main} & global & \texttt{.text}\\
+& \texttt{main} & global & \texttt{.text} (\texttt{T})\\
 \texttt{b.o} & \texttt{x} & external & --- (\texttt{U})\\
-& \texttt{count} & global & \texttt{.data}\\
-& \texttt{helper} & local & \texttt{.text}\\
-& \texttt{f} & global & \texttt{.text}\\
+& \texttt{count} & global & \texttt{.data} (\texttt{D})\\
+& \texttt{helper} & local & \texttt{.text} (\texttt{t})\\
+& \texttt{f} & global & \texttt{.text} (\texttt{T})\\
 \bottomrule
 \end{tabular}
 
 \vspace{0.3em}
 \small No conflict: \texttt{a.c}'s \texttt{count} is \texttt{static}. \texttt{f} returns
-$7 + 3 = 10$; \texttt{main} adds its own \texttt{count} (0). Exit status \textbf{10}.
-Remove \texttt{static} in \texttt{a.c} and the link fails with ``multiple definition of
-\texttt{count}'' (GCC 10+), since both are now strong.
+$7 + 3 = 10$; \texttt{main} adds its own \texttt{count} (0). Exit status \textbf{10}
+(real run: \texttt{exit=10}). Remove \texttt{static} in \texttt{a.c}: ``multiple
+definition of \texttt{count}'' (real, GCC 10+).
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Pitfalls}
-\begin{itemize}
-  \item Defining (not declaring) variables in headers; forgetting \texttt{static} on
-        file-private helpers.
-  \item Mismatched declarations across files (\texttt{extern int *a;} vs \texttt{int a[10];}):
-        the linker matches names only.
-  \item Libraries before objects on the link line; circular library dependencies.
-  \item Calling C from C++ without \texttt{extern "C"} (``undefined reference to
-        \texttt{\_Z\dots}'').
-  \item ODR violations: different inline/template definitions, or the same class defined
-        differently under different macros, linked silently.
-  \item Depending on initialisation order of globals in different files.
-  \item Shipping a binary that finds a different \texttt{.so} at run time than at link time.
-\end{itemize}
+\begin{frame}{In-class exercise 2: patch the call}
+\small
+After merging, the linker placed \texttt{main}'s \texttt{.text} at
+$\mathrm{ADDR}(s) = \texttt{0x401000}$ and \texttt{sum} at $\texttt{0x401040}$. The relocation
+is at offset \texttt{0x13}, addend $-4$. A second entry patches \texttt{movl \$array, \%edi}
+(type \texttt{R\_X86\_64\_32}, addend 0) and \texttt{array} lands at \texttt{0x404020}.
+\begin{enumerate}
+  \item What 4 bytes does the linker write into the call?
+  \item Check your answer the way the CPU will use it.
+  \item What bytes does it write for \texttt{\$array}?
+\end{enumerate}
+\pause
+\textbf{Answers.}
+(1) $\mathit{refaddr} = \texttt{0x401000} + \texttt{0x13} = \texttt{0x401013}$;
+value $= \texttt{0x401040} - 4 - \texttt{0x401013} = \texttt{0x29}$, stored little-endian as
+\texttt{29 00 00 00}.
+(2) The call ends at \texttt{0x401017}; next PC $+$ \texttt{0x29} $=$ \texttt{0x401040}
+$=$ \texttt{sum}. \checkmark
+(3) $\texttt{0x404020} + 0$, stored as \texttt{20 40 40 00}. An absolute 32-bit address only
+works if the program is linked below 4\,GiB --- one reason position-independent executables
+(and Windows images at \texttt{0x140000000}) use RIP-relative addressing instead.
 \end{frame}
 
+\begin{frame}{In-class exercise 3: where does it go, and how big is the file?}
+\small
+For each definition at file scope, give the section, the \texttt{nm} letter, and how many
+bytes it adds to the \texttt{.o} file (current gcc defaults):
+\begin{enumerate}[(a)]
+  \item \texttt{static double t[100];}
+  \item \texttt{int y = 3;}
+  \item \texttt{const char *s = "hi";} --- the pointer, and the string
+  \item \texttt{int z;}
+\end{enumerate}
+\pause
+\textbf{Answers.}
+\begin{enumerate}[(a)]
+  \item \texttt{.bss}, \texttt{b}, 0 bytes of contents (800 bytes of memory at load time).
+  \item \texttt{.data}, \texttt{D}, 4 bytes.
+  \item Pointer: \texttt{.data} (\texttt{D}, 8 bytes plus a relocation entry) in a non-PIC
+        build; \texttt{.data.rel.local} in a PIE/PIC ELF build. String: \texttt{.rodata}
+        (PE \texttt{.rdata}), 3 bytes with the terminating NUL.
+  \item \texttt{.bss}, \texttt{B} (a strong definition under \texttt{-fno-common});
+        \texttt{C}/COMMON with \texttt{-fcommon}. No file bytes either way.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{In-class exercise 4: order the libraries}
+\small
+\texttt{foo.c} calls functions in \texttt{libx.a} and \texttt{libz.a} that call functions in
+\texttt{liby.a}. Each library's members are independent of each other otherwise.
+\begin{enumerate}[(a)]
+  \item Give a working command line.
+  \item Why does \texttt{gcc foo.c liby.a libx.a libz.a} fail?
+  \item Now a member of \texttt{liby.a} also calls a function in \texttt{libx.a} that
+        \texttt{foo.c} does not use. What changes?
+\end{enumerate}
+\pause
+\textbf{Answers.}
+\begin{enumerate}[(a)]
+  \item \texttt{gcc foo.c libx.a libz.a liby.a} (CS:APP \S7.6.3, p.\ 725): both users
+        before \texttt{liby.a}; \texttt{libx.a} and \texttt{libz.a} in either order.
+  \item When \texttt{liby.a} is scanned, $U$ holds only \texttt{foo.c}'s references, none
+        to \texttt{liby}; the references added later by \texttt{libx}/\texttt{libz}
+        members are never resolved.
+  \item That function's member was not pulled when \texttt{libx.a} was scanned: repeat it,
+        \texttt{gcc foo.c libx.a libz.a liby.a libx.a}, or use \texttt{--start-group}.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{In-class exercise 5: count the bindings}
+\small
+A dynamically linked Linux program references 40 functions from \texttt{libc.so} and 3 from
+\texttt{libvector.so}; one run calls only 12 of the 43, each at least once.
+\begin{enumerate}[(a)]
+  \item With lazy binding, how many function resolutions does the dynamic linker perform for
+        the executable's jump slots during that run? With \texttt{-z now}?
+  \item Which GOT entries change after the first call to \texttt{addvec}, and what do they
+        hold before and after?
+  \item On Windows the same program imports 43 functions. How many does the loader bind?
+\end{enumerate}
+\pause
+\textbf{Answers.}
+\begin{enumerate}[(a)]
+  \item Lazy: 12 (one per function actually called, at its first call). Eager: all 43, at
+        load time, before \texttt{main}.
+  \item Only \texttt{addvec}'s slot (GOT[4] in Figure 7.19): before, the address of the
+        \texttt{pushq} in its own PLT entry; after, the address of \texttt{addvec} in the
+        library.
+  \item All 43, before any code runs: ordinary PE imports are always bound eagerly.
+\end{enumerate}
+\end{frame}
+
+% ==================================================================
+% 14. CLOSING
+% ==================================================================
 \begin{frame}{Lab brief}
 \labbox{\textbf{Lab 07} --- \texttt{Labs/lab-07-linking-loading/}
 \begin{itemize}
@@ -631,30 +2757,96 @@ Remove \texttt{static} in \texttt{a.c} and the link fails with ``multiple defini
 \end{frame}
 
 \begin{frame}{Readings}
+\small
 \begin{itemize}
-  \reading{CS:APP3e, ch.\ 7 \emph{Linking}}{\S7.1--7.14}
+  \reading{CS:APP3e, ch.\ 7 \emph{Linking}}{\S7.1--7.15; \S7.12 PIC, \S7.13 interpositioning}
   \reading{Stevanovic, \emph{Advanced C and C++ Compiling}}{ch.\ 2--11}
+  \item[] {\footnotesize 2 \emph{Simple Program Lifetime Stages}, 5 \emph{Working with Static
+        Libraries}, 6 and 8 \emph{Designing Dynamic Libraries}, 7 \emph{Locating the
+        Libraries}, 9 \emph{Handling Duplicate Symbols When Linking In Dynamic Libraries},
+        10 \emph{Dynamic Libraries Versioning}}
   \reading{Zhirkov, \emph{Low-Level Programming}}{ch.\ 5 \emph{Compilation Pipeline}, ch.\ 15 \emph{Shared Objects and Code Models}}
-  \reading{van der Linden, \emph{Expert C Programming}}{ch.\ 5 (linking, interpositioning)}
-  \reading{Kerrisk, \emph{The Linux Programming Interface}}{ch.\ 41--42 \emph{Shared Libraries}}
-  \reading{Lakos, \emph{Large-Scale C++ Software Design}}{Parts I--II (chapter to confirm)}
-  \reading{Scott, \emph{Professional CMake}}{chapters on libraries, linking and install (chapter to confirm)}
+  \reading{van der Linden, \emph{Expert C Programming}}{ch.\ 5 \emph{Thinking of Linking}}
+  \reading{Kerrisk, \emph{The Linux Programming Interface}}{ch.\ 41--42 (shared libraries)}
+  \reading{Lakos, \emph{Large-Scale C++ Software Design}}{ch.\ 3 \emph{Components}, 4 \emph{Physical Hierarchy}, 5 \emph{Levelization}, 6 \emph{Insulation}}
+  \reading{Scott, \emph{Professional CMake}}{ch.\ 16 \emph{Target Types}, 20 \emph{Libraries}, 25 \emph{Installing}}
 \end{itemize}
+\vspace{0.3em}
+\footnotesize Exercises: list L07 (CS:APP Practice Problems 7.1--7.2, Homework 7.6--7.12, and
+two original questions). Worked today: Q1, Q2, Q3--Q4, Q5, Q6, Q7, Q8, Q9, Q10, Q11.
 \end{frame}
 
-\begin{frame}{Self-check questions}
+\begin{frame}{Self-check questions (1)}
 \begin{enumerate}
-  \item Which section holds \texttt{static double t[100];}? How many bytes does it take in the
-        \texttt{.o} file?
-  \item Why does \texttt{gcc -lm prog.o} fail to find \texttt{sqrt} while
-        \texttt{gcc prog.o -lm} works?
+  \item Which section holds \texttt{static int x;}, \texttt{int y = 3;},
+        \texttt{const char *s = "hi";} and the string literal itself?
+  \item Why does \texttt{gcc -lfoo main.o} fail to resolve symbols that
+        \texttt{gcc main.o -lfoo} resolves?
   \item Compute the call displacement for a call at section offset \texttt{0x20} (field at
         \texttt{0x21}), section at \texttt{0x401100}, target at \texttt{0x401000}.
-  \item Why can't a shared library's code be patched at load time like a static executable?
-  \item Trace the first and the second call to \texttt{puts} through the PLT with lazy
-        binding.
-  \item What symbol name does \texttt{void f(long, char*)} get? Why does
-        \texttt{extern "C"} matter for \texttt{dlsym}?
+  \item Why can't a shared library's code be patched at load time like a static
+        executable's data?
+  \item Walk through the first and the second call to \texttt{printf} through the PLT with
+        lazy binding.
+  \item What does the loader do with \texttt{.bss}, and why is \texttt{memsz} $>$
+        \texttt{filesz}?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Self-check questions (2)}
+\begin{enumerate}\setcounter{enumi}{6}
+  \item What does \texttt{extern "C"} change in the object file? What symbol name does
+        \texttt{void f(long, char*)} get?
+  \item Two TUs instantiate \texttt{std::vector<int>::push\_back}. Why is there no
+        duplicate-symbol error?
+  \item Give one ODR violation the linker cannot detect.
+  \item Name the three interposition times and one use for each.
+  \item Under \texttt{-fno-common}, which of CS:APP's rules 1--3 can still apply, and to
+        what?
+  \item Why does \texttt{--wrap} see MinGW's start-up \texttt{malloc} calls but not the one
+        inside \texttt{strdup}?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Self-check answers (1)}
+\small
+\begin{enumerate}
+  \item \texttt{x}: \texttt{.bss} (local); \texttt{y}: \texttt{.data}; the pointer
+        \texttt{s}: \texttt{.data} in a non-PIC build, \texttt{.data.rel.local} in a PIE/PIC
+        ELF build; \texttt{"hi"}: \texttt{.rodata} (PE \texttt{.rdata}).
+  \item The archive is scanned when $U$ is still empty, so no member is pulled; the
+        references \texttt{main.o} adds later are never resolved.
+  \item refaddr $= \texttt{0x401121}$; $\texttt{0x401000} - 4 - \texttt{0x401121} =
+        -\texttt{0x125}$ $=$ \texttt{0xfffffedb}, bytes \texttt{db fe ff ff}.
+  \item The code pages are shared, read-only, by every process that maps the library at
+        possibly different addresses; patching would make them private copies. Unknown
+        addresses go into the per-process GOT instead.
+  \item First: PLT entry $\to$ \texttt{jmp *GOT[n]} falls through $\to$ push ID $\to$
+        PLT[0] $\to$ dynamic linker resolves \texttt{printf}, writes GOT[n], jumps there.
+        Second: PLT entry $\to$ \texttt{jmp *GOT[n]} $\to$ \texttt{printf}.
+  \item It maps zero-filled memory for it; \texttt{.bss} has no bytes in the file, so the
+        segment is larger in memory by the size of \texttt{.bss}.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Self-check answers (2)}
+\small
+\begin{enumerate}\setcounter{enumi}{6}
+  \item It switches mangling off: the symbol is the plain C name. \texttt{f(long, char*)}
+        is \texttt{\_Z1flPc} (real \texttt{nm} output above).
+  \item Implicit instantiations are emitted as COMDAT (ELF: weak, \texttt{W}) symbols; the
+        linker keeps one copy and discards the rest.
+  \item Two \texttt{inline int version()} with different bodies in two TUs; or one
+        \texttt{struct} defined differently under different macros.
+  \item Compile time (\texttt{\#define}; instrument your own code), link time
+        (\texttt{--wrap}; wrap calls in all statically linked objects, e.g.\ to count
+        allocations in a static binary), run time (\texttt{LD\_PRELOAD}; trace or replace
+        \texttt{malloc} in an unmodified program).
+  \item Only rule 1 for ordinary globals (any duplicate is an error); rules 2 and 3 still
+        apply to symbols marked \texttt{\_\_attribute\_\_((weak))}.
+  \item \texttt{--wrap} rewrites undefined references in the objects the static linker
+        processes, including the statically linked CRT start-up code; \texttt{strdup}'s
+        call is inside the C runtime DLL, which is not being linked.
 \end{enumerate}
 \end{frame}
 
@@ -663,14 +2855,32 @@ Remove \texttt{static} in \texttt{a.c} and the link fails with ``multiple defini
   \item The linker resolves symbol references to unique definitions and relocates code and
         data to final addresses; it sees names and bytes, never types.
   \item Relocatable ELF: \texttt{.text}, \texttt{.rodata}, \texttt{.data}, \texttt{.bss},
-        symbol table, relocation entries.
-  \item Static archives are scanned left to right: order matters.
-  \item Relocation: PC-relative = target $+$ addend $-$ place; absolute = target $+$ addend.
-  \item Shared libraries: PIC + GOT for data, PLT + GOT for calls; the dynamic linker binds
-        lazily or at load time; \texttt{LD\_PRELOAD} interposes.
+        symbol table, relocation entries; PE/COFF has the same pieces under other names.
+  \item Resolution: strong/weak rules; since GCC 10 \texttt{-fno-common} makes duplicate
+        uninitialised globals an error. Archives are scanned left to right ($E$, $U$, $D$):
+        order matters.
+  \item Relocation: PC-relative $=$ target $+$ addend $-$ place; absolute $=$ target $+$
+        addend. Check by hand against \texttt{objdump}.
+  \item Loading maps segments, zero-fills \texttt{.bss}, enters at \texttt{\_start}. Shared
+        libraries: PIC $+$ GOT for data, PLT $+$ GOT for calls, lazy or eager binding;
+        \texttt{dlopen} at run time; interposition at compile, link or run time.
   \item C++: mangling, \texttt{extern "C"}, COMDAT-folded inline/template code, and the ODR
         that the linker cannot check.
 \end{itemize}
+\end{frame}
+
+\begin{frame}{Next class (08): the memory hierarchy and caches}
+\begin{itemize}
+  \item Today the loader mapped segments ``on demand'': pages and the memory below them are
+        the subject of the next classes.
+  \item Why a GOT load or a PLT jump is cheap when hot and expensive when cold: caches,
+        locality, and the cost of a miss.
+  \item Measuring memory performance: the same discipline as today's startup timing ---
+        warm-up, repetitions, medians, and reading the artefact.
+\end{itemize}
+\vspace{0.4em}
+\small Before next class: Lab 07 Tasks 1--3, list L07 Q1--Q9, and CS:APP3e ch.\ 6
+\emph{The Memory Hierarchy} (\S6.1--6.7) as a preview.
 \end{frame}
 
 \end{document}

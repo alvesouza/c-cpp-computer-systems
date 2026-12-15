@@ -1,0 +1,205 @@
+Class 06. Machine-Level Programming two: Procedures, the Stack and Security. File 5 of 6: Parts fifteen to eighteen: the AArch64 contrast, the empirical side, pitfalls, and the in-class exercises.
+
+Math is spoken; code and assembly are described as the order of operations and never read; register names are said as letters and hexadecimal values are spelled in words after the word hex. Stack pictures are spoken top to bottom, from higher to lower addresses. Every listing and program output comes from this course's machine, the Intel Core i7-9750H, with gcc 15.2 from MSYS2 targeting MinGW-w64, listings compiled with the System V switch, unless it is called typical Linux output, simplified, or quoted from CS APP, which is Computer Systems: A Programmer's Perspective, third edition. On this machine the C type long is 4 bytes, so CS APP's 64-bit long is written long long. Only attack the targets you are given.
+
+Part fifteen. Contrast: AArch64 procedure linkage.
+
+The deck compares x86-64 System V with AArch64 under its procedure call standard, AAPCS64, on seven points.
+
+Arguments. x86-64: r d i, r s i, r d x, r c x, r 8, r 9. AArch64: x 0 to x 7.
+
+Return value. x86-64: r a x. AArch64: x 0.
+
+Return address. x86-64: pushed on the stack by the call. AArch64: placed in the link register, x 30, by the branch-with-link instruction, b l.
+
+Return. x86-64: the return pops. AArch64: the return jumps to the address in x 30.
+
+Callee-saved. x86-64: r b x, r b p, r 12 to r 15. AArch64: x 19 to x 28, x 29 which is the frame pointer, and the stack pointer.
+
+Instruction size. x86-64: 1 to 15 bytes. AArch64: a fixed 4 bytes.
+
+Memory operands. x86-64: allowed in most arithmetic and logic instructions. AArch64: only in loads and stores.
+
+Three points. A typical non-leaf prologue stores the pair x 29 and x 30 onto the stack, moving the stack pointer down by 16 first; the epilogue loads the pair back and moves the stack pointer up by 16; then it returns. That is typical AArch64 code, not generated here.
+
+A leaf function never stores its return address, so a stack overflow there cannot overwrite it; but non-leaf frames save x 30 on the stack and are as exposed as on x86-64.
+
+Recent cores add hardware help: pointer authentication instructions sign the saved return address in the prologue and authenticate it before the return.
+
+You should be able to: compare the two architectures on the seven points; describe the AArch64 prologue and epilogue as operations; and explain why a leaf function on AArch64 is safer and a non-leaf one is not.
+
+Part sixteen. The empirical side: gdb, the address sanitizer, binary inspection, stack usage, fuzzing, and call overhead.
+
+Empirical one: catch the overwrite with a gdb watchpoint. The gdb commands, as a sequence: turn pagination off; break at the very first instruction of echo, before its push; run with the input file of 16 A's; examine one 8-byte word at the stack pointer, the return address; set a hardware watchpoint on the location of that word; continue; print three frames of backtrace; continue again.
+
+Two points. Breaking at the address of echo stops at the first instruction, where the stack pointer points at the return address. And a hardware watchpoint on that slot stops at the very store that corrupts it.
+
+The real output, gdb 16.3, optimisation level one with debug information and no protector. The breakpoint hits in echo, at line 5 of the file echo main dot c. The word at hex five f f e five eight is hex seven f f six zero three a four one four seven f. The hardware watchpoint is set on that location.
+
+Then the watchpoint hits. The old value is 140694599767167, which is hex seven f f six zero three a four one four seven f. The new value is 140694599767040, which is hex seven f f six zero three a four one four zero zero. gdb reports the store inside the Microsoft C runtime, at a function it names fwrite. The three-frame backtrace: frame 0 in that runtime function; frame 1 at an address ending one four six two, in echo, line 5; frame 2 at hex seven f f six zero three a four one four zero zero, which gdb attributes to the Windows startup routine, at line 105 of its startup source file. Then the breakpoint on echo hits again.
+
+How to read it. The store is inside the runtime's gets; gdb names the nearest exported symbol. Only the low byte changed, to the null. Frame 2 already shows the corrupted return address. And the last line is the return landing in startup code that runs echo again.
+
+Empirical two: the address sanitizer finds it on the first run. This is typical Linux output, abbreviated, not generated here; addresses and offsets vary, and MinGW has no address-sanitizer library.
+
+The build: compile with debug information, optimisation level one, the address sanitizer, and the frame pointer kept. Then feed echo a line of 12 A's.
+
+The report: an error, stack-buffer-overflow, on an address in the stack. A write of size 13, in thread T zero. The stack of the write: frame 0 in gets; frame 1 in echo, at line 5; frame 2 in main, at line 6. The address is located in the stack of thread T zero at offset 40 in the frame of echo, line 4. This frame has one object: buf, declared at line 4, which occupies offsets 32 up to but not including 40. The memory access at offset 40 overflows this variable.
+
+Four points. The address sanitizer surrounds every stack array with poisoned redzones and checks each access, so the first byte past the buffer is reported, with the variable's name. No crash is needed: a 9-byte write that a canary might miss is caught. The cost is often around 2 times the time, and more memory: a testing tool, not a deployed defence. Its threat to validity: an access that jumps over the redzone into another object is missed. On this toolchain, use instead the strong stack protector, fortify source at level 2, and gcc's static analyzer.
+
+Empirical three: checksec-style inspection of a binary. Real output on this machine. objdump's private headers for the address-randomisation test program show the DLL characteristics value hex one six zero, decoded as three flags: high-entropy virtual addresses, dynamic base, and N X compatible.
+
+The symbol table of the protected echo contains the stack check failure routine, a code symbol at hex one four zero zero zero two five c zero, and the stack check guard, an uninitialised data symbol at hex one four zero zero zero seven one seven zero. The symbol table of the fortify test program contains the check-failure routine at hex one four zero zero zero two six four zero, and the checked string copy at hex one four zero zero zero two five eight zero. And counting references to the stack check failure routine in the disassembly of the unprotected echo gives 0.
+
+The Linux equivalents, typical and not run here. The checksec tool reports RELRO, canary, non-executable stack, position independence and fortify for a file. readelf's file header shows the type; D Y N means a position-independent executable. readelf's program headers show the GNU stack segment; R W means a non-executable stack. readelf's symbol table shows whether the stack check failure routine is referenced, and whether fortified check functions are imported.
+
+Two points. Ask the binary, not the build script: flags get lost in Makefiles, and distribution defaults differ; Ubuntu enables the protector, position independence and fortify by default. And the presence of the stack check failure routine says some function is protected, not that every one is.
+
+Empirical four: how big are the frames? gcc's stack-usage option. The deck compiled a security example file at optimisation level one, System V, no protector, with stack-usage output and a warning threshold of 64 bytes. gcc warned that at line 14 the stack usage might be unbounded.
+
+The usage file reports four functions: echo, 32 bytes, static; get line, 48 bytes, static; intlen, 48 bytes, static; and vframe, 32 bytes, dynamic. A second file of procedures, compiled at optimisation level two, reports f at 16 bytes, static; h at 32 bytes, static; and rfact at 8 bytes, static. That is an excerpt; the full output is in the course build files.
+
+Four points. The numbers are bytes per activation, including the return address: echo is 8 for the return address, plus 8 for r b x, plus 16, which is 32, matching the listing. Dynamic marks a variable-length array, vframe, and the warning says it is unbounded. rfact is 8 at optimisation level two because it is the loop version. The worst-case stack is the sum along the deepest call chain, which is a must in embedded systems. And red-zone bytes are not counted: the red-zone leaf example reports 16.
+
+Empirical five: fuzzing for overflows. A libFuzzer harness is a function that receives a data pointer and a size, calls the code under test, parse line, with them, and returns 0. It is built with clang, debug information, optimisation level one, the fuzzer and the address sanitizer, and run with a maximum input length of 4096 on a corpus directory. This is typical Linux usage, the shape only, not run here.
+
+Five points. A fuzzer generates inputs, keeps those that reach new code, which is coverage feedback, and stops on the first sanitizer report or crash; the crashing input is saved. Pair it with the address sanitizer, because most overflows do not crash, they corrupt. The poor man's version was done here: the length sweep of 7, 8, 15, 16 and 24 characters in the canary trap found the 8-byte and 16-byte thresholds of echo. AFL plus plus fuzzes whole programs through standard input or files; both tools need Linux or WSL here. The threat to validity: a fuzzer finds what its harness reaches; a parser behind a checksum may never be reached.
+
+Empirical six: measuring call overhead, the method. add1, which returns x plus 1, lives in its own translation unit, so it cannot be inlined. A function pointer to add1 is stored in a volatile variable.
+
+Three timed routines. The inline routine loops N times; each iteration adds 1 to x, and an empty assembly statement forces x to be kept in a register. The direct routine sets x to add1 of x each iteration. The indirect routine reads the volatile pointer once into a local, and then sets x to a call through it each iteration.
+
+The real loop bodies, gcc 15.2 at optimisation level two, Windows x64 ABI, because the program calls the C runtime. Inline: add 1 to the accumulator, subtract 1 from the counter, loop if not zero. Direct: call add1, move the result back, subtract 1 from the counter, loop if not zero. Indirect: call through a register, move the result back, subtract 1 from the counter, loop if not zero.
+
+Four points. The dependency chain, x equals add1 of x, means each call needs the previous result, so the benchmark times the latency of the call plus the body plus the return. The empty assembly statement keeps the inline loop a loop; otherwise gcc folds it into x equals N. The volatile hides the pointer's target. N is 10 to the 8 iterations, timed with the Windows performance counter; 3 warm-up passes, 11 trials, and the median; each result is checked equal to N. And read the assembly: confirm one call per iteration and nothing hoisted.
+
+Empirical seven: call overhead, the results and the threats. The same table as in the motivation, nanoseconds per iteration, the median of 11 trials, on the Core i7-9750H laptop, Windows 11, no frequency pinning. Run one: inline 0.609, direct 1.573, indirect 2.015. Run two: 0.435, 1.877, 2.503. Run three: 0.493, 1.922, 2.312.
+
+The reading. A direct call to a one-instruction function cost about 1.1 to 1.4 nanoseconds more per iteration than the inline add in these runs; an indirect call cost 0.4 to 0.6 nanoseconds more again.
+
+Four threats to validity. Turbo and frequency scaling: up to 40 per cent spread between runs of one cell; report every run, and pin the frequency on Linux. The indirect target never changes, so it is perfectly predicted; a polymorphic call site with changing targets costs more, so measure your own pattern. The cost of a call is mostly what it prevents: inlining, constant folding, vectorisation across the call; a micro-benchmark cannot show that. And this is one CPU, one compiler and the Windows ABI: re-measure on your machine.
+
+You should be able to: describe the watchpoint session and explain why only the low byte changed; read an address-sanitizer report and name its cost and blind spot; check a binary for randomisation, non-executable memory, canaries and fortify on Windows and on Linux; interpret stack-usage output, including dynamic and the red-zone exception; describe a fuzzing harness and its threat; and state the call-overhead method, the three runs, and the four threats.
+
+Part seventeen. Pitfalls, in four groups, as the deck gives them.
+
+Pitfalls one: registers across calls.
+
+The error is assuming a value in a caller-saved register, such as r d i, r a x or x m m zero, survives a call. The correction: it does not; in hand-written assembly this is the classic bug.
+
+The error is reading "callee-saved" as "the caller saves it". The correction: it is the opposite.
+
+The error is using a callee-saved register in a leaf function without saving it. The correction: save and restore it; otherwise the caller's value is silently destroyed, and the bug shows up far away, in the caller.
+
+The error is expecting x m m registers to survive under System V. The correction: none do; on Windows, x m m six to x m m fifteen do.
+
+Pitfalls two: offsets and alignment.
+
+The error is forgetting the return address when computing offsets on entry. The correction: 8 above the stack pointer is argument seven, not argument one; after a push, it is 16 above.
+
+The error is treating the 8-byte stack slot of a char argument as 1 byte. The correction: every stack argument takes a full 8-byte slot.
+
+The error is a misaligned stack pointer at a call from hand-written assembly. The correction: keep it a multiple of 16 at the call, or SSE code in the callee, for example printf with doubles, faults on the aligned packed move.
+
+The error is using the red zone in code that calls functions, or in kernel code. The correction: only leaf user code may use it.
+
+The error is copying offsets from CS APP into an exploit for a different compiler. The correction: read your own binary; our echo breaks at 16 characters, the book's at 24.
+
+Pitfalls three: conventions and tools.
+
+The error is mixing the Windows x64 and System V conventions when reading Kusswurm next to CS APP. The correction: remember 4 against 6 register arguments, the shadow space, and that r s i and r d i are callee-saved on Windows.
+
+The error is trusting a backtrace after the stack is smashed. The correction: gdb unwinds with the corrupted data; use a watchpoint instead.
+
+The error is assuming recursion becomes a loop at optimisation level two. The correction: neither C nor C plus plus guarantees it.
+
+The error is returning a pointer into the stack, as in class 03. The correction: the next call reuses the frame.
+
+The error, in C plus plus, is casting a pointer to B back to a pointer to C with a reinterpret cast under multiple inheritance. The correction: that applies no minus 16 adjustment and gives the wrong object; use a static cast.
+
+Pitfalls four: security myths.
+
+"The canary makes overflows safe." No: it detects linear overruns at return time only; an overwritten function pointer or local flag is used before that.
+
+"Non-executable memory stops exploitation." No: it stops injected code; return-oriented programming and return-to-libc remain.
+
+"Address randomisation makes addresses secret." No: one leaked pointer reveals a whole module's base.
+
+"No crash in testing means no overflow." No: our 8 to 15 character runs corrupted r b x and returned normally. Use the address sanitizer and fuzzing.
+
+"strncpy is the safe strcpy." No: it does not null-terminate when the source is too long; use snprintf or a length-checked copy.
+
+You should be able to: state each pitfall in the four groups and its correction, and give the course-machine evidence behind three of them: the 16 against 24 character thresholds, the silent corruption of r b x, and the mis-read backtrace.
+
+Part eighteen. The in-class exercises. Five of them.
+
+In-class exercise 1: floating-point and integer argument registers. CS APP Practice Problem 3.52, pages 337 to 338, list L06, question 6.
+
+For each of the following function declarations, determine the register assignments for the arguments. A: g1 returns a double and takes a double a, a long b, a float c, and an int d. B: g2 returns a double and takes an int a, a pointer to double b, a pointer to float c, and a long d. C: g3 returns a double and takes a pointer to double a, a double b, an int c, and a float d. D: g4 returns a double and takes a float a, a pointer to int b, a float c, and a double d.
+
+Pause here and answer before you go on.
+
+The answer. Integer and pointer arguments, and floating-point arguments, are counted independently.
+
+A: a in x m m zero, b in r d i, c in x m m one, d in e s i. This is call g1's listing from part ten.
+
+B: a in e d i, b in r s i, c in r d x, d in r c x. Pointers are integers.
+
+C: a in r d i, b in x m m zero, c in e s i, d in x m m one.
+
+D: a in x m m zero, b in r d i, c in x m m one, d in x m m two.
+
+Windows x64 would assign by position: g1 would use x m m zero, r d x, x m m two and r 9; the list gives this.
+
+In-class exercise 2: pointer arithmetic on a short array. CS APP Practice Problem 3.37, page 294, list L06, question 5.
+
+The problem, as stated. Suppose x P, the address of short integer array P, and long integer index i are stored in registers r d x and r c x, respectively. For each of the following expressions, give its type, a formula for its value, and an assembly-code implementation. The result should be stored in register r a x if it is a pointer and register element a x if it has data type short. The five expressions: P of 1; P plus 3 plus i; P of i times 6 minus 5; P of 2; and the address of P of i plus 2.
+
+Pause here and answer before you go on.
+
+The answer, expression by expression.
+
+P of 1: type short. Value: the memory at x P plus 2. Implementation: a 16-bit load from 2 above r d x into a x.
+
+P plus 3 plus i: type pointer to short. Value: x P plus 6 plus 2 i. Implementation: a load effective address computing r d x plus r c x times 2 plus 6, into r a x.
+
+P of i times 6 minus 5: type short. Value: the memory at x P plus 12 i minus 10. Implementation: two instructions. First a load effective address computing r c x plus r c x times 2, that is 3 i, into r a x. Then a 16-bit load from r d x plus r a x times 4 minus 10 into a x.
+
+P of 2: type short. Value: the memory at x P plus 4. Implementation: a 16-bit load from 4 above r d x into a x.
+
+The address of P of i plus 2: type pointer to short. Value: x P plus 2 i plus 4. Implementation: a load effective address computing r d x plus r c x times 2 plus 4, into r a x.
+
+Two points. An erratum from the list: the book's answer for the third expression uses a scale factor of 12, and GNU as rejects it, because the scale must be 1, 2, 4 or 8. Compute 3 i with a load effective address, then scale by 4. And values use 16-bit loads, while addresses use a load effective address and no memory access.
+
+In-class exercise 3: how many guesses against a randomised stack? CS APP Practice Problem 3.47, page 322; the solution is in the book, page 383.
+
+The problem, as stated. Running our stack-checking code 10,000 times on a system running Linux version 2.6.16, we obtained addresses ranging from a minimum of hex f f f f b seven five four to a maximum of hex f f f f d seven five four. A: what is the approximate range of addresses? B: if we attempted a buffer overrun with a 128-byte nop sled, about how many attempts would it take to test all starting addresses?
+
+Pause here and answer before you go on.
+
+The answer. A: hex f f f f d seven five four minus hex f f f f b seven five four is hex two zero zero zero, which is 8,192, or 2 to the 13 bytes. B: each attempt covers 128, which is 2 to the 7, addresses; so 2 to the 13 divided by 2 to the 7 is 2 to the 6, which is 64 attempts.
+
+Interpretation: that old kernel randomised only 8 kibibytes of stack, trivially brute-forced. Entropy is the whole point of address randomisation.
+
+In-class exercise 4: where does the input land? An original exercise. A function getline bad starts by pushing r b x, subtracting 16 from the stack pointer, copying the stack pointer into the first argument register, and calling gets. On entry the stack pointer is R. The user types the 32 characters: the digits 0 to 9, then the capital letters A to V.
+
+Three questions. One: where are the buffer, the saved r b x and the return address? Two: what value does r b x have after the function restores it? Three: where will the return try to jump?
+
+Pause here and answer before you go on.
+
+The answers. One: the return address is at R; the push stores r b x at R minus 8; the buffer starts at R minus 24. Input bytes 0 to 15 fill the buffer, bytes 16 to 23 the saved r b x, bytes 24 to 31 the return address, and the null lands at R plus 8, in the caller's frame.
+
+Two: bytes 16 to 23 are the letters G H I J K L M N, which are hex four seven up to hex four e. Read little-endian, r b x becomes hex four e four d four c four b four a four nine four eight four seven.
+
+Three: the bytes O P Q R S T U V give hex five six five five five four five three five two five one five zero four f. That is not a canonical user address, so the return faults with a segmentation fault. An attacker would put a real address there.
+
+In-class exercise 5: the seventh argument on Windows. An original exercise, on the real listing. add7 takes seven 64-bit arguments and returns a plus the seventh. Compiled at optimisation level two with the default Windows ABI, it loads the seventh argument from 56 above the stack pointer, adds the first argument from r c x, and returns.
+
+Three questions. a: under System V, where is the seventh argument on entry? b: explain the 56 in the Windows listing. c: where are the fifth and sixth arguments on Windows?
+
+Pause here and answer before you go on.
+
+The answer. a: 8 above the stack pointer, just above the return address, as the System V listing shows. b: the return address takes 8 bytes, and the shadow space for 4 register arguments takes 32, giving 40; arguments five and six occupy 40 and 48; so argument seven is at 56. c: at 40 and 48 above the stack pointer, because only 4 arguments travel in registers, r c x, r d x, r 8 and r 9.
+
+You should be able to: assign registers for any mix of integer, pointer and floating-point arguments under System V and Windows; give type, value and implementation for each short-array expression and explain the scale-factor erratum; compute the range and the 64 attempts of exercise 3; place every byte of a 32-character input in exercise 4 and give both corrupted values; and derive the 56 of exercise 5.

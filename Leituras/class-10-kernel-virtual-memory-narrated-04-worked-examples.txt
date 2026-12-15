@@ -1,0 +1,175 @@
+Class 10. Exceptions, the Kernel and Virtual Memory. File 4 of 6: Part six, the six worked examples.
+
+Math is spoken, code and assembly are described as the order of operations and never read, and hexadecimal values are spelled in words after the word hex. Observed numbers come from this course's Windows x86-64 machine with MSYS2 GCC 15.2 at optimisation level two; Linux-only programs are described, not run here.
+
+Part six. Worked examples.
+
+This part works six examples: an end-to-end translation on CS APP's small memory system; a TLB miss and a page fault on the same system; splitting a 38-bit address; a four-level x86-64 walk by hand; counting copies under copy-on-write; and counting the page tables of a real process.
+
+Worked example 1: end-to-end translation. The source is CS APP third edition, section 9.6.4, practice problem 9.4, printed pages 860 to 861; it is list L10, question 5, and the book gives the answer on pages 917 to 918.
+
+The problem, in the book's words: Show how the example memory system in Section 9.6.4 translates a virtual address into a physical address and accesses the cache. For the given virtual address, indicate the TLB entry accessed, physical address, and cache byte value returned. Indicate whether the TLB misses, whether a page fault occurs, and whether a cache miss occurs. The virtual address is hex zero three d seven.
+
+The small memory system, under section 9.6.4's assumptions. It is byte addressable, with 1-byte accesses. Virtual addresses have n equals 14 bits; physical addresses have m equals 12 bits; pages are P equals 64 bytes. The TLB is 4-way set associative with 16 entries, so 4 sets. The page table is single-level, with 2 to the 8, which is 256, PTEs, of which the first 16 are shown. The L1 data cache is physically addressed, direct mapped, with 4-byte lines and 16 sets.
+
+The field layout. In the 14-bit virtual address, bits 13 to 6 are the VPN, 8 bits, which splits into a 6-bit TLB tag and a 2-bit TLB index; bits 5 to 0 are the VPO, 6 bits. In the 12-bit physical address, bits 11 to 6 are the PPN, which is also the cache tag, 6 bits; bits 5 to 2 are the cache index, 4 bits; and bits 1 and 0 are the cache offset.
+
+The TLB, from CS APP figure 9.20 a, set by set, each entry as tag, PPN and valid bit, in hex.
+
+Set 0: tag zero three, invalid. Tag zero nine, PPN zero d, valid. Tag zero zero, invalid. Tag zero seven, PPN zero two, valid.
+
+Set 1: tag zero three, PPN two d, valid. Tag zero two, invalid. Tag zero four, invalid. Tag zero a, invalid.
+
+Set 2: tags zero two, zero eight, zero six and zero three, all invalid.
+
+Set 3: tag zero seven, invalid. Tag zero three, PPN zero d, valid. Tag zero a, PPN three four, valid. Tag zero two, invalid.
+
+The page table, figure 9.20 b, first 16 entries, as VPN, then PPN or invalid. Zero zero maps to two eight. Zero one is invalid. Zero two maps to three three. Zero three maps to zero two. Zero four is invalid. Zero five maps to one six. Zero six and zero seven are invalid. Zero eight maps to one three. Zero nine maps to one seven. Zero a maps to zero nine. Zero b and zero c are invalid. Zero d maps to two d. Zero e maps to one one. Zero f maps to zero d.
+
+The cache, figure 9.20 c, has 16 sets; the rows used today are given where they are needed. All the tables are reproduced in list L10, questions 5 to 7.
+
+Pause here and work the translation of hex zero three d seven before you go on.
+
+The method: split the virtual address into fields, look in the TLB set, fall back to the page table if needed, form the physical address, and split it for the cache.
+
+Step A, the fields. Hex zero three d seven, in 14 bits, is zero zero, zero zero one one, one one zero one, zero one one one. The VPN is bits 13 to 6: zero zero zero zero one one one one, which is hex zero f. The VPO is bits 5 to 0: zero one zero one one one, which is hex one seven. The TLB index is the VPN masked with 3, which is 3. The TLB tag is the VPN shifted right by 2, which is hex zero three.
+
+Step B, translation. TLB set 3 holds four entries: tag zero seven, invalid; tag zero three, PPN zero d, valid; tag zero a, PPN three four, valid; tag zero two, invalid. Tag zero three is present with valid equal to 1: a TLB hit. So there is no page-table access, and no page fault. The PPN is hex zero d.
+
+Step C, the physical address. The PA is the PPN times 2 to the 6, plus the VPO: hex three four zero plus hex one seven gives hex three five seven, which in 12 bits is zero zero one one, zero one zero one, zero one one one.
+
+Step D, the cache. The cache offset is bits 1 and 0: 3. The cache index is bits 5 to 2: zero one zero one, which is 5. The cache tag is bits 11 to 6: hex zero d. Cache set 5, from figure 9.20 c, has tag zero d, valid 1, and the bytes three six, seven two, f zero, one d. The tag matches: a cache hit. Byte 3 is hex one d.
+
+The answer, in one line: VPN zero f, TLB index 3, TLB tag zero three, TLB hit yes, page fault no, PPN zero d; cache offset 3, cache index 5, cache tag zero d, cache hit yes, byte one d.
+
+The interpretation. This agrees with the book, pages 917 to 918. It is the same page as the book's own example, hex zero three d four, whose offset is hex one four and whose byte is hex three six. Two addresses in one page share the VPN, the TLB entry and the PPN, and differ only in the offset bits, which here also pick the byte within the same cache line. The deck checked it with calc dot py.
+
+Worked example 2: a TLB miss, and a page fault. The source is CS APP third edition, homework problems 9.11 and 9.13, printed pages 912 to 915; list L10, questions 6 and 7. The book gives no answer; the second edition's instructor's manual solves both. Same system and same questions as worked example 1, for the addresses hex zero two seven c and hex zero zero four zero.
+
+Pause here and work hex zero two seven c before you go on.
+
+Hex zero two seven c is zero zero, zero zero one zero, zero one one one, one one zero zero. Five steps.
+
+One. The VPN is hex zero nine and the VPO is hex three c. The TLB index is 1 and the TLB tag is hex zero two.
+
+Two. TLB set 1 holds: tag zero three, PPN two d, valid; tag zero two, invalid; tag zero four, invalid; tag zero a, invalid. Tag zero two is there, but invalid: a TLB miss.
+
+Three. The MMU reads PTE hex zero nine: PPN one seven, valid. No page fault. The PPN is hex one seven.
+
+Four. The PA is hex one seven times hex four zero, plus hex three c, which is hex five f c. The cache offset is 0, the cache index is hex f, and the cache tag is hex one seven.
+
+Five. Cache set f has tag one four, valid 0: a cache miss, and no byte is returned.
+
+The pitfall: a matching tag with valid equal to 0 is a miss. Check the valid bit before the tag, in the TLB and in the cache.
+
+Now pause and work hex zero zero four zero before you go on.
+
+Hex zero zero four zero is zero zero, zero zero zero zero, zero one zero zero, zero zero zero zero. Three steps.
+
+One. The VPN is hex zero one and the VPO is zero. The TLB index is 1 and the TLB tag is zero.
+
+Two. TLB set 1 has no tag zero zero: a TLB miss.
+
+Three. PTE hex zero one has valid 0: a page fault. There is no PPN, and the physical parts of the answer stay blank.
+
+The summary across three homework addresses. Hex zero two seven c, homework 9.11: VPN zero nine, TLB miss, no fault, PPN one seven, PA five f c, cache miss, no byte. Hex zero three a nine, homework 9.12: VPN zero e, TLB miss, no fault, PPN one one, PA four six nine, cache miss, no byte. Hex zero zero four zero, homework 9.13: VPN zero one, TLB miss, page fault, and no PPN, no PA, no cache access, no byte.
+
+The interpretation. All three agree with the second edition's instructor's manual, and with calc dot py. For hex zero zero four zero, the hardware cannot even form a physical address: it raises exception 14. The handler then either pages virtual page 1 in and restarts the load, or, if virtual page 1 lies in no area, sends SIGSEGV. The table alone cannot tell which: that is the kernel's area list, not the page table.
+
+Worked example 3: splitting a 38-bit address. The source is Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 3, problem 17, printed page 255; list L10, question 8. The book gives no answer; the third edition's solutions manual answers the same problem.
+
+The problem, in the book's words: Suppose that a machine has 38-bit virtual addresses and 32-bit physical addresses. Part a: What is the main advantage of a multilevel page table over a single-level one? Part b: With a two-level page table, 16-KB pages, and 4-byte entries, how many bits should be allocated for the top-level page table field and how many for the next-level page table field? Explain.
+
+Pause here and answer both parts before you go on.
+
+The method: use the proposition that each table is one page. The index bits per level are b equals p minus e, where 2 to the p is the page size and 2 to the e the PTE size; the top level takes whatever is left.
+
+Four steps. Part a: a single-level table needs one entry per virtual page, used or not, all resident. A multilevel table allocates lower tables only for regions in use, so memory for tables scales with memory used.
+
+The offset: 16 kilobytes is 2 to the 14, so p equals 14, and the two index fields share 38 minus 14, which is 24 bits.
+
+The leaf level: a one-page table holds 2 to the 14 over 4, which is 4096, or 2 to the 12, entries. So the leaf index has 12 bits.
+
+The top level: 24 minus 12 is 12 bits: 2 to the 12 four-byte entries, again exactly one 16 kilobyte page.
+
+The answer: 12 bits for the top level, 12 bits for the next level, and a 14-bit offset. Same as the third edition's manual.
+
+The interpretation. The split is not arbitrary: it is the one where every table fills a page. The PPN needs 32 minus 14, which is 18 bits, and that fits in a 4-byte PTE with 14 bits to spare for flags. The same reasoning gives x86-64 its 9, 9, 9, 9, 12.
+
+Worked example 4: a four-level walk by hand. The origin is list L10, question 10, an original exercise, because the books do not drill the x86-64 walk; it is built on the rules file and CS APP section 9.7.1.
+
+The problem. Let C R 3 equal hex one zero zero zero, and consider the virtual address hex zero zero zero zero, seven f one two, three four five six, seven eight nine a. The walk finds these four PTEs. L4: hex one two three four zero two seven, with leading zeros. L3: hex two three four five zero zero seven. L2: hex three four five six zero zero five. L1: hex eight zero zero zero, zero zero zero zero, zero four five six, seven zero six seven; that is, the top bit set, and four five six seven zero six seven at the bottom.
+
+Five parts. Part a: give the four table indices, in hex and decimal, and the page offset. Part b: give the physical address of each PTE the MMU reads. Part c: decode the flags of each PTE; which of a user-mode load, store and instruction fetch at this address succeed, assuming the kernel's own records describe this region as read-only data? Part d: give the physical address of the byte. Part e: how many memory references does this translation cost on a TLB miss, and what keeps that cost low in practice?
+
+The key to the PTE bits: bit 0 is P, bit 1 is W, bit 2 is U, bit 5 is A, bit 6 is D, bit 63 is NX, and bits 12 to 51 hold the next physical address. A user access succeeds only if every level allows it.
+
+Pause here and work all five parts before you go on.
+
+Part a, the indices. With the rules file's convention, level 0 is L4 and level 3 is L1, and the index at level l is the virtual address shifted right by 12 plus 9 times 3 minus l, masked with hex one f f. Bits 47 to 39 give hex zero f e, which is 254. Bits 38 to 30 give hex zero four eight, which is 72. Bits 29 to 21 give hex one a two, which is 418. Bits 20 to 12 give hex one six seven, which is 359. The offset is hex eight nine a.
+
+Part b, the PTE addresses. Each entry's address is the table base plus 8 times the index; the next base is the PTE masked to keep bits 12 to 51.
+
+L4: the base is hex one zero zero zero; 8 times 254 is hex seven f zero; the entry is at hex one seven f zero. Its PTE ends in zero one two three four zero two seven, and its flags are P, W, U and A.
+
+L3: the base is hex one two three four zero zero zero; 8 times 72 is hex two four zero; the entry is at hex one two three four two four zero. Its PTE ends in zero two three four five zero zero seven: flags P, W and U.
+
+L2: the base is hex two three four five zero zero zero; 8 times 418 is hex d one zero; the entry is at hex two three four five d one zero. Its PTE ends in zero three four five six zero zero five: flags P and U, and no W.
+
+L1: the base is hex three four five six zero zero zero; 8 times 359 is hex b three eight; the entry is at hex three four five six b three eight. Its PTE begins eight zero and ends in zero four five six seven zero six seven: flags P, W, U, A and D, and NX.
+
+Part c, the accesses. The load: P and U are set at every level, so it succeeds. The store: L2 lacks W, and permission is the AND along the walk, so it page-faults, with an error code saying present, write, user. The fetch: NX is set in the leaf, so it faults. The kernel's records say read-only data, not copy-on-write, so both faults end in SIGSEGV.
+
+Part d. The PA is the L1 PTE masked to keep bits 12 to 51, which is hex four five six seven zero zero zero, combined with the offset hex eight nine a: hex four five six seven eight nine a.
+
+Part e. Four PTE reads plus one data access: five memory references on a TLB miss. The TLB avoids the walk for almost all accesses; on a miss, paging-structure caches and the ordinary L1 and L2 caches serve most PTE reads; and 2 mebibyte pages remove a level.
+
+The check. A program in the lists' check folder, q10 walk dot c, uses the rules file's index and address macros and takes the AND of P, U and W, and the OR of NX, over the levels. It was rebuilt for this deck, compiled as C 17 at optimisation level two with all, extra and pedantic warnings. Its output on this machine: L4 index hex zero f e, 254, PTE read at physical address hex one seven f zero. L3 index hex zero four eight, 72, PTE read at hex one two three four two four zero. L2 index hex one a two, 418, PTE read at hex two three four five d one zero. L1 index hex one six seven, 359, PTE read at hex three four five six b three eight. Offset hex eight nine a. User read ok, user write fault, user execute fault. PA hex four five six seven eight nine a.
+
+The interpretation: these are the same indices as hex seven f one two three four five six seven a b c, split earlier. The two virtual addresses share a page and differ only in the offset.
+
+Worked example 5: counting copies under copy-on-write. The origin is list L10, question 11, an original exercise on copy-on-write fork, built on CS APP sections 9.8.1 and 9.8.2 and WeensyOS Pset 3b.
+
+The problem. A process owns 120 user pages: 20 read-only code pages and 100 private writable data pages. It calls fork. The kernel keeps a reference count per physical page. The rules for copy-on-write: at fork, every user page is shared and its count becomes 2, and the PTEs of the writable pages are made read-only in both processes. On a write fault to such a page, if the page's count is 2, the kernel copies it into a new page for the faulting process, and the count of the old page drops to 1; if the count is already 1, it just makes the PTE writable again. Ignore page-table pages and kernel memory.
+
+After the fork, in this order: the child writes once to each of data pages 0 to 9; the child writes again to data pages 0, 1 and 2; the parent writes to data pages 0, 1, 50, 51 and 52. Then the child exits.
+
+Four questions. Part a: how many physical pages does an eager fork copy, one that copies every writable page at fork and shares the code? Part b: under copy-on-write, how many write faults and how many page copies happen in total? Part c: how many physical user pages are in use just before the child exits, and just after? Part d: why can the kernel not skip marking the parent's PTEs read-only at fork?
+
+Pause here and answer all four before you go on.
+
+The method: track the reference count per frame and, per process, whether each PTE is writable.
+
+Part a. Eager fork copies the 100 writable pages at once and shares the 20 code pages: 100 copies.
+
+The child writes to pages 0 to 9. Each has a count of 2, so that is 10 faults and 10 copies; the originals drop to a count of 1. The child's second writes to pages 0, 1 and 2 find their PTEs now writable: no fault.
+
+The parent writes to pages 0 and 1. The parent's PTEs are still read-only, so that is 2 faults; but the count is 1, so the kernel just makes them writable: 0 copies.
+
+The parent writes to pages 50, 51 and 52. Each has a count of 2: 3 faults and 3 copies.
+
+Part b. Faults: 10 plus 2 plus 3, which is 15. Copies: 10 plus 3, which is 13.
+
+Part c. Before the child exits: the 120 originals are still referenced, plus 13 copies, which is 133. The child's exit frees its 10 copies and the originals of pages 50 to 52, which only the child still referenced: 133 minus 13 is 120.
+
+Part d. A writable parent PTE would let the parent change the shared frame in place, and the child would see the write. Both sides must fault on their first write.
+
+The interpretation. 13 copies instead of 100: copy-on-write pays only for pages actually written, and the second write to a page is free. The deck simulated this with reference counts in calc dot py, which asserts 15, 13, 133 and 120, as the lists' check script for L10 does.
+
+Worked example 6: the page tables of a real process. This is an original example, built on the observed vminfo output from run 1 and the four-level proposition.
+
+Seven addresses of one process on this machine gave these indices. The code and the two globals: L4 255, L3 478, L2 80, and L1 56, 57 and 62. The malloc block: L4 4, L3 104, L2 341, L1 194. The VirtualAlloc block: L4 4, L3 104, L2 342, L1 304. Kernel32 dot dll: L4 255, L3 481, L2 507, L1 192. The stack local: L4 0, L3 482, L2 320, L1 511.
+
+The question: at least how many page-table pages, of 4 kibibytes each, must exist so that these seven pages are mapped, assuming x86-64 four-level paging?
+
+Pause here and count before you go on.
+
+The method: one L4 table; one L3 table per distinct L4 index; one L2 table per distinct pair of L4 and L3 indices; one L1 table per distinct triple of L4, L3 and L2 indices.
+
+Four steps. L4: 1 table. The distinct L4 indices are 0, 4 and 255: 3 L3 tables. The distinct L4 and L3 pairs are 0 and 482; 4 and 104; 255 and 478; and 255 and 481: 4 L2 tables. The distinct triples are 0, 482, 320; 4, 104, 341; 4, 104, 342; 255, 478, 80; and 255, 481, 507: 5 L1 tables.
+
+The answer: 1 plus 3 plus 4 plus 5 is 13 tables, which is 52 kibibytes, to map 7 pages, which is 28 kibibytes. Computed by calc dot py.
+
+Three interpretations. A sparse layout costs one chain of tables per region, not per page: the three image pages share one L1 table. Add more pages near these and the count barely moves: a dense 1 gibibyte region needs 512 L1 tables, about 0.2 per cent overhead, 8 bytes per 4096. And this is a lower bound only: the real process maps many more pages, all of the system library ntdll, the process environment block, and so on. ASLR also changes the heap and stack indices from run to run.
+
+You should be able to translate any address on CS APP's small system, reporting the TLB index and tag, hit or miss, fault or not, the PPN, the physical address, the cache fields, hit or miss, and the byte; to check the valid bit before the tag; to say why a page fault leaves the physical parts blank and why the page table alone cannot decide between paging in and SIGSEGV; to derive the 12, 12, 14 split of the MOS problem; to do a four-level walk by hand, with entry addresses, flags, the access verdicts and the physical address; to count faults and copies under copy-on-write with reference counts; and to count the page-table pages a sparse address space needs.

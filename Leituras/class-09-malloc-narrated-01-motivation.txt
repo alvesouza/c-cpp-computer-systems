@@ -1,0 +1,57 @@
+Class 09. Dynamic Memory Allocation: Writing a malloc. File 1 of 13: Part one, Motivation.
+
+Class 09. Dynamic Memory Allocation: Writing a malloc. A narrated listening version.
+
+C and C plus plus through Computer Systems.
+
+How to listen.
+
+This is the listening version of class 09. It is built from the final class 09 deck, every one of its ninety frames, start to end, and from the unit rules file for this class, the malloc rules file. Nothing is shown. Everything is said.
+
+The body has twelve parts, one per section of the deck, in deck order. Part one, motivation. Part two, the formal setup: the contract, the heap, the constraints, the two goals, and fragmentation. Part three, the core mechanism: block formats, the implicit free list, placement, splitting and coalescing. Part four, the CS APP allocator in code. Part five, better free-block organizations: explicit lists, segregated lists, buddy systems and a cost model. Part six, garbage collection and the classic heap bugs. Part seven, six worked examples. Part eight, the C plus plus view. Part nine, measuring an allocator. Part ten, pitfalls and misconceptions. Part eleven, four in-class exercises. Part twelve, the wrap-up: the lab, the readings, the summary and the next class.
+
+After the body come seven support parts: the pitfalls in one pass, a spoken formula and fact sheet, the implementation routines, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines.
+
+The full narration runs about two hours at normal speed. It also comes as thirteen separate files: one for each of the twelve body parts, the first one including this opening, and a thirteenth with all the support parts.
+
+Math is spoken. A formula is dictated the way you would say it at a board, and then explained.
+
+Code and assembly are never read. When the deck shows code, you hear what the routine takes, its steps in order, what each group of instructions does, and the one trap that breaks it. Hexadecimal values are spelled in words: "hex three one" means the hexadecimal number three-one, which is 49 in decimal. Sizes are in bytes unless said otherwise.
+
+Some names you will hear often. CS APP is the main textbook, Computer Systems: A Programmer's Perspective, third edition, by Bryant and O'Hallaron. K and R is Kernighan and Ritchie, The C Programming Language, second edition. TLPI is Kerrisk, The Linux Programming Interface. List L09 is this course's exercise list for the class, and its questions are cited by number.
+
+Three scope rules hold throughout. First, every observed number in this class was produced on this course's machine, a Windows machine with the MSYS2 mingw64 toolchain and GCC 15.2, usually at optimisation level two, and it is said with that label. Second, the deck quotes no throughput numbers at all: speed depends on the processor, the cache sizes, the compiler flags and the trace, so the lab measures it, as a ratio against the implicit-list baseline on the same machine and the same traces. Third, the course keeps sanitizers on in debug builds; on this machine only the undefined-behaviour sanitizer in trap mode builds, so the address sanitizer, the leak sanitizer and Valgrind run on Linux or WSL2, as the lab setup says.
+
+Where this sits. The previous class, class 08, was the memory hierarchy and caches: why layout and locality decide speed. This class is the heap: what malloc and free actually do with bytes, headers and lists. The next class, class 10, is the kernel and virtual memory: where the heap's pages come from.
+
+The model courses are three. Harvard CS 61, Unit 1, covers dynamic allocation with CS APP section 9.9, and its Problem Set 1, called Malloc, is a debugging allocator. CMU 15-213 has the Dynamic Memory Allocation lectures, covering CS APP sections 9.9 to 9.12, and the Malloc Lab. MIT 6.172 has lecture 11, Storage Allocation, and lecture 12, Parallel Storage Allocation.
+
+The learning goals. By the end of this class you can do seven things. One, draw the heap of a running process and say where brk and sbrk memory and mmap memory sit. Two, state an allocator's constraints and its two goals, throughput and peak utilization. Three, lay out a block with header, payload, padding and footer, and compute its size for a request. Four, implement an implicit free list with first fit, splitting and boundary-tag coalescing. Five, explain explicit and segregated free lists and their cost per operation. Six, build a debugging allocator that catches double, wild and out-of-bounds frees. Seven, connect it to C plus plus: operator new, placement new, array cookies and pools.
+
+Part one. Motivation.
+
+Why a heap at all? The stack handles lifetimes that nest with calls: a function's locals are born when it is called and die when it returns. Many objects do not fit that pattern. They outlive the function that made them, or they have sizes known only at run time.
+
+The call malloc of n returns a pointer to at least n bytes, aligned for any object type. That alignment is the alignment of the type max align t, which is 16 bytes on x86-64.
+
+The call free of p gives the block back. And here is the detail that shapes the whole class: the caller does not pass the size. So the allocator must find the size of the block from the pointer p alone.
+
+The kernel hands out memory in pages. The allocator carves those pages into small blocks and recycles them.
+
+The key idea of the opening frame: an allocator is a data structure stored inside the memory it manages. Every byte of bookkeeping competes with user data, and every pointer chase is a possible cache miss.
+
+A concrete problem: lifetimes that do not nest. The deck shows a binary search tree insert in C. The node type holds an integer key and two child pointers, left and right. The routine insert takes the current subtree root and a key, and returns the new root. If the root is null, it calls malloc for one node, taking the size from the node itself rather than from a type name, aborts the program if malloc returned null, fills in the key and two null children, and returns the new node. That node outlives the call that made it. Otherwise it compares the key with the root's key, recurses into the left subtree if the key is smaller and into the right subtree if not, stores the returned subtree root back into the child pointer, and returns the root.
+
+Two observations. Each node is created deep in a recursion and lives until the whole tree is torn down, possibly in another function and in another order. And the number of nodes depends on the input: no static array size is right, and no stack frame lives long enough. That is the job of the heap.
+
+What the allocator must decide, on every call. The request stream is arbitrary: sizes from 1 byte to gigabytes; frees in any order, at any time later; millions of calls per second in real programs. And each call must answer now. For malloc: which free bytes, whether to split them, whether to ask the kernel for more. For free: how big is this block, whether to merge it with its neighbours, and where to keep it.
+
+The deck draws three layers stacked top to bottom. On top, the program. In the middle, the allocator, which runs in user space. At the bottom, the kernel, which deals in pages. The program sends malloc and free down to the allocator and gets a pointer back. The allocator sends sbrk or mmap down to the kernel and gets pages back.
+
+Key idea: the allocator sits between a program that wants bytes and a kernel that sells pages. Its job is to make page-granular memory look byte-granular, fast and without waste.
+
+When it goes wrong, it goes very wrong. The heap holds user data and the allocator's own metadata side by side, so a stray write can corrupt both. CS APP section 9.11 lists the classic heap bugs: dereferencing bad pointers, reading uninitialised memory, overflowing buffers, off-by-one errors, referencing freed blocks, freeing twice, and leaking. Seacord, in Secure Coding in C and C plus plus, chapter 4, treats these as security bugs: corrupted free-list pointers can turn a heap overflow or a double free into an arbitrary write. And the failure usually shows up later, inside a different malloc call, far from the real bug.
+
+The pitfall on that frame: understanding the allocator's data structure is what lets you read a crash inside malloc as "someone corrupted a header" instead of "malloc is broken".
+
+Checklist for part one. You should be able to say why some objects need the heap and not the stack. You should be able to state what malloc of n promises, including the 16-byte alignment on x86-64. You should be able to explain why free must recover the size from the pointer alone. And you should be able to say why a heap bug usually surfaces far from where it was made.

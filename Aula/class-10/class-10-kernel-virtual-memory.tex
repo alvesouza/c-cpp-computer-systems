@@ -8,13 +8,28 @@
 \tikzset{
   box/.style={draw, rounded corners=2pt, minimum height=7mm, inner sep=3pt, font=\scriptsize, align=center},
   cell/.style={draw, minimum height=5mm, minimum width=14mm, font=\scriptsize, inner sep=1pt},
+  bit/.style={draw, minimum height=5mm, font=\tiny, inner sep=1pt, align=center},
   arr/.style={->, thick, >=Stealth},
+  seg/.style={draw, text width=40mm, align=center, minimum height=5mm, font=\scriptsize, inner sep=1pt},
 }
 
 \begin{document}
 
 \begin{frame}
   \titlepage
+\end{frame}
+
+\begin{frame}{Agenda}
+  \begin{enumerate}
+    \item Motivation: many processes, one physical memory
+    \item Exceptions: the only doors into the kernel; system calls; context switches
+    \item Virtual memory, formally: address spaces, pages, page tables, hits and faults
+    \item The translation mechanism: multi-level tables, x86-64's four levels, PTE bits, the TLB
+    \item The Linux view: areas, the page-fault handler, memory mapping, copy-on-write \texttt{fork}, \texttt{mmap}
+    \item Worked examples (CS:APP practice and homework problems, MOS, list L10)
+    \item Measuring virtual memory: fault counters, TLB misses, threats
+    \item Pitfalls; in-class exercises; the WeensyOS lab
+  \end{enumerate}
 \end{frame}
 
 \begin{frame}{Where this sits}
@@ -35,24 +50,161 @@
 \end{frame}
 
 \begin{frame}{Learning goals}
+  By the end of this class you can:
   \begin{enumerate}
     \item Classify exceptions (interrupt, trap, fault, abort) and say where control returns.
     \item Trace a system call on x86-64 Linux from the \texttt{syscall} instruction to the return value and \texttt{errno}.
     \item Explain virtual addressing: pages, page tables, PTEs, page hits and page faults.
-    \item Translate a 48-bit virtual address through x86-64's 4-level page table by hand.
+    \item Translate an address by hand: on CS:APP's small system (TLB, page table, cache) and through x86-64's four-level table.
     \item Reason about the TLB: what it caches, its reach, and what a miss costs.
-    \item Explain how copy-on-write makes \texttt{fork} cheap, and use \texttt{mmap}.
+    \item Explain how the kernel handles a fault, how copy-on-write makes \texttt{fork} cheap, and use \texttt{mmap}.
+    \item Measure VM behaviour (fault counts, TLB misses) and name the threats to such measurements.
   \end{enumerate}
 \end{frame}
+
+% ============================================================ MOTIVATION
+\section{Motivation}
+
+\begin{frame}{The problem: many programs, one physical memory}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item Every program is linked as if it owned the machine: code near the bottom, stack near the top, the same addresses in every copy.
+        \item Run three of them at once. Who gets address \texttt{0x401000}?
+        \item One buggy (or hostile) program must not read or overwrite another's memory, or the kernel's.
+        \item Together they may want more memory than the machine has.
+      \end{itemize}
+      \vspace{1mm}
+      \keyidea{Give each process a private \emph{virtual} address space, and let hardware translate every address through a per-process map that only the kernel can change.}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \foreach \i/\n in {0/A,1/B,2/C} {
+          \node[box, fill=ok!15, minimum width=16mm, minimum height=10mm] (p\i) at (0,-\i*1.4) {process \n\\ \texttt{0}..\texttt{2\^{}48}};
+        }
+        \node[box, fill=gray!10, minimum width=18mm, minimum height=38mm] (dram) at (3.6,-1.4) {};
+        \node at (3.6,0.55) {DRAM};
+        \foreach \y/\c in {0.1/ok,-0.5/accent,-1.1/ok,-1.7/warn,-2.3/accent,-2.9/warn} {
+          \node[draw, fill=\c!25, minimum width=14mm, minimum height=4mm] at (3.6,\y) {};
+        }
+        \draw[arr] (p0.east) -- (2.85,0.1);
+        \draw[arr] (p0.east) -- (2.85,-1.1);
+        \draw[arr] (p1.east) -- (2.85,-0.5);
+        \draw[arr] (p1.east) -- (2.85,-2.3);
+        \draw[arr] (p2.east) -- (2.85,-1.7);
+        \draw[arr, dashed] (p2.east) -- (2.85,-2.9);
+        \node[box, fill=warn!10] (disk) at (3.6,-3.7) {disk / swap};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Observed: the address space of a process on this machine}
+  \footnotesize \texttt{vminfo.c} (scratch folder; \texttt{gcc -std=c17 -O2}, MSYS2 gcc 15.2, Windows x86-64). It prints \texttt{GetSystemInfo} and the addresses of code, globals, heap, a \texttt{VirtualAlloc} block, a DLL and a local, each split into four 9-bit table indices and the offset:
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+page size          4096
+alloc granularity  65536
+large page minimum 2097152
+user VA range      0000000000010000 .. 00007ffffffeffff
+main (code)    00007ff78a038850  L4 255 L3 478 L2  80 L1  56 off 0x850
+global_init    00007ff78a039000  L4 255 L3 478 L2  80 L1  57 off 0x000
+global_zero    00007ff78a03e030  L4 255 L3 478 L2  80 L1  62 off 0x030
+malloc(32)     0000021a2aac2440  L4   4 L3 104 L2 341 L1 194 off 0x440
+VirtualAlloc   0000021a2ad30000  L4   4 L3 104 L2 342 L1 304 off 0x000
+kernel32.dll   00007ff87f6c0000  L4 255 L3 481 L2 507 L1 192 off 0x000
+local (stack)  00000078a81ffc6c  L4   0 L3 482 L2 320 L1 511 off 0xc6c
+\end{lstlisting}
+  \begin{itemize}
+    \item Pages are 4096 bytes; the largest user address is just below $2^{47}$: user space is the lower half of a 48-bit space.
+    \item A second run printed the same code and DLL addresses but a different heap (\texttt{00000232c2a32440}) and stack (\texttt{00000046919ff74c}): randomized layout (ASLR).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Observed: memory you were given is not memory you have}
+  \footnotesize \texttt{faults.c}: commit 1000 pages with \texttt{VirtualAlloc}, then write one byte per page, twice, reading the process's page-fault counter (\texttt{GetProcessMemoryInfo}) around each step.
+\begin{lstlisting}[language=C, basicstyle=\ttfamily\tiny]
+DWORD f0 = faults();
+volatile char *p = VirtualAlloc(NULL, PAGES * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+DWORD f1 = faults();
+for (int i = 0; i < PAGES; i++) p[(size_t)i * PAGE] = 1;   /* first touch of each page */
+DWORD f2 = faults();
+for (int i = 0; i < PAGES; i++) p[(size_t)i * PAGE] = 2;   /* second touch */
+DWORD f3 = faults();
+\end{lstlisting}
+  Three runs on this machine (\texttt{gcc -std=c17 -O2 faults.c -lpsapi}):
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+faults during VirtualAlloc : 2      | 2      | 0
+faults, first touch  (1000 pages): 1002 | 1021 | 1008
+faults, second touch (1000 pages): 0    | 0    | 0
+\end{lstlisting}
+  \begin{itemize}
+    \item Allocating is (almost) free; the \emph{first touch} of each page costs one fault; the second touch costs none. The few extra faults are the process's own other activity.
+    \item This class explains each of those 1000 faults: who raises it, who handles it, and why the store then succeeds.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ EXCEPTIONS
+\section{Exceptions and the kernel}
 
 \begin{frame}{Why a kernel? Protection needs hardware help}
   \begin{itemize}
     \item Processes must not read each other's memory, touch devices directly, or stop the scheduler. Software alone cannot enforce this: the CPU has to.
-    \item The CPU runs in \textbf{user mode} or \textbf{kernel mode}. Privileged instructions (load the page-table base \texttt{CR3}, disable interrupts, talk to devices) fault in user mode.
+    \item The CPU runs in \textbf{user mode} or \textbf{kernel mode} (CS:APP \S8.2.4: a mode bit in a control register). Privileged instructions (load the page-table base \texttt{CR3}, disable interrupts, talk to devices) fault in user mode.
     \item The only ways into kernel mode are \emph{exceptions}: the hardware jumps to a handler the kernel registered at boot.
     \item The kernel is not a process. It is code that runs on behalf of processes, entered through those gates.
   \end{itemize}
   \keyidea{Isolation is built from two hardware pieces: a mode bit that guards privileged instructions, and an MMU that checks every memory access against page tables only the kernel can change.}
+\end{frame}
+
+\begin{frame}{Definition: exception, exception table}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item An \textbf{exception} is an abrupt change in control flow in response to a change in processor state (an \emph{event}), CS:APP \S8.1.
+        \item Each event type has an \textbf{exception number} $k$: some are fixed by the processor (divide error, page fault), others by the kernel (system calls, device interrupts).
+        \item At boot the kernel fills an \textbf{exception table}: entry $k$ holds the address of handler $k$. A special register holds the table's base.
+        \item On event $k$ the processor makes an indirect call through entry $k$.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[box, fill=warn!10] (base) at (0,0) {table base register};
+        \node[box, fill=accent!15] (k) at (0,-1.1) {exception number $k$};
+        \node[draw, circle, inner sep=1pt] (plus) at (2.1,-0.55) {$+$};
+        \node[font=\tiny] at (1.5,-1.35) {$\times 8$};
+        \draw[arr] (base.east) -- (plus);
+        \draw[arr] (k.east) -- (plus);
+        \foreach \i in {0,...,4} {
+          \node[cell, minimum width=12mm] (e\i) at (3.6,0.4-\i*0.5) {};
+        }
+        \node[font=\tiny, left=1pt of e0] {0};
+        \node[font=\tiny, left=1pt of e2] {$k$};
+        \node[font=\tiny] at (3.6,-2.2) {exception table};
+        \draw[arr] (plus) -- (e2.west);
+        \node[box, fill=ok!15] (h) at (3.6,-3.1) {handler $k$ (kernel code)};
+        \draw[arr] (e2.east) -- ++(0.5,0) |- (h.east);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \vspace{1mm}
+  \footnotesize On x86-64 the table is the IDT (interrupt descriptor table); \texttt{syscall} has its own fast entry point in a model-specific register.
+\end{frame}
+
+\begin{frame}{An exception is like a procedure call, except\ldots}
+  CS:APP \S8.1.1 lists the differences:
+  \begin{enumerate}
+    \item The pushed return address is the \emph{current} instruction or the \emph{next} one, depending on the class.
+    \item The processor also pushes state needed to resume (on x86-64, \texttt{EFLAGS} among others).
+    \item When control passes from user to kernel, all of this goes on the \emph{kernel's} stack, not the user stack.
+    \item The handler runs in kernel mode, with full access to the machine.
+  \end{enumerate}
+  \vspace{1mm}
+  After the handler, a special ``return from interrupt'' instruction pops the state and restores user mode (\texttt{iretq}; \texttt{sysretq} after \texttt{syscall}).
+  \pitfall{The user stack pointer may be anything --- even garbage --- when the exception happens. The kernel never trusts it, which is why it switches stacks first.}
 \end{frame}
 
 \begin{frame}{Four classes of exceptions (CS:APP \S8.1.2)}
@@ -76,29 +228,59 @@
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Exceptional control flow}
+\begin{frame}{Where control returns: the four shapes}
   \centering
-  \begin{tikzpicture}[font=\scriptsize]
-    \node[box, fill=ok!15, minimum width=30mm] (u) at (0,0) {user code\\ $I_{\text{curr}}$, $I_{\text{next}}$};
-    \node[box, fill=gray!10, minimum width=30mm] (t) at (6,0) {exception table\\ (vector $k$ $\to$ handler)};
-    \node[box, fill=accent!20, minimum width=26mm] (h) at (11,0) {kernel handler $k$};
-    \draw[arr] (u) -- node[above, align=center]{event $k$: save state,\\ mode $\to$ kernel} (t);
-    \draw[arr] (t) -- (h);
-    \draw[arr] (h.south) to[bend left=25] node[below]{\texttt{iret}/\texttt{sysret}: restore state, mode $\to$ user} (u.south);
+  \begin{tikzpicture}[font=\scriptsize, x=1cm, y=1cm]
+    \foreach \i/\name in {0/Interrupt, 1/Trap, 2/Fault, 3/Abort} {
+      \node[font=\footnotesize\bfseries] at (\i*3.6+0.9,0.6) {\name};
+      \node[cell, minimum width=12mm, fill=ok!15] (cur\i) at (\i*3.6,0) {$I_{\text{curr}}$};
+      \node[cell, minimum width=12mm, fill=ok!15] (nxt\i) at (\i*3.6,-0.7) {$I_{\text{next}}$};
+      \node[box, fill=accent!20, minimum width=14mm] (h\i) at (\i*3.6+1.9,-0.35) {handler};
+      \draw[arr] (cur\i.east) -- (h\i.north west);
+    }
+    \draw[arr] (h0.south west) -- (nxt0.east);
+    \draw[arr] (h1.south west) -- (nxt1.east);
+    \draw[arr] (h2.west) -- node[above, font=\tiny]{retry} (cur2.east);
+    \draw[arr, dashed] (h2.south) -- ++(0,-0.6) node[below, font=\tiny]{or abort};
+    \draw[arr] (h3.south) -- ++(0,-0.6) node[below, font=\tiny]{\texttt{abort} routine};
+    \node[font=\tiny, align=center] at (0.9,-1.6) {device signals a pin;\\ seen after $I_{\text{curr}}$ ends};
+    \node[font=\tiny, align=center] at (4.5,-1.6) {$I_{\text{curr}}$ is \texttt{syscall}};
   \end{tikzpicture}
-  \vspace{3mm}
+  \vspace{2mm}
   \begin{itemize}
-    \item The table's base address lives in a register the kernel sets at boot (on x86-64, the IDT; \texttt{syscall} uses a separate model-specific register).
-    \item The hardware pushes enough state (instruction pointer, flags, stack pointer) to resume, and switches to the kernel stack.
-    \item Cost: mode switch, register save and restore, and the cache and TLB pollution the handler causes. Measure it in the lab; do not guess it.
+    \item Interrupts and traps return to $I_{\text{next}}$: the interrupted instruction completed (interrupt) or \emph{was} the request (trap).
+    \item A fault returns to $I_{\text{curr}}$, which runs again --- that is how demand paging stays invisible.
+    \item An abort never returns to the program.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{The system call path on x86-64 Linux}
+\begin{frame}{Exceptions on x86-64 Linux (CS:APP Fig.~8.9, \S8.1.3)}
+  \centering\footnotesize
+  \begin{tabular}{@{}rlll@{}}
+    \toprule
+    Number & Description & Class & What Linux does \\
+    \midrule
+    0 & Divide error & Fault & no recovery; shell reports ``Floating exception'' \\
+    13 & General protection fault & Fault & no recovery; ``Segmentation fault'' \\
+    14 & Page fault & Fault & map the page, restart the instruction \\
+    18 & Machine check & Abort & never returns to the program \\
+    32--255 & OS-defined & Interrupt or trap & device interrupts, system calls \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+  \raggedright
+  \begin{itemize}
+    \item Numbers 0--31 are defined by Intel and identical on every x86-64 system; 32--255 are chosen by the operating system (up to 256 types in all).
+    \item Exception 14 is the one this class lives on: most page faults are \emph{normal} events, not errors.
+  \end{itemize}
+\end{frame}
+
+
+\begin{frame}[fragile]{The system call path on x86-64 Linux (described; not run here)}
   \begin{columns}[T]
-    \begin{column}{0.5\textwidth}
-\begin{lstlisting}[language={[x86masm]Assembler}]
-# write(1, msg, len) without libc
+    \begin{column}{0.54\textwidth}
+\begin{lstlisting}[language={[x86masm]Assembler}, basicstyle=\ttfamily\tiny]
+# write(1, msg, len) without libc (cf. CS:APP 8.11)
     movq  $1, %rax        # syscall number: write
     movq  $1, %rdi        # arg1: fd
     leaq  msg(%rip), %rsi # arg2: buffer
@@ -106,42 +288,190 @@
     syscall               # trap into the kernel
     # %rax = bytes written, or -errno
 \end{lstlisting}
-\begin{lstlisting}[language=C]
+\begin{lstlisting}[language=C, basicstyle=\ttfamily\tiny]
 #include <unistd.h>
 #include <sys/syscall.h>
 long n = syscall(SYS_write, 1, "hi\n", 3);
 \end{lstlisting}
     \end{column}
-    \begin{column}{0.48\textwidth}
+    \begin{column}{0.44\textwidth}
       \footnotesize
       \begin{itemize}
         \item Number in \texttt{\%rax}; arguments in \texttt{\%rdi}, \texttt{\%rsi}, \texttt{\%rdx}, \texttt{\%r10}, \texttt{\%r8}, \texttt{\%r9} (\texttt{\%r10} replaces \texttt{\%rcx}, which \texttt{syscall} overwrites).
-        \item The kernel returns $-\text{errno}$ in \texttt{\%rax} on failure. The libc wrapper stores it in \texttt{errno} and returns $-1$.
-        \item Always check: \texttt{if (n < 0) perror("write");} --- CS:APP \S8.3 wraps this in \texttt{Write}, \texttt{Fork}, \ldots
+        \item On return \texttt{\%rcx} and \texttt{\%r11} are destroyed; \texttt{\%rax} holds the result. A value in $[-4095, -1]$ is $-\text{errno}$ (CS:APP \S8.1.3).
+        \item The libc wrapper stores it in \texttt{errno} and returns $-1$.
         \item \texttt{strace ./prog} shows every system call a program makes.
+        \item No POSIX here: MinGW has no \texttt{<sys/syscall.h>}; run it on Linux/WSL2.
       \end{itemize}
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}{Virtual addressing}
+\begin{frame}{Inside the kernel: from \texttt{syscall} to the handler}
   \centering
-  \begin{tikzpicture}[font=\scriptsize]
-    \node[box, fill=ok!15, minimum width=18mm] (cpu) at (0,0) {CPU core};
-    \node[box, fill=accent!20, minimum width=18mm] (mmu) at (4,0) {MMU\\(+ TLB)};
-    \node[box, fill=gray!10, minimum width=22mm, minimum height=24mm] (mem) at (8.5,0) {physical\\ memory\\ (DRAM)};
-    \node[box, fill=warn!10, minimum width=22mm] (pt) at (4,-1.8) {page table\\(in memory, per process)};
-    \draw[arr] (cpu) -- node[above]{VA} (mmu);
-    \draw[arr] (mmu) -- node[above]{PA} (mem);
-    \draw[arr, dashed] (mmu) -- node[right]{walk on TLB miss} (pt);
-    \draw[arr, dashed] (pt.east) -- (mem.south west);
+  \begin{tikzpicture}[font=\scriptsize, node distance=3mm]
+    \node[box, fill=ok!15, minimum width=24mm] (a) {\texttt{syscall}\\(user mode)};
+    \node[box, fill=accent!15, minimum width=26mm, right=6mm of a] (b) {entry stub:\\save regs, kernel stack};
+    \node[box, fill=accent!15, minimum width=26mm, right=6mm of b] (c) {dispatch:\\ table[\texttt{\%rax}]};
+    \node[box, fill=accent!25, minimum width=22mm, right=6mm of c] (d) {\texttt{sys\_write}(\ldots)};
+    \node[box, fill=ok!15, minimum width=24mm, below=8mm of b] (e) {result in \texttt{\%rax};\\ \texttt{sysret} to user};
+    \draw[arr] (a) -- (b); \draw[arr] (b) -- (c); \draw[arr] (c) -- (d);
+    \draw[arr] (d.south) |- (e.east);
   \end{tikzpicture}
   \vspace{2mm}
   \begin{itemize}
-    \item Every load, store and instruction fetch uses a \textbf{virtual address} (VA). The MMU turns it into a \textbf{physical address} (PA).
-    \item Memory is split into \textbf{pages} (4\,KiB on x86-64; 2\,MiB and 1\,GiB huge pages exist). A VA is (virtual page number, offset); only the page number is translated.
-    \item Each process has its own page table, so the same VA in two processes can map to different frames --- or to the same one, when sharing is wanted.
+    \item The number in \texttt{\%rax} is an index into the kernel's \emph{system-call table}, a jump table separate from the exception table (CS:APP \S8.1.3; Love ch.~5 calls it \texttt{sys\_call\_table}).
+    \item The kernel validates every argument: an fd that is open, a buffer that lies in \emph{user} memory and is readable. A bad pointer gives \texttt{-EFAULT}, not a kernel crash.
+    \item Invalid numbers return \texttt{-ENOSYS}. Numbers are part of the ABI and never change meaning.
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Linux x86-64 system-call numbers (CS:APP Fig.~8.10)}
+  \centering\footnotesize
+  \begin{tabular}{@{}rll@{\qquad}rll@{}}
+    \toprule
+    No. & Name & Description & No. & Name & Description \\
+    \midrule
+    0 & \texttt{read} & Read file & 33 & \texttt{pause} & Suspend until signal \\
+    1 & \texttt{write} & Write file & 37 & \texttt{alarm} & Schedule alarm signal \\
+    2 & \texttt{open} & Open file & 39 & \texttt{getpid} & Get process ID \\
+    3 & \texttt{close} & Close file & 57 & \texttt{fork} & Create process \\
+    4 & \texttt{stat} & Get info about file & 59 & \texttt{execve} & Execute a program \\
+    9 & \texttt{mmap} & Map memory page to file & 60 & \texttt{\_exit} & Terminate process \\
+    12 & \texttt{brk} & Reset the top of the heap & 61 & \texttt{wait4} & Wait for a process \\
+    32 & \texttt{dup2} & Copy file descriptor & 62 & \texttt{kill} & Send signal \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+  \raggedright
+  \begin{itemize}
+    \item Today: 9 (\texttt{mmap}) and 12 (\texttt{brk}) are how Class 09's allocator gets pages. Class 11: 57, 59, 61, 62.
+    \item Windows has system calls too, but their numbers are private and change between builds; programs call documented DLL functions (\texttt{VirtualAlloc}, \ldots) instead.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{System-call error handling (CS:APP \S8.3)}
+\begin{lstlisting}[language=C]
+void unix_error(char *msg)            /* Unix-style error, CS:APP 8.3 */
+{
+    fprintf(stderr, "%s: %s\n", msg, strerror(errno));
+    exit(0);
+}
+
+pid_t Fork(void)                      /* error-handling wrapper */
+{
+    pid_t pid;
+    if ((pid = fork()) < 0)
+        unix_error("Fork error");
+    return pid;
+}
+\end{lstlisting}
+  \footnotesize
+  \begin{itemize}
+    \item Every system-level call can fail; check \emph{every} return value. CS:APP's convention: a capitalized wrapper (\texttt{Fork}, \texttt{Mmap}, \ldots) that checks and exits.
+    \item \texttt{errno} is only meaningful right after a call that \emph{reported} failure; a successful call may leave any value in it.
+    \item Windows analogue: functions return \texttt{FALSE}/\texttt{NULL} and the reason comes from \texttt{GetLastError()}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The timer interrupt and context switches (CS:APP \S8.2.5)}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, x=0.85cm, y=1cm]
+    \draw[->] (0,-2.0) -- (12.5,-2.0) node[right]{time};
+    \node[anchor=east] at (-0.1,0) {Process A};
+    \node[anchor=east] at (-0.1,-0.8) {kernel};
+    \node[anchor=east] at (-0.1,-1.6) {Process B};
+    \fill[ok!30] (0,-0.2) rectangle (2.5,0.2);
+    \fill[accent!30] (2.5,-1.0) rectangle (3.5,-0.6);
+    \fill[warn!30] (3.5,-1.8) rectangle (7,-1.4);
+    \fill[accent!30] (7,-1.0) rectangle (8,-0.6);
+    \fill[ok!30] (8,-0.2) rectangle (12,0.2);
+    \node at (1.25,0.4) {user code};
+    \node[align=center] at (3.0,-0.3) {\texttt{read}\\trap};
+    \node at (5.25,-1.2) {user code};
+    \node[align=center] at (7.5,-0.3) {disk\\interrupt};
+    \node at (10,0.4) {user code};
+    \draw[arr, dashed] (2.5,0) -- (2.5,-0.6);
+    \draw[arr, dashed] (3.5,-1.0) -- (3.5,-1.4);
+    \draw[arr, dashed] (7,-1.4) -- (7,-1.0);
+    \draw[arr, dashed] (8,-0.6) -- (8,-0.2);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item A \textbf{context switch} saves A's context (registers, kernel stack, page-table base), restores B's, and passes control to B.
+    \item It happens inside the kernel, after a trap that must wait (\texttt{read} from disk) or an interrupt (timer, the disk finishing).
+    \item Restoring B's context includes loading B's page-table base into \texttt{CR3} --- the switch of \emph{address space}. That is where the TLB story starts.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ VM: FORMAL SETUP
+\section{Virtual memory: formal setup}
+
+\begin{frame}{Physical and virtual addressing; address spaces (CS:APP \S9.1--9.2)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item \textbf{Physical addressing:} the CPU sends the address straight to DRAM. Early PCs, embedded controllers.
+        \item \textbf{Virtual addressing:} the CPU issues a \emph{virtual address} (VA); the MMU translates it to a \emph{physical address} (PA) using a table in memory managed by the kernel.
+        \item \textbf{Address space:} an ordered set of addresses $\{0, 1, \ldots, N-1\}$. A virtual space with $n$-bit addresses has $N = 2^n$; physical memory has $M = 2^m$ bytes.
+        \item Each byte has one PA and may have several VAs (in one or many processes).
+        \item x86-64: $n = 48$ (256\,TiB of virtual space); CS:APP \S9.7 quotes a 52-bit physical space for the Core i7.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[box, fill=ok!15, minimum width=14mm] (cpu1) at (0,0) {CPU};
+        \node[box, fill=gray!10, minimum width=16mm] (m1) at (3.2,0) {DRAM};
+        \draw[arr] (cpu1) -- node[above]{PA} (m1);
+        \node[font=\tiny] at (1.6,-0.6) {physical addressing};
+        \node[box, fill=ok!15, minimum width=14mm] (cpu2) at (0,-1.8) {CPU};
+        \node[box, fill=accent!20, minimum width=12mm] (mmu) at (1.9,-1.8) {MMU};
+        \node[box, fill=gray!10, minimum width=16mm] (m2) at (3.9,-1.8) {DRAM};
+        \draw[arr] (cpu2) -- node[above]{VA} (mmu);
+        \draw[arr] (mmu) -- node[above]{PA} (m2);
+        \node[box, fill=warn!10] (pt) at (1.9,-3.0) {page table (in DRAM)};
+        \draw[arr, dashed] (mmu) -- (pt);
+        \node[font=\tiny] at (1.9,-3.6) {virtual addressing};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Pages and their three states (CS:APP \S9.3)}
+  \begin{columns}[T]
+    \begin{column}{0.46\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item Virtual memory is an array of $N$ bytes on disk; DRAM \emph{caches} it in blocks of $P = 2^p$ bytes: \textbf{virtual pages} (VP) and \textbf{physical pages} (PP, also \emph{frames}).
+        \item At any time each virtual page is
+          \begin{itemize}
+            \item \textbf{unallocated}: no data, takes no space;
+            \item \textbf{cached}: allocated and in DRAM;
+            \item \textbf{uncached}: allocated, only on disk.
+          \end{itemize}
+        \item The DRAM cache is fully associative, write-back, with large pages, because a miss (a disk read) is very expensive.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.52\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize, y=0.55cm]
+        \foreach \i/\s/\c in {0/{unallocated}/white, 1/{cached}/ok!25, 2/{uncached}/warn!15, 3/{unallocated}/white, 4/{cached}/ok!25, 5/{uncached}/warn!15, 6/{cached}/ok!25} {
+          \node[cell, minimum width=22mm, fill=\c] (v\i) at (0,-\i) {\s};
+          \node[left=1pt of v\i, font=\tiny] {VP \i};
+        }
+        \node at (0,1) {virtual pages};
+        \foreach \i in {0,1,2,3} {
+          \node[cell, minimum width=14mm, fill=gray!10] (p\i) at (3.6,-\i*1.3-0.5) {PP \i};
+        }
+        \node at (3.6,1) {DRAM};
+        \draw[->] (v1.east) -- (p2.west);
+        \draw[->] (v4.east) -- (p0.west);
+        \draw[->] (v6.east) -- (p3.west);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
 \end{frame}
 
 \begin{frame}{Page tables, PTEs, hits and faults}
@@ -166,14 +496,207 @@ long n = syscall(SYS_write, 1, "hi\n", 3);
     \begin{column}{0.53\textwidth}
       \footnotesize
       \begin{itemize}
-        \item A \textbf{page table entry} (PTE) holds a valid bit, a physical page number, and permission bits.
+        \item A \textbf{page table} is an array of \textbf{page table entries} (PTEs), one per virtual page, in DRAM. A PTE holds a valid bit, a physical page number (or a disk address), and permission bits.
         \item \textbf{Page hit:} valid PTE; the MMU forms PA = (PPN, offset).
-        \item \textbf{Page fault:} invalid PTE. The kernel's handler checks the address is legal, finds or frees a frame (evicting a victim if needed), loads the page, fixes the PTE, and restarts the instruction.
-        \item An illegal address or a permission violation ends in \texttt{SIGSEGV} instead.
-        \item Demand paging: nothing is loaded until it is touched. That is why a fresh \texttt{malloc} of a large buffer is cheap and the first touch of each page is not.
+        \item \textbf{Page fault:} invalid PTE; exception 14 to the kernel.
+        \item A null PTE (VP 1) is an unallocated page; ``on disk'' is allocated but uncached.
+        \item Demand paging: nothing is loaded until it is touched --- the 1000 faults of \texttt{faults.c}.
       \end{itemize}
     \end{column}
   \end{columns}
+\end{frame}
+
+\begin{frame}{A page fault, step by step (CS:APP \S9.3.4--9.3.5)}
+  \begin{enumerate}
+    \item The program loads from VP 3. The MMU reads its PTE: valid bit 0. Page fault.
+    \item The kernel's handler picks a \textbf{victim} frame, say PP 3 holding VP 4.
+    \item If VP 4 is dirty (modified), the kernel writes it back to disk first.
+    \item It marks VP 4's PTE invalid (now ``on disk'').
+    \item It reads VP 3 from disk into PP 3 and sets VP 3's PTE: valid, PPN = 3.
+    \item It returns from the exception; the \emph{same} load runs again, and now hits.
+  \end{enumerate}
+  \vspace{1mm}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{Allocating} a page (\texttt{malloc} growing the heap) only creates the page on disk and points a PTE at it; no frame yet.
+    \item Swapping pages in and out is \emph{paging}; waiting until a miss to bring a page in is \emph{demand paging}, what all modern systems do.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Why it works: locality and the working set (CS:APP \S9.3.6)}
+  \begin{itemize}
+    \item At any time a program touches a smaller set of active pages: its \textbf{working set} (resident set).
+    \item After the first faults bring the working set in, accesses hit, and only the rare page change costs a fault.
+    \item If the working set exceeds physical memory, pages are swapped in and out continuously: \textbf{thrashing}. The program slows to the speed of the disk.
+    \item The same logic applies one level up, to the TLB: a working set of pages larger than the TLB's reach misses there (later in this class).
+  \end{itemize}
+  \keyidea{Virtual memory works for the same reason caches work: locality. It fails the same way: a working set larger than the level that is supposed to hold it.}
+\end{frame}
+
+\begin{frame}{VM as a tool for memory management and protection (\S9.4--9.5)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \textbf{Management.} Separate page tables, hence separate spaces:
+      \begin{itemize}
+        \item \emph{Linking}: every program uses the same layout (code at the same place, stack at the top).
+        \item \emph{Loading}: the loader just creates PTEs pointing at the file; pages arrive on demand.
+        \item \emph{Sharing}: map the same frame (e.g.\ libc's code) into many processes.
+        \item \emph{Allocation}: contiguous virtual pages can live in scattered frames.
+      \end{itemize}
+      \textbf{Protection.} Permission bits in each PTE (CS:APP's example: SUP, READ, WRITE); the MMU checks them on every access, and a violation is a fault.
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[box, fill=ok!15, minimum width=20mm] (a) at (0,0.8) {process $i$\\ VP 1, VP 2};
+        \node[box, fill=ok!15, minimum width=20mm] (b) at (0,-1.0) {process $j$\\ VP 1, VP 2};
+        \node[cell, fill=gray!10] (f2) at (3.4,1.2) {PP 2};
+        \node[cell, fill=accent!20] (f7) at (3.4,-0.1) {PP 7 (libc)};
+        \node[cell, fill=gray!10] (f10) at (3.4,-1.4) {PP 10};
+        \draw[arr] (a.east) -- (f2.west);
+        \draw[arr] (a.east) -- (f7.west);
+        \draw[arr] (b.east) -- (f7.west);
+        \draw[arr] (b.east) -- (f10.west);
+      \end{tikzpicture}
+      \vspace{2mm}
+
+      \scriptsize
+      \begin{tabular}{@{}lccc@{}}
+        \toprule
+        PTE (process $i$) & SUP & READ & WRITE \\
+        \midrule
+        VP 1 (code) & no & yes & no \\
+        VP 2 (data) & no & yes & yes \\
+        kernel page & yes & yes & yes \\
+        \bottomrule
+      \end{tabular}
+
+      \tiny illustrative values
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ============================================================ TRANSLATION
+\section{The translation mechanism}
+
+\begin{frame}{Notation and the basic split (CS:APP \S9.6, Fig.~9.11)}
+  \begin{columns}[T]
+    \begin{column}{0.44\textwidth}
+      \footnotesize
+      \begin{tabular}{@{}ll@{}}
+        \toprule
+        Symbol & Meaning \\
+        \midrule
+        $N = 2^n$ & virtual addresses \\
+        $M = 2^m$ & physical addresses \\
+        $P = 2^p$ & page size (bytes) \\
+        VPO, VPN & virtual page offset, number \\
+        PPO, PPN & physical page offset, number \\
+        TLBI, TLBT & TLB index, tag \\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.54\textwidth}
+      \footnotesize
+      \textbf{Proposition.} With pages of $P = 2^p$ bytes, a VA splits as $\text{VA} = \text{VPN} \cdot 2^p + \text{VPO}$, a PA as $\text{PA} = \text{PPN} \cdot 2^p + \text{PPO}$, and translation keeps the offset: $\text{PPO} = \text{VPO}$.
+      \vspace{1mm}
+
+      \textbf{Derivation.}
+      \begin{enumerate}
+        \item Pages are aligned on multiples of $2^p$, so the byte's position inside its page is the low $p$ bits: VPO $=$ VA mod $2^p$.
+        \item The page's number is the rest: VPN $=$ VA $\gg p$ ($n - p$ bits).
+        \item A virtual page is mapped to a whole physical page of the same size, byte for byte, so position $k$ in VP goes to position $k$ in PP.
+        \item Hence only VPN $\to$ PPN needs a table; PPN has $m - p$ bits.
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Translation with a single-level page table (CS:APP Fig.~9.12)}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize]
+    \node[cell, minimum width=36mm, fill=accent!15] (vpn) at (0,0) {VPN ($n-p$ bits)};
+    \node[cell, minimum width=22mm, fill=ok!15, right=0pt of vpn] (vpo) {VPO ($p$ bits)};
+    \node[above=1pt of vpn.north east] {virtual address};
+    \node[box, fill=warn!10] (ptbr) at (-3.4,-1.4) {page-table base\\ register (\texttt{CR3})};
+    \foreach \i in {0,...,4} { \node[cell, minimum width=30mm] (r\i) at (0,-1.0-\i*0.5) {}; }
+    \node[cell, minimum width=30mm, fill=accent!10] at (0,-2.0) {valid $|$ PPN $|$ perms};
+    \draw[arr] (ptbr.east) -- (r0.west);
+    \draw[arr] (vpn.south) -- node[right, font=\tiny]{index} (0,-1.75);
+    \node[cell, minimum width=26mm, fill=accent!15] (ppn) at (0.6,-4.0) {PPN ($m-p$ bits)};
+    \node[cell, minimum width=22mm, fill=ok!15, right=0pt of ppn] (ppo) {PPO ($p$ bits)};
+    \node[below=1pt of ppn.south east] {physical address};
+    \draw[arr] (1.5,-2.0) -- ++(0.5,0) |- (ppn.north);
+    \draw[arr] (vpo.south) -- (ppo.north);
+    \node[align=left, font=\scriptsize] at (6.3,-1.6) {valid $= 0$:\\ page fault};
+  \end{tikzpicture}
+  \vspace{1mm}
+
+  \raggedright\footnotesize
+  \textbf{Hit (Fig.~9.13a):} CPU sends VA to MMU $\to$ MMU requests the PTE from memory $\to$ memory returns it $\to$ MMU sends PA to memory $\to$ memory returns the data. \textbf{Fault (Fig.~9.13b):} the PTE is invalid $\to$ exception $\to$ handler swaps pages $\to$ the instruction restarts and now hits.
+\end{frame}
+
+\begin{frame}{Proposition: a flat table is far too big for 64-bit spaces}
+  \textbf{Proposition.} A single-level table has $2^{n-p}$ PTEs; with $s$-byte PTEs it occupies $s \cdot 2^{n-p}$ bytes \emph{per process}, whether or not the pages are used.
+  \vspace{2mm}
+
+  \textbf{Derivation} (CS:APP Practice Problem 9.2 asks for the PTE count).
+  \begin{enumerate}
+    \item One PTE per virtual page; there are $N/P = 2^n/2^p$ pages.
+    \item The VPN indexes the table directly, so every slot must exist, even for unallocated pages.
+    \item x86-64: $n = 48$, $p = 12$, $s = 8$: $2^{36} \cdot 8 = 2^{39}$ bytes $= 512$\,GiB per process.
+  \end{enumerate}
+  \vspace{1mm}
+  \footnotesize
+  Small cases from PP 9.2 (list L10, Q3): $n=12, P=1$\,K $\Rightarrow 4$; $n=16, P=16$\,K $\Rightarrow 4$; $n=24, P=2$\,M $\Rightarrow 8$; $n=36, P=1$\,G $\Rightarrow 64$ PTEs.
+  \keyidea{Real address spaces are sparse: code at the bottom, stack at the top, nothing in between. Table memory should scale with what is \emph{used}, not with $N$.}
+\end{frame}
+
+\begin{frame}{Multi-level page tables (CS:APP \S9.6.3)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item Split the VPN into $k$ fields. Field 1 indexes a level-1 table whose entries point to level-2 tables, and so on; the last level holds the PPN.
+        \item A null entry at level 1 means \emph{no} level-2 table exists for that whole chunk of address space.
+        \item Only the top table must always be in memory; lower tables are created as regions are used (and could even be paged out).
+        \item CS:APP's example: 4\,KiB pages, 32-bit VAs, two levels; each level-1 entry covers a 4\,MiB chunk.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\tiny, y=0.42cm]
+        \foreach \i/\t in {0/{PT 0},1/{PT 1},2/{null},3/{null},4/{null},5/{null},6/{PT 6}} {
+          \node[cell, minimum width=12mm, minimum height=3.6mm] (l\i) at (0,-\i) {\t};
+        }
+        \node[font=\scriptsize] at (0,1.2) {level 1};
+        \foreach \j/\y in {0/0.5,1/-2.2,6/-5.4} {
+          \foreach \r in {0,1,2} {
+            \node[cell, minimum width=12mm, minimum height=3.6mm, fill=gray!10] (t\j\r) at (2.6,\y-\r) {PTE};
+          }
+          \draw[->] (l\j.east) -- (t\j0.west);
+        }
+        \node[font=\scriptsize] at (2.6,1.5) {level 2};
+        \node[font=\scriptsize, align=left] at (4.8,-3.0) {gap: no\\ tables at all};
+        \draw[decorate, decoration={brace, amplitude=3pt}] (-0.75,-5.2) -- (-0.75,-1.8);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Proposition: how many bits per level, and how many levels}
+  \textbf{Proposition.} If every table is exactly one page of $2^p$ bytes and a PTE has $s = 2^e$ bytes, each level resolves $b = p - e$ bits of the VPN, and $k = \lceil (n - p)/b \rceil$ levels are needed.
+  \vspace{2mm}
+
+  \textbf{Derivation.}
+  \begin{enumerate}
+    \item A one-page table holds $2^p / 2^e = 2^{p-e}$ entries, so its index has $b = p - e$ bits.
+    \item The VPN has $n - p$ bits; each level consumes $b$ of them, so $k = \lceil (n-p)/b \rceil$.
+    \item x86-64: $p = 12$, $s = 8$ ($e = 3$) $\Rightarrow b = 9$, 512 entries per table; $k = (48 - 12)/9 = 4$. That is where 9-9-9-9-12 comes from.
+    \item MOS Problem 3.17 (list L10, Q8): $p = 14$, $s = 4$ $\Rightarrow b = 12$; with 38-bit VAs, $38 - 14 = 24 = 12 + 12$: two levels, each table one page.
+  \end{enumerate}
+  \footnotesize Why one page per table? The kernel allocates frames one page at a time; a table that fills a frame wastes nothing and can be found with a PPN alone.
 \end{frame}
 
 \begin{frame}{x86-64: a four-level page table}
@@ -204,32 +727,57 @@ long n = syscall(SYS_write, 1, "hi\n", 3);
   \end{itemize}
 \end{frame}
 
-\begin{frame}{PTE bits that matter}
-  \centering
-  \footnotesize
-  \begin{tabular}{@{}lll@{}}
+\begin{frame}{What one entry covers, and what each level is called}
+  \centering\footnotesize
+  \begin{tabular}{@{}lllll@{}}
     \toprule
-    Bit & Meaning & Who uses it \\
+    VA bits & This deck / WeensyOS & Intel & Linux (CS:APP Fig.~9.25) & One entry maps \\
     \midrule
-    P (present) & entry is valid; otherwise any access faults & kernel: demand paging, swap \\
-    R/W & 0 = read-only & copy-on-write, \texttt{const} sections \\
-    U/S & 0 = kernel only & isolating the kernel's own mappings \\
-    A (accessed) & set by hardware on any access & page replacement (``clock'') \\
-    D (dirty) & set by hardware on a write & write back only dirty pages \\
-    XD / NX & no instruction fetch & stack and heap are not executable \\
-    PS (page size) & entry maps a huge page directly & 2\,MiB / 1\,GiB pages \\
+    47--39 & L4 (top) & PML4 & page global directory & 512\,GiB \\
+    38--30 & L3 & PDPT & page upper directory & 1\,GiB \\
+    29--21 & L2 & page directory & page middle directory & 2\,MiB \\
+    20--12 & L1 (leaf) & page table & page table & 4\,KiB \\
+    11--0 & offset & & & \\
     \bottomrule
   \end{tabular}
-  \vspace{3mm}
+  \vspace{2mm}
+  \raggedright
   \begin{itemize}
-    \item The PPN field plus these bits fit in one 64-bit word; the low 12 bits of a page address are always zero, so flags live there.
-    \item WeensyOS names these \texttt{PTE\_P}, \texttt{PTE\_W}, \texttt{PTE\_U}: you set exactly these three for user pages.
+    \item Coverage per entry at a level $= 2^{12 + 9j}$ bytes, $j$ = number of levels below: $2^{39}, 2^{30}, 2^{21}, 2^{12}$.
+    \item The 2\,MiB and 1\,GiB rows are exactly the huge-page sizes: a huge page is a walk that stops one or two levels early.
   \end{itemize}
+  \pitfall{CS:APP numbers the levels the other way round: its ``L1 page table'' is the \emph{top} (VPN 1, pointed to by \texttt{CR3}) and its ``L4'' is the leaf. Check the convention before reading any index.}
 \end{frame}
 
-\begin{frame}{Worked example: translate \texttt{0x7f1234567abc}}
+\begin{frame}{Canonical addresses: why the user range ends below $2^{47}$}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item The hardware uses 48 of 64 bits. A VA is \textbf{canonical} if bits 63--48 all equal bit 47; any other VA faults (a general protection fault, not a page fault).
+        \item That leaves two halves of $2^{47}$ bytes (128\,TiB) each:\\ \texttt{0x0000000000000000}--\texttt{0x00007fffffffffff} and \texttt{0xffff800000000000}--\texttt{0xffffffffffffffff}.
+        \item Operating systems give the lower half to user space and keep the upper half for the kernel, mapped into every process without the U bit.
+        \item Observed here: \texttt{GetSystemInfo} reports user VAs up to \texttt{0x00007ffffffeffff}: inside the lower half.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[seg, fill=accent!20, minimum height=10mm] (k) at (0,0) {kernel half};
+        \node[seg, fill=gray!5, minimum height=18mm, below=0pt of k, draw=gray, dashed] (h) {non-canonical: fault};
+        \node[seg, fill=ok!20, minimum height=10mm, below=0pt of h] (u) {user half};
+        \node[right=1pt of k.north east, font=\tiny] {\texttt{0xffffffffffffffff}};
+        \node[right=1pt of k.south east, font=\tiny] {\texttt{0xffff800000000000}};
+        \node[right=1pt of u.north east, font=\tiny] {\texttt{0x00007fffffffffff}};
+        \node[right=1pt of u.south east, font=\tiny] {\texttt{0}};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The split by hand: \texttt{0x7f1234567abc}}
   \footnotesize
-  Write the 48 bits in groups of 9, 9, 9, 9, 12:
+  Write the 48 bits in groups of 9, 9, 9, 9, 12 (checked with \texttt{calc.py} in the scratch folder):
   \[
   \underbrace{011111110}_{254}\;\underbrace{001001000}_{72}\;\underbrace{110100010}_{418}\;\underbrace{101100111}_{359}\;\underbrace{101010111100}_{\texttt{0xabc}}
   \]
@@ -245,7 +793,67 @@ long n = syscall(SYS_write, 1, "hi\n", 3);
   \pitfall{Index bits come from the \emph{virtual} address; the frame numbers you follow are \emph{physical}. The kernel must keep a way to reach page-table pages by a virtual address of its own (Linux maps all of physical memory; WeensyOS uses an identity map).}
 \end{frame}
 
-\begin{frame}{The TLB: caching translations}
+\begin{frame}{The PTE format (Core i7, CS:APP Figs.~9.23--9.24)}
+  \centering
+  \begin{tikzpicture}[font=\tiny, x=1mm]
+    \node[bit, minimum width=8mm, fill=warn!20] at (0,0) {63\\XD};
+    \node[bit, minimum width=14mm] at (11,0) {62--52\\unused};
+    \node[bit, minimum width=44mm, fill=accent!20] at (40,0) {51--12\\physical base address (40 bits)};
+    \node[bit, minimum width=10mm] at (67,0) {11--9\\unused};
+    \foreach \x/\l in {75/{8\\G},81/{7\\PS/0},87/{6\\D},93/{5\\A},99/{4\\CD},105/{3\\WT},111/{2\\U/S},117/{1\\R/W},123/{0\\P}} {
+      \node[bit, minimum width=6mm, fill=ok!15] at (\x,0) {\l};
+    }
+  \end{tikzpicture}
+  \vspace{3mm}
+
+  \raggedright\footnotesize
+  \begin{itemize}
+    \item Upper levels (L4--L2 here) point to a 4\,KiB child \emph{table}; the leaf points to a 4\,KiB \emph{page}. Both store a 40-bit PPN, so tables and pages are 4\,KiB-aligned.
+    \item Bit 7 is PS (page size) in upper levels; D (dirty) and G (global) are meaningful in the leaf.
+    \item With P $= 0$ the other 63 bits are free for the kernel (CS:APP: ``available for OS (page table location on disk)'').
+    \item Rule-file macros: \texttt{PTE\_P 0x1}, \texttt{PTE\_W 0x2}, \texttt{PTE\_U 0x4}, \texttt{PTE\_NX (1ull<<63)}, \texttt{PTE\_ADDR(pte) = pte \& 0x000FFFFFFFFFF000}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{PTE bits that matter}
+  \centering
+  \footnotesize
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Bit & Meaning & Who uses it \\
+    \midrule
+    P (present) & entry is valid; otherwise any access faults & kernel: demand paging, swap \\
+    R/W & 0 = read-only & copy-on-write, \texttt{const} sections \\
+    U/S & 0 = kernel only & isolating the kernel's own mappings \\
+    A (accessed) & set by hardware on any access & page replacement (``clock'') \\
+    D (dirty) & set by hardware on a write & write back only dirty pages \\
+    XD / NX & no instruction fetch & stack and heap are not executable \\
+    PS (page size) & entry maps a huge page directly & 2\,MiB / 1\,GiB pages \\
+    G (global) & keep in TLB across \texttt{CR3} switches & kernel mappings \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+  \begin{itemize}
+    \item The PPN field plus these bits fit in one 64-bit word; the low 12 bits of a page address are always zero, so flags live there.
+    \item WeensyOS names these \texttt{PTE\_P}, \texttt{PTE\_W}, \texttt{PTE\_U}: you set exactly these three for user pages.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Proposition: permissions are the AND along the walk}
+  \textbf{Proposition.} A user-mode access to VA succeeds iff every PTE on its walk has P $= 1$ and U $= 1$; a store additionally needs W $= 1$ at every level; an instruction fetch needs NX $= 0$ at every level.
+  \vspace{2mm}
+
+  \textbf{Why} (CS:APP Fig.~9.23 field descriptions):
+  \begin{enumerate}
+    \item An upper-level R/W bit gives ``read-only or read-write access permission for \emph{all reachable pages}''; U/S and XD are described the same way.
+    \item So one restrictive bit at L3 restricts all $2^{30}$ bytes below it, whatever the leaf says.
+    \item P $= 0$ anywhere ends the walk: there is no next table to read.
+    \item Any failed check raises exception 14 with an error code (present? write? user?) that the handler reads.
+  \end{enumerate}
+  \pitfall{Classic WeensyOS bug: a perfect leaf PTE with \texttt{PTE\_U}, but an intermediate entry without it. Every user access faults (rule file, ``Common pitfalls'').}
+\end{frame}
+
+\begin{frame}{The TLB: caching translations (CS:APP \S9.6.2)}
   \centering
   \begin{tikzpicture}[font=\scriptsize]
     \node[box, fill=ok!15] (cpu) at (0,0) {CPU};
@@ -256,27 +864,186 @@ long n = syscall(SYS_write, 1, "hi\n", 3);
     \draw[arr] (tlb) -- node[above]{hit: PA} (c);
     \draw[arr, dashed] (tlb) -- node[right]{miss} (w);
     \draw[arr, dashed] (w.east) -| (c.south);
+    \node[cell, minimum width=30mm, fill=accent!15] (tt) at (10.6,0.3) {TLBT};
+    \node[cell, minimum width=12mm, fill=accent!30, right=0pt of tt] (ti) {TLBI};
+    \node[font=\tiny] at (11.4,-0.25) {VPN: tag $|$ set index ($\log_2$ sets bits)};
   \end{tikzpicture}
   \vspace{2mm}
   \begin{itemize}
-    \item The TLB is a small set-associative cache of PTEs, indexed by virtual page number. A hit adds almost nothing to a load; a miss adds a page walk.
-    \item \textbf{TLB reach} = entries $\times$ page size. Example arithmetic: 64 entries $\times$ 4\,KiB $=$ 256\,KiB; the same 64 entries with 2\,MiB pages cover 128\,MiB.
-    \item A random access pattern over a working set much larger than the reach misses in the TLB on most accesses, even if the data hits in L2/L3.
-    \item Switching \texttt{CR3} (process switch) invalidates non-global entries unless the CPU tags entries with an address-space ID (PCID on x86-64).
+    \item The TLB is a small set-associative cache of PTEs, indexed by virtual page number: the low bits of the VPN select a set (TLBI), the rest is the tag (TLBT).
+    \item \textbf{Hit:} the MMU gets the PTE from the TLB, no memory access. \textbf{Miss:} it walks the page table and installs the PTE, possibly evicting another.
+    \item The TLB holds permission bits too, so the protection check also costs nothing on a hit.
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Virtual memory as a tool}
+\begin{frame}{TLB reach and huge pages}
+  \textbf{Definition.} TLB reach $=$ entries $\times$ page size: the memory you can touch at random without a TLB miss.
+  \vspace{1mm}
+
+  \footnotesize
+  \centering
+  \begin{tabular}{@{}lcc@{}}
+    \toprule
+    TLB (CS:APP Fig.~9.21, Core i7) & 4\,KiB pages & if every entry held a 2\,MiB page \\
+    \midrule
+    L1 d-TLB, 64 entries, 4-way & 256\,KiB & 128\,MiB \\
+    L2 unified TLB, 512 entries, 4-way & 2\,MiB & 1\,GiB \\
+    \bottomrule
+  \end{tabular}
+  \vspace{1mm}
+
+  \raggedright
   \begin{itemize}
-    \item \textbf{Caching} (CS:APP \S9.3): DRAM caches pages from disk; misses are page faults; pages are large because a disk miss is very expensive.
-    \item \textbf{Memory management} (\S9.4): every process sees the same layout (text at a fixed place, stack at the top), so linking and loading are simple; shared libraries map the same frames into many processes.
-    \item \textbf{Protection} (\S9.5): permission bits per page; the U/S bit hides the kernel; NX stops code injection (Class 06).
-    \item \textbf{Linux view} (\S9.7.2): an address space is a list of \emph{areas} (\texttt{vm\_area\_struct}: text, data, heap, mmap regions, stack). A fault outside every area is a segmentation fault; inside an area but violating its permissions is a protection fault.
+    \item The L2 TLB reaches 2\,MiB with 4\,KiB pages --- less than the 8\,MB L3 cache of the same chip. Random access over a few MiB can hit in cache and still miss in the TLB.
+    \item A 2\,MiB page sets PS in the L2 entry: the walk is three loads, the offset is 21 bits, and one TLB entry covers 512 times more.
+    \item Observed here: \texttt{GetLargePageMinimum()} $= 2097152$. On Linux: transparent huge pages and \texttt{hugetlbfs} (described, Love ch.~12/TLPI; not run here). On Windows, \texttt{MEM\_LARGE\_PAGES} needs a privilege the default user lacks.
   \end{itemize}
-  \keyidea{One mechanism --- a per-process map from virtual pages to physical frames, with permission bits --- gives caching, sharing, isolation and lazy allocation.}
 \end{frame}
 
-\begin{frame}{Copy-on-write \texttt{fork}}
+\begin{frame}{Context switches, stale entries and the TLB}
+  \begin{itemize}
+    \item The TLB caches translations of \emph{one} address space. Loading another process's table into \texttt{CR3} makes those entries wrong.
+    \item Plain x86-64: writing \texttt{CR3} flushes all non-global entries. Kernel mappings, identical in every process, set G and survive (CS:APP Fig.~9.24: ``don't evict from TLB on task switch'').
+    \item PCID (process-context identifiers) tags entries with an address-space ID, so a switch need not flush.
+    \item Changing a PTE does not update the TLB: the kernel must invalidate the stale entry (\texttt{invlpg}) or reload \texttt{CR3}. On a multicore machine it must also tell the other cores that may cache it (a \emph{TLB shootdown}, done with inter-processor interrupts).
+  \end{itemize}
+  \keyidea{Every context switch has a hidden cost after the switch itself: the new process starts with a cold (or partly cold) TLB and caches. Measure it; do not assume it.}
+\end{frame}
+
+\begin{frame}{Integrating caches and VM: translate and look up in parallel}
+  \textbf{Proposition} (CS:APP \S9.7.1 aside). If a physically tagged L1 cache uses only offset bits to choose its set, the lookup can start before translation finishes; this holds iff $\text{sets} \times \text{block size} \le P$, i.e.\ cache size $\le$ associativity $\times$ page size.
+  \vspace{2mm}
+
+  \textbf{Derivation for the Core i7.}
+  \begin{enumerate}
+    \item $P = 4$\,KiB: the VPO is 12 bits and equals the PPO.
+    \item L1 d-cache: 32\,KB, 8-way, 64-byte blocks $\Rightarrow$ $32768 / (8 \cdot 64) = 64$ sets: 6 offset bits $+$ 6 index bits $= 12$ bits.
+    \item All 12 bits are in the VPO, so the cache selects the set and reads 8 tags while the TLB produces the PPN; the PPN is then compared with the tags.
+    \item $64 \times 64 = 4096 = P$ and $32\,\text{KiB} = 8 \times 4\,\text{KiB}$: ``no accident''.
+  \end{enumerate}
+  \footnotesize Consequence: a larger L1 at 4\,KiB pages needs more ways, not more sets.
+\end{frame}
+
+% ============================================================ LINUX VIEW
+\section{The Linux view: areas, faults, mappings}
+
+\begin{frame}{The virtual memory of a Linux process (CS:APP Fig.~9.26)}
+  \begin{columns}[T]
+    \begin{column}{0.44\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[seg, fill=accent!25] (k1) at (0,0) {process-specific kernel data};
+        \node[seg, fill=accent!15, below=0pt of k1] (k2) {kernel code, data; phys.\ memory};
+        \node[seg, fill=ok!20, below=0pt of k2] (st) {user stack $\downarrow$};
+        \node[seg, minimum height=6mm, below=0pt of st] (gap1) {};
+        \node[seg, fill=warn!10, below=0pt of gap1] (mm) {memory-mapped region (libs)};
+        \node[seg, minimum height=6mm, below=0pt of mm] (gap2) {};
+        \node[seg, fill=ok!20, below=0pt of gap2] (hp) {run-time heap $\uparrow$ (\texttt{brk})};
+        \node[seg, fill=gray!10, below=0pt of hp] (bss) {\texttt{.bss}};
+        \node[seg, fill=gray!10, below=0pt of bss] (dat) {\texttt{.data}};
+        \node[seg, fill=gray!20, below=0pt of dat] (txt) {\texttt{.text}};
+        \node[left=1pt of txt.south west, font=\tiny] {\texttt{0x400000}};
+        \draw[decorate, decoration={brace, amplitude=3pt}] ([xshift=2pt]k1.north east) -- ([xshift=2pt]k2.south east) node[midway, right=3pt, font=\tiny]{kernel};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.54\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item User part (bottom): code and data from the executable, heap, shared libraries, stack --- the same picture as in Classes 05--09.
+        \item Kernel part (top): identical in every process (kernel code, global data, and a map of \emph{all} physical memory, so the kernel can reach any frame, e.g.\ page tables).
+        \item Plus per-process kernel data: page tables, the kernel stack, \texttt{task\_struct} and \texttt{mm\_struct}.
+        \item The kernel part has U/S $= 0$: present in every address space, unreachable from user mode.
+        \item The gaps cost nothing: no area, no PTEs below the top level.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Areas: how Linux describes an address space (CS:APP \S9.7.2)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[box, fill=gray!10, minimum width=18mm] (t) at (0,0) {\texttt{task\_struct}\\ \texttt{mm}};
+        \node[box, fill=gray!10, minimum width=18mm] (m) at (0,-1.4) {\texttt{mm\_struct}\\ \texttt{pgd}, \texttt{mmap}};
+        \foreach \i/\n in {0/{shared libs},1/{data},2/{text}} {
+          \node[box, fill=accent!15, minimum width=24mm, align=left] (a\i) at (3.4,0.4-\i*1.3) {\texttt{vm\_area\_struct}\\[-1pt] \tiny start, end, prot, flags};
+          \node[font=\tiny, right=1pt of a\i] {\n};
+        }
+        \draw[arr] (t) -- (m);
+        \draw[arr] (m.east) -- (a0.west);
+        \draw[arr] (a0) -- node[right, font=\tiny]{\texttt{vm\_next}} (a1);
+        \draw[arr] (a1) -- (a2);
+        \draw[arr, dashed] (m.south) -- ++(0,-0.6) node[below, font=\tiny]{\texttt{pgd} $\to$ \texttt{CR3}};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item An \textbf{area} (segment) is a contiguous range of \emph{existing} virtual memory whose pages are related: code, data, heap, a library, the stack, each \texttt{mmap}.
+        \item \texttt{vm\_start}/\texttt{vm\_end}: the range. \texttt{vm\_prot}: read/write permissions for all its pages. \texttt{vm\_flags}: shared or private, among others.
+        \item \texttt{pgd} points to the top-level page table; when the process runs, the kernel loads it into \texttt{CR3}.
+        \item A page outside every area does not exist; the kernel keeps nothing for it.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \vspace{1mm}
+  \keyidea{Two descriptions of one address space: the \emph{areas} say what is legal; the \emph{page tables} say what is resident now. A fault is the moment the kernel reconciles them.}
+\end{frame}
+
+\begin{frame}{The Linux page-fault handler: three questions (CS:APP Fig.~9.28)}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, node distance=5mm]
+    \node[box, fill=warn!15] (f) {page fault at\\ VA $A$};
+    \node[box, fill=accent!15, right=8mm of f] (q1) {1. $A$ inside\\ some area?};
+    \node[box, fill=accent!15, right=8mm of q1] (q2) {2. access allowed\\ by the area?};
+    \node[box, fill=ok!20, right=8mm of q2] (ok) {3. normal fault: pick victim,\\ page in, fix PTE,\\ restart instruction};
+    \node[box, fill=warn!25, below=8mm of q1] (s1) {segmentation fault\\ (\texttt{SIGSEGV})};
+    \node[box, fill=warn!25, below=8mm of q2] (s2) {protection exception\\ (\texttt{SIGSEGV})};
+    \draw[arr] (f) -- (q1);
+    \draw[arr] (q1) -- node[above]{yes} (q2);
+    \draw[arr] (q2) -- node[above]{yes} (ok);
+    \draw[arr] (q1) -- node[left]{no} (s1);
+    \draw[arr] (q2) -- node[left]{no} (s2);
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item Question 1 searches the areas (a tree in practice, not the list) by \texttt{vm\_start}/\texttt{vm\_end}.
+    \item Question 2: a write to a read-only area, a user-mode read of kernel memory, \ldots
+    \item Copy-on-write adds a case: a \emph{write} to a read-only PTE in a \emph{private, writable} area is legal --- copy the page, make the PTE writable, restart.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Memory mapping: every area is backed by an object (CS:APP \S9.8--9.8.1)}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item \textbf{Regular file:} a page-sized piece of the file is the page's initial content; nothing is read until the first touch.
+        \item \textbf{Anonymous file:} all zeros. The first touch gets a zeroed frame; no disk I/O. These are \emph{demand-zero} pages (heap, stack, \texttt{.bss}).
+        \item Once initialized, a page moves between DRAM and the swap area; swap space bounds the total of allocated virtual pages.
+        \item A \textbf{shared} object: writes are seen by every process that maps it and reach the file.
+        \item A \textbf{private} object: writes stay in the writer's copy --- copy-on-write.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \centering
+      \begin{tikzpicture}[font=\scriptsize]
+        \node[box, fill=ok!15, minimum width=16mm] (p1) at (0,0) {process 1};
+        \node[box, fill=ok!15, minimum width=16mm] (p2) at (4,0) {process 2};
+        \node[box, fill=accent!20, minimum width=18mm] (o) at (2,-1.2) {shared object\\ (one copy)};
+        \draw[arr] (p1) -- (o); \draw[arr] (p2) -- (o);
+        \node[box, fill=ok!15, minimum width=16mm] (q1) at (0,-2.6) {process 1};
+        \node[box, fill=ok!15, minimum width=16mm] (q2) at (4,-2.6) {process 2};
+        \node[box, fill=gray!10, minimum width=18mm] (po) at (1.2,-3.8) {private object};
+        \node[box, fill=warn!20, minimum width=14mm] (cp) at (3.7,-3.8) {copy};
+        \draw[arr] (q1) -- (po); \draw[arr] (q2) -- node[right, font=\tiny]{after a write} (cp);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Copy-on-write \texttt{fork} (CS:APP \S9.8.2)}
   \centering
   \begin{tikzpicture}[font=\scriptsize]
     \node[box, fill=ok!15, minimum width=22mm] (pa) at (0,0.6) {parent PT\\ VP 7: R/O};
@@ -286,7 +1053,7 @@ long n = syscall(SYS_write, 1, "hi\n", 3);
     \draw[arr] (ch.east) -- (f.west);
     \node at (6.2,-0.15) {\Large $\Rightarrow$};
     \node[font=\scriptsize] at (6.2,-0.75) {child writes};
-    \node[box, fill=ok!15, minimum width=22mm] (pa2) at (8.6,0.6) {parent PT\\ VP 7: R/W};
+    \node[box, fill=ok!15, minimum width=22mm] (pa2) at (8.6,0.6) {parent PT\\ VP 7: R/O};
     \node[box, fill=ok!15, minimum width=22mm] (ch2) at (8.6,-0.9) {child PT\\ VP 7: R/W};
     \node[box, fill=gray!10, minimum width=16mm] (f2) at (12,0.6) {frame A};
     \node[box, fill=warn!15, minimum width=16mm] (f3) at (12,-0.9) {frame B (copy)};
@@ -295,13 +1062,79 @@ long n = syscall(SYS_write, 1, "hi\n", 3);
   \end{tikzpicture}
   \vspace{2mm}
   \begin{itemize}
-    \item \texttt{fork} copies the page tables, not the pages, and marks private writable pages read-only in \emph{both} processes (CS:APP \S9.8.2).
-    \item The first write by either side is a protection fault; the kernel sees a copy-on-write area, copies the frame, and makes the writer's PTE writable again.
+    \item \texttt{fork} copies the \texttt{mm\_struct}, the area structs and the page tables, not the pages; it flags every page read-only and every area private copy-on-write, in \emph{both} processes.
+    \item The first write by either side is a protection fault; the kernel sees a copy-on-write area, copies the frame, points the writer's PTE at the copy and makes it writable. The parent's PTE stays read-only until \emph{it} writes (then, with a reference count of 1, no copy is needed: list L10, Q11).
     \item So \texttt{fork} + immediate \texttt{exec} copies almost nothing (Class 11). WeensyOS Pset 3b makes you write the eager version first: copy every user page.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{\texttt{mmap}: mapping a file into the address space}
+\begin{frame}{\texttt{execve} revisited: loading is mapping (CS:APP \S9.8.3)}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+      \footnotesize
+      \texttt{execve("a.out", NULL, NULL)} in four steps:
+      \begin{enumerate}
+        \item \textbf{Delete} the existing user areas.
+        \item \textbf{Map private areas} for code, data, bss and stack: \texttt{.text}, \texttt{.data} backed by \texttt{a.out}; bss, stack and heap demand-zero; all private copy-on-write.
+        \item \textbf{Map shared areas}: shared libraries such as \texttt{libc.so}.
+        \item \textbf{Set the PC} to the entry point.
+      \end{enumerate}
+      No byte of \texttt{a.out} is read by \texttt{execve} itself: code and data pages arrive by page faults as they are first used.
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \centering\scriptsize
+      \begin{tabular}{@{}ll@{}}
+        \toprule
+        Area & Mapping (Fig.~9.31) \\
+        \midrule
+        user stack & private, demand-zero \\
+        shared libraries & shared, file-backed \\
+        heap & private, demand-zero \\
+        \texttt{.bss} & private, demand-zero \\
+        \texttt{.data} & private, file-backed \\
+        \texttt{.text} & private, file-backed \\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{\texttt{mmap}: create an area yourself (CS:APP \S9.8.4)}
+  \centering
+  \texttt{void *mmap(void *start, size\_t length, int prot, int flags, int fd, off\_t offset);}
+  \vspace{2mm}
+
+  \raggedright\footnotesize
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}
+        \item Asks the kernel for a new area of \texttt{length} bytes mapping the object \texttt{fd} from \texttt{offset}; \texttt{start} is only a hint (usually \texttt{NULL}).
+        \item Returns the area's address, or \texttt{MAP\_FAILED} ($-1$ cast to a pointer, \emph{not} \texttt{NULL}).
+        \item \texttt{munmap(start, length)} deletes the area; later references fault (\texttt{SIGSEGV}).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{tabular}{@{}ll@{}}
+        \toprule
+        \texttt{prot} & pages may be \\
+        \midrule
+        \texttt{PROT\_EXEC} & executed \\
+        \texttt{PROT\_READ} & read \\
+        \texttt{PROT\_WRITE} & written \\
+        \texttt{PROT\_NONE} & not accessed \\
+        \midrule
+        \texttt{flags} & object is \\
+        \midrule
+        \texttt{MAP\_ANON} & anonymous, demand-zero \\
+        \texttt{MAP\_PRIVATE} & private copy-on-write \\
+        \texttt{MAP\_SHARED} & shared \\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{mmap} in code: counting newlines (Linux; not run here)}
 \begin{lstlisting}[language=C]
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -321,7 +1154,77 @@ size_t count_newlines(const char *path) {
     return n;
 }
 \end{lstlisting}
-  \footnotesize No \texttt{read} calls and no copy into a user buffer: each first touch of a page faults it in from the page cache (Class 12 compares this with \texttt{read}). \texttt{MAP\_SHARED} writes go back to the file; \texttt{MAP\_ANONYMOUS} gives zeroed memory (what \texttt{malloc} uses for big blocks).
+  \footnotesize No \texttt{read} calls and no copy into a user buffer: each first touch of a page faults it in from the page cache (Class 12 compares this with \texttt{read}). MinGW has no \texttt{<sys/mman.h>}: build on Linux/WSL2.
+\end{frame}
+
+\begin{frame}{The rest of the API, and the Windows equivalents}
+  \centering\scriptsize
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Linux / POSIX (TLPI ch.~49--50) & Windows & Purpose \\
+    \midrule
+    \texttt{mmap(MAP\_ANON)} & \texttt{VirtualAlloc(MEM\_RESERVE|MEM\_COMMIT)} & demand-zero memory \\
+    \texttt{munmap} & \texttt{VirtualFree(MEM\_RELEASE)} & delete the area \\
+    \texttt{mprotect} & \texttt{VirtualProtect} & change permissions \\
+    \texttt{mmap(fd, MAP\_SHARED)} & \texttt{CreateFileMapping} + \texttt{MapViewOfFile} & map a file \\
+    \texttt{msync} & \texttt{FlushViewOfFile} & write dirty pages back \\
+    \texttt{mlock} & \texttt{VirtualLock} & keep pages resident \\
+    \texttt{madvise}, \texttt{mincore} & \texttt{PrefetchVirtualMemory}, \texttt{QueryWorkingSetEx} & hints, residency \\
+    \texttt{/proc/self/maps} & \texttt{VirtualQuery} & list the areas \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+  \raggedright
+  \begin{itemize}
+    \item Windows splits \emph{reserve} (claim an address range, an ``area'') from \emph{commit} (charge it against memory + pagefile); the frame still comes on first touch, as \texttt{faults.c} showed.
+    \item Observed: allocation granularity 65536 --- reservations start on 64\,KiB boundaries, while protection works per 4\,KiB page.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Observed: a fault that is handled and restarted (Windows; \texttt{\#include}s elided)}
+\begin{lstlisting}[language=C, basicstyle=\ttfamily\tiny]
+static char *page;
+static volatile int handled;   /* changed behind the compiler's back */
+static LONG CALLBACK on_fault(EXCEPTION_POINTERS *e) {
+    EXCEPTION_RECORD *r = e->ExceptionRecord;
+    if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    char *addr = (char *)r->ExceptionInformation[1];
+    if (addr < page || addr >= page + 4096) return EXCEPTION_CONTINUE_SEARCH;
+    printf("fault: %s at %p (offset %lld)\n", r->ExceptionInformation[0] == 1 ? "write" : "read/exec",
+           (void *)addr, (long long)(addr - page));
+    DWORD old;
+    VirtualProtect(page, 4096, PAGE_READWRITE, &old);   /* fix the "PTE" */
+    handled++;
+    return EXCEPTION_CONTINUE_EXECUTION;                 /* re-run the same store */
+}
+int main(void) {
+    page = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    page[100] = 'A';
+    DWORD old;
+    VirtualProtect(page, 4096, PAGE_READONLY, &old);
+    AddVectoredExceptionHandler(1, on_fault);
+    printf("read ok: %c\n", page[100]);                 /* reads are allowed */
+    ((volatile char *)page)[100] = 'B';                 /* faults once, then succeeds */
+    ((volatile char *)page)[101] = 'C';                 /* page is writable now: no fault */
+    printf("after: %c%c, faults handled: %d\n", page[100], page[101], handled);
+    return 0;
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Observed: output and interpretation}
+  \footnotesize \texttt{restart.c} (\texttt{gcc -std=c17 -O2 -Wall -Wextra}), one run (the address changes per run):
+\begin{lstlisting}[basicstyle=\ttfamily\scriptsize]
+read ok: A
+fault: write at 000001c8a0440064 (offset 100)
+after: BC, faults handled: 1
+\end{lstlisting}
+  \begin{itemize}
+    \item The kernel took the hardware fault (write to a read-only page), found no fix in its own records, and passed it to the process as an access violation --- the Windows counterpart of \texttt{SIGSEGV}.
+    \item The handler changed the protection and asked to \emph{continue}: the same store ran again and succeeded. The second store did not fault.
+    \item This is copy-on-write in miniature, done by user code: fault on write, fix the mapping, restart. Linux's kernel does the same for COW pages without telling the process.
+    \item Garbage collectors, distributed shared memory and user-level checkpointing use this trick (\texttt{mprotect} + \texttt{SIGSEGV} handler on Linux).
+  \end{itemize}
 \end{frame}
 
 \begin{frame}{WeensyOS: what you will build (CS 61 Pset 3)}
@@ -345,65 +1248,551 @@ size_t count_newlines(const char *path) {
   \end{block}
 \end{frame}
 
-\begin{frame}{Pitfalls}
+% ============================================================ WORKED EXAMPLES
+\section{Worked examples}
+
+\begin{frame}{Worked example 1: end-to-end translation --- problem}
+  \footnotesize
+  \textbf{Source:} CS:APP 3e, \S9.6.4, Practice Problem 9.4, pp.~860--861 (list L10, Q5); answer in the book, pp.~917--918.
+  \vspace{1mm}
+
+  ``Show how the example memory system in Section 9.6.4 translates a virtual address into a physical address and accesses the cache. For the given virtual address, indicate the TLB entry accessed, physical address, and cache byte value returned. Indicate whether the TLB misses, whether a page fault occurs, and whether a cache miss occurs. [\ldots] Virtual address: \texttt{0x03d7}''
+  \vspace{1mm}
+
+  \textbf{The small memory system} (\S9.6.4 assumptions):
+  \begin{itemize}
+    \item byte addressable, 1-byte accesses; VAs $n = 14$ bits, PAs $m = 12$ bits; pages $P = 64$ bytes;
+    \item TLB: 4-way set associative, 16 entries (4 sets); single-level page table, $2^8 = 256$ PTEs (first 16 shown);
+    \item L1 d-cache: physically addressed, direct mapped, 4-byte lines, 16 sets.
+  \end{itemize}
+  \centering
+  \begin{tikzpicture}[font=\tiny, x=0.8cm]
+    \foreach \b in {13,...,0} { \node[bit, minimum width=4mm] (v\b) at (-\b*0.5,0) {\b}; }
+    \draw[decorate, decoration={brace, amplitude=3pt}] (-6.7,0.35) -- (-3.3,0.35) node[midway, above=2pt]{VPN (8): TLBT 6 | TLBI 2};
+    \draw[decorate, decoration={brace, amplitude=3pt}] (-2.7,0.35) -- (0.2,0.35) node[midway, above=2pt]{VPO (6)};
+    \foreach \b in {11,...,0} { \node[bit, minimum width=4mm] (p\b) at (2.5-\b*0.5+6.5,0) {\b}; }
+    \draw[decorate, decoration={brace, amplitude=3pt}] (3.3,0.35) -- (5.7,0.35) node[midway, above=2pt]{PPN = CT (6)};
+    \draw[decorate, decoration={brace, amplitude=3pt}] (6.3,0.35) -- (7.7,0.35) node[midway, above=2pt]{CI (4)};
+    \draw[decorate, decoration={brace, amplitude=3pt}] (8.3,0.35) -- (9.2,0.35) node[midway, above=2pt]{CO};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{Worked example 1: the TLB and page table (CS:APP Fig.~9.20a--b)}
+  \centering\scriptsize\setlength{\tabcolsep}{3pt}
+  \textit{TLB: 4 sets, 16 entries, 4-way set associative (Tag, PPN, Valid; hex)}\\[1pt]
+  \begin{tabular}{c|ccc|ccc|ccc|ccc}
+    \toprule
+    Set & Tag & PPN & V & Tag & PPN & V & Tag & PPN & V & Tag & PPN & V\\
+    \midrule
+    0 & 03 & -- & 0 & 09 & 0D & 1 & 00 & -- & 0 & 07 & 02 & 1\\
+    1 & 03 & 2D & 1 & 02 & -- & 0 & 04 & -- & 0 & 0A & -- & 0\\
+    2 & 02 & -- & 0 & 08 & -- & 0 & 06 & -- & 0 & 03 & -- & 0\\
+    3 & 07 & -- & 0 & 03 & 0D & 1 & 0A & 34 & 1 & 02 & -- & 0\\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+
+  \textit{Page table: only the first 16 PTEs are shown}\\[1pt]
+  \begin{tabular}{ccc|ccc|ccc|ccc}
+    \toprule
+    VPN & PPN & V & VPN & PPN & V & VPN & PPN & V & VPN & PPN & V\\
+    \midrule
+    00 & 28 & 1 & 04 & -- & 0 & 08 & 13 & 1 & 0C & -- & 0\\
+    01 & -- & 0 & 05 & 16 & 1 & 09 & 17 & 1 & 0D & 2D & 1\\
+    02 & 33 & 1 & 06 & -- & 0 & 0A & 09 & 1 & 0E & 11 & 1\\
+    03 & 02 & 1 & 07 & -- & 0 & 0B & -- & 0 & 0F & 0D & 1\\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+
+  \raggedright\footnotesize The cache (Fig.~9.20c) has 16 sets; the rows used today are shown where they are needed. All tables are reproduced in list L10, Q5--Q7.
+\end{frame}
+
+\begin{frame}{Worked example 1: method and steps A--B}
+  \textbf{Method.} Split the VA into fields, look in the TLB set, fall back to the page table, form the PA, split it for the cache.
+  \vspace{2mm}
+
+  \textbf{A. Fields.} $\texttt{0x03d7} = \texttt{00\,0011\,1101\,0111}$ (14 bits).
+  \begin{itemize}
+    \item VPN = bits 13--6 = \texttt{0000\,1111} = \texttt{0x0F}; VPO = bits 5--0 = \texttt{01\,0111} = \texttt{0x17}.
+    \item TLBI = VPN \& 3 = \texttt{0x3}; TLBT = VPN $\gg$ 2 = \texttt{0x03}.
+  \end{itemize}
+  \textbf{B. Translation.}
+  \begin{itemize}
+    \item TLB set 3 holds (07, --, 0), (03, 0D, 1), (0A, 34, 1), (02, --, 0).
+    \item Tag 03 is present with Valid = 1: \textbf{TLB hit}, so no page-table access and \textbf{no page fault}.
+    \item PPN = \texttt{0x0D}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Worked example 1: steps C--D, answer and interpretation}
+  \textbf{C. Physical address.} PA = PPN $\cdot 2^6$ + VPO = \texttt{0x340} + \texttt{0x17} = \texttt{0x357} = \texttt{0011\,0101\,0111}.
+  \vspace{1mm}
+
+  \textbf{D. Cache.} CO = bits 1--0 = \texttt{0x3}; CI = bits 5--2 = \texttt{0101} = \texttt{0x5}; CT = bits 11--6 = \texttt{0x0D}.\\
+  Cache set 5 (Fig.~9.20c): tag 0D, valid 1, bytes \texttt{36 72 F0 1D}. Tag matches: \textbf{cache hit}; byte 3 = \texttt{0x1D}.
+  \vspace{2mm}
+
+  \centering\footnotesize
+  \begin{tabular}{@{}cccccc|ccccc@{}}
+    \toprule
+    VPN & TLBI & TLBT & TLB hit & fault & PPN & CO & CI & CT & hit & byte \\
+    \midrule
+    0F & 3 & 03 & Y & N & 0D & 3 & 5 & 0D & Y & 1D \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+
+  \raggedright
+  \textbf{Interpretation.} Agrees with the book (pp.~917--918). It is the same page as the book's own example \texttt{0x03d4} (offset 0x14, byte \texttt{0x36}): two addresses in one page share VPN, TLB entry and PPN, and differ only in the offset bits --- which here also pick the byte in the same cache line. Checked by \texttt{calc.py}.
+\end{frame}
+
+\begin{frame}{Worked example 2: a TLB miss, and a page fault}
+  \footnotesize
+  \textbf{Source:} CS:APP 3e, Homework 9.11 and 9.13, pp.~912--915 (list L10, Q6--Q7); no answer in the book; the 2nd-ed.\ instructor's manual solves both. Same system and questions as worked example 1, for \texttt{0x027c} and \texttt{0x0040}.
+  \vspace{2mm}
+
+  \textbf{\texttt{0x027c}} $= \texttt{00\,0010\,0111\,1100}$.
+  \begin{enumerate}
+    \item VPN = \texttt{0x09}, VPO = \texttt{0x3C}; TLBI = 1, TLBT = \texttt{0x02}.
+    \item TLB set 1: (03, 2D, 1), (02, --, 0), (04, --, 0), (0A, --, 0). Tag 02 is there but \emph{invalid}: \textbf{TLB miss}.
+    \item The MMU reads PTE \texttt{0x09}: PPN 17, valid. \textbf{No page fault}; PPN = \texttt{0x17}.
+    \item PA = \texttt{0x17}$\cdot$\texttt{0x40} + \texttt{0x3C} = \texttt{0x5FC}: CO = 0, CI = \texttt{0xF}, CT = \texttt{0x17}.
+    \item Cache set F: tag 14, valid 0: \textbf{cache miss}, byte ``--''.
+  \end{enumerate}
+  \vspace{1mm}
+  \pitfall{A matching tag with Valid $=0$ is a miss. Check the valid bit before the tag, in the TLB and in the cache.}
+\end{frame}
+
+\begin{frame}{Worked example 2: the page fault, and interpretation}
+  \textbf{\texttt{0x0040}} $= \texttt{00\,0000\,0100\,0000}$.
+  \begin{enumerate}
+    \item VPN = \texttt{0x01}, VPO = \texttt{0x00}; TLBI = 1, TLBT = \texttt{0x00}.
+    \item TLB set 1 has no tag 00: \textbf{TLB miss}.
+    \item PTE \texttt{0x01}: Valid 0: \textbf{page fault}. PPN ``--''; the physical parts stay blank.
+  \end{enumerate}
+  \vspace{1mm}
+  \centering\footnotesize
+  \begin{tabular}{@{}lccccccl@{}}
+    \toprule
+    VA & VPN & TLB & fault & PPN & PA & cache & byte \\
+    \midrule
+    \texttt{0x027c} (HW 9.11) & 09 & miss & N & 17 & 5FC & miss & -- \\
+    \texttt{0x03a9} (HW 9.12) & 0E & miss & N & 11 & 469 & miss & -- \\
+    \texttt{0x0040} (HW 9.13) & 01 & miss & Y & -- & -- & -- & -- \\
+    \bottomrule
+  \end{tabular}
+  \vspace{1mm}
+
+  \raggedright
+  \textbf{Interpretation.} All three agree with the 2e instructor's manual (and \texttt{calc.py}). For \texttt{0x0040} the hardware cannot even form a PA: it raises exception 14. The handler then either pages VP 1 in and restarts the load, or --- if VP 1 lies in no area --- sends \texttt{SIGSEGV}. The table alone cannot tell which: that is the kernel's area list, not the page table.
+\end{frame}
+
+\begin{frame}{Worked example 3: splitting a 38-bit address --- problem and method}
+  \textbf{Source:} Tanenbaum \& Bos, MOS 4e, ch.~3, Problem 17, p.~255 (list L10, Q8); no answer in the book; the 3rd-ed.\ solutions manual answers the same problem.
+  \vspace{2mm}
+
+  ``Suppose that a machine has 38-bit virtual addresses and 32-bit physical addresses. (a) What is the main advantage of a multilevel page table over a single-level one? (b) With a two-level page table, 16-KB pages, and 4-byte entries, how many bits should be allocated for the top-level page table field and how many for the next-level page table field? Explain.''
+  \vspace{2mm}
+
+  \textbf{Method.} Use the proposition ``each table is one page'': index bits per level $b = p - e$, where $2^p$ is the page size and $2^e$ the PTE size; the top level takes whatever is left.
+\end{frame}
+
+\begin{frame}{Worked example 3: steps, answer and interpretation}
+  \begin{enumerate}
+    \item \textbf{(a)} A single-level table needs one entry per virtual page, used or not, all resident. A multilevel table allocates lower tables only for regions in use: memory for tables scales with memory used.
+    \item \textbf{Offset:} 16\,KB $= 2^{14}$, so $p = 14$; the two index fields share $38 - 14 = 24$ bits.
+    \item \textbf{Leaf level:} a one-page table holds $2^{14}/4 = 4096 = 2^{12}$ entries $\Rightarrow b_2 = 12$.
+    \item \textbf{Top level:} $b_1 = 24 - 12 = 12$: $2^{12}$ four-byte entries, again exactly one 16-KB page.
+  \end{enumerate}
+  \vspace{1mm}
+  \textbf{Answer.} 12 bits top level, 12 bits next level, 14-bit offset. Same as the MOS 3e manual.
+  \vspace{1mm}
+
+  \textbf{Interpretation.} The split is not arbitrary: it is the one where every table fills a page. The PPN needs $32 - 14 = 18$ bits, which fit in a 4-byte PTE with 14 bits to spare for flags --- the same reasoning that gives x86-64 its 9-9-9-9-12.
+\end{frame}
+
+\begin{frame}{Worked example 4: a four-level walk by hand --- problem}
+  \footnotesize
+  \textbf{Origin:} list L10, Q10 --- an \emph{original} exercise (the books do not drill the x86-64 walk), built on the rule file and CS:APP \S9.7.1.
+  \vspace{1mm}
+
+  ``Let \texttt{\%cr3} $=$ \texttt{0x1000} and consider the virtual address \texttt{0x00007f123456789a}. The walk finds these PTEs: L4: \texttt{0x0000000001234027}, L3: \texttt{0x0000000002345007}, L2: \texttt{0x0000000003456005}, L1: \texttt{0x8000000004567067}.
+  \begin{enumerate}[(a)]
+    \item Give the four table indices (hex and decimal) and the page offset.
+    \item Give the physical address of each PTE the MMU reads.
+    \item Decode the flags of each PTE. Which of a user-mode load, store and instruction fetch at this address succeed? [\ldots] assuming the kernel's own records describe this region as read-only data.
+    \item Give the physical address of the byte.
+    \item How many memory references does this translation cost on a TLB miss, and what keeps that cost low in practice?''
+  \end{enumerate}
+  PTE bits: 0 P, 1 W, 2 U, 5 A, 6 D, 63 NX; bits 12--51 the next physical address. ``A user access succeeds only if every level allows it.''
+\end{frame}
+
+\begin{frame}{Worked example 4: steps (a)--(c)}
+  \footnotesize
+  \textbf{(a) Indices.} $\text{idx}_\ell = (\text{VA} \gg (12 + 9(3-\ell)))\ \&\ \texttt{0x1FF}$, $\ell = 0$ (L4) \ldots\ 3 (L1). Bits 47--39: \texttt{0x0FE} (254); 38--30: \texttt{0x048} (72); 29--21: \texttt{0x1A2} (418); 20--12: \texttt{0x167} (359); offset \texttt{0x89A}.
+  \vspace{1mm}
+
+  \textbf{(b) PTE addresses.} entry $=$ table base $+ 8 \cdot \text{idx}$; next base $=$ PTE \& \texttt{0x000FFFFFFFFFF000}.
+  \begin{center}
+    \begin{tabular}{@{}lllll@{}}
+      \toprule
+      Level & base & entry address & PTE & flags \\
+      \midrule
+      L4 & \texttt{0x1000} & \texttt{0x17F0} & \texttt{\ldots01234027} & P W U A \\
+      L3 & \texttt{0x1234000} & \texttt{0x1234240} & \texttt{\ldots02345007} & P W U \\
+      L2 & \texttt{0x2345000} & \texttt{0x2345D10} & \texttt{\ldots03456005} & P U (\textbf{no W}) \\
+      L1 & \texttt{0x3456000} & \texttt{0x3456B38} & \texttt{0x80\ldots04567067} & P W U A D, \textbf{NX} \\
+      \bottomrule
+    \end{tabular}
+  \end{center}
+  \textbf{(c) Accesses.} Load: P and U at every level $\Rightarrow$ succeeds. Store: L2 lacks W, and permission is the AND along the walk $\Rightarrow$ page fault (error code: present, write, user). Fetch: NX in the leaf $\Rightarrow$ fault. The kernel's records say read-only data, not copy-on-write, so both faults end in \texttt{SIGSEGV}.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 4: (d)--(e), and the check in C}
+  \footnotesize
+  \textbf{(d)} PA $=$ (L1 PTE \& \texttt{0x000FFFFFFFFFF000}) $|$ offset $=$ \texttt{0x4567000} $|$ \texttt{0x89A} $=$ \texttt{0x456789A}.\\
+  \textbf{(e)} Four PTE reads $+$ one data access $=$ five memory references on a TLB miss. The TLB avoids the walk for almost all accesses; on a miss, paging-structure caches and the ordinary L1/L2 caches serve most PTE reads; 2-MiB pages remove a level.
+  \vspace{1mm}
+
+  \textbf{Check:} \texttt{Listas/check/L10/q10\_walk.c} (the rule file's \texttt{PAGEINDEX}/\texttt{PTE\_ADDR} macros; AND of P, U, W, NX over the levels), rebuilt for this deck with \texttt{gcc -std=c17 -O2 -Wall -Wextra -Wpedantic}; output on this machine:
+\begin{lstlisting}[basicstyle=\ttfamily\scriptsize]
+L4 index = 0x0fe (254), PTE read at PA 0x17f0
+L3 index = 0x048 ( 72), PTE read at PA 0x1234240
+L2 index = 0x1a2 (418), PTE read at PA 0x2345d10
+L1 index = 0x167 (359), PTE read at PA 0x3456b38
+offset = 0x89a
+user read ok, user write fault, user execute fault
+PA = 0x456789a
+\end{lstlisting}
+  \textbf{Interpretation.} Same indices as \texttt{0x7f1234567abc} earlier: the two VAs share a page and differ only in the offset.
+\end{frame}
+
+\begin{frame}{Worked example 5: counting copies under copy-on-write --- problem}
+  \footnotesize
+  \textbf{Origin:} list L10, Q11 --- an \emph{original} exercise on copy-on-write \texttt{fork}, built on CS:APP \S9.8.1--9.8.2 and WeensyOS Pset 3b.
+  \vspace{1mm}
+
+  ``A process owns 120 user pages: 20 read-only code pages and 100 private writable data pages. It calls \texttt{fork}. The kernel keeps a reference count per physical page. Rules for copy-on-write: at \texttt{fork} every user page is shared and its count becomes 2, and the PTEs of the writable pages are made read-only in \emph{both} processes. On a write fault to such a page, if the page's count is 2 the kernel copies it into a new page for the faulting process (count of the old page drops to 1), and if the count is already 1 it just makes the PTE writable again. Ignore page-table pages and kernel memory.
+
+  After the \texttt{fork}, in this order: the child writes once to each of data pages 0--9; the child writes again to data pages 0, 1, 2; the parent writes to data pages 0, 1, 50, 51, 52. Then the child exits.
+  \begin{enumerate}[(a)]
+    \item How many physical pages does an \emph{eager} \texttt{fork} (copy every writable page at \texttt{fork}, share the code [\ldots]) copy?
+    \item Under copy-on-write, how many write faults and how many page copies happen in total?
+    \item How many physical user pages are in use just before the child exits, and just after?
+    \item Why can the kernel not skip marking the \emph{parent's} PTEs read-only at \texttt{fork}?''
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 5: steps, answer and interpretation}
+  \footnotesize
+  \textbf{Method.} Track ref$(x)$ per frame and, per process, whether each PTE is writable.
+  \begin{enumerate}
+    \item \textbf{(a)} Eager: copy the 100 writable pages at once, share the 20 code pages: \textbf{100 copies}.
+    \item \textbf{Child writes 0--9:} ref 2 each $\Rightarrow$ 10 faults, 10 copies; originals drop to ref 1. Second writes to 0, 1, 2: PTEs now writable, no fault.
+    \item \textbf{Parent writes 0, 1:} parent PTEs still read-only $\Rightarrow$ 2 faults, but ref $=1$ $\Rightarrow$ just make writable, 0 copies.
+    \item \textbf{Parent writes 50--52:} ref 2 $\Rightarrow$ 3 faults, 3 copies.
+    \item \textbf{(b)} Faults $10 + 2 + 3 = $ \textbf{15}; copies $10 + 3 = $ \textbf{13}.
+    \item \textbf{(c)} Before exit: 120 originals still referenced $+$ 13 copies $=$ \textbf{133}. The child's exit frees its 10 copies and the originals of 50--52: $133 - 13 =$ \textbf{120}.
+    \item \textbf{(d)} A writable parent PTE would let the parent change the shared frame in place; the child would see the write. Both sides must fault on their first write.
+  \end{enumerate}
+  \textbf{Interpretation.} 13 copies instead of 100: copy-on-write pays only for pages actually written, and the second write to a page is free. Simulated with reference counts in \texttt{calc.py} (asserts 15, 13, 133, 120), as in \texttt{Listas/check/L10-check.py}.
+\end{frame}
+
+\begin{frame}{Worked example 6: the page tables of a real process --- problem and method}
+  \textbf{Original example} (built on the observed \texttt{vminfo} output, run 1, and the four-level proposition).
+  \vspace{1mm}
+
+  \footnotesize
+  Seven addresses of one process on this machine (code, two globals, a \texttt{malloc} block, a \texttt{VirtualAlloc} block, \texttt{kernel32.dll}, a stack local) gave these indices:
+  \begin{center}
+    \begin{tabular}{@{}lrrrr@{}}
+      \toprule
+      & L4 & L3 & L2 & L1 \\
+      \midrule
+      code, \texttt{global\_init}, \texttt{global\_zero} & 255 & 478 & 80 & 56, 57, 62 \\
+      \texttt{malloc(32)} & 4 & 104 & 341 & 194 \\
+      \texttt{VirtualAlloc} & 4 & 104 & 342 & 304 \\
+      \texttt{kernel32.dll} & 255 & 481 & 507 & 192 \\
+      stack local & 0 & 482 & 320 & 511 \\
+      \bottomrule
+    \end{tabular}
+  \end{center}
+  \textbf{Question.} At least how many page-table pages (4\,KiB each) must exist so that these seven pages are mapped, assuming x86-64 four-level paging?
+  \vspace{1mm}
+
+  \textbf{Method.} One L4 table; one L3 table per distinct L4 index; one L2 table per distinct (L4, L3) pair; one L1 table per distinct (L4, L3, L2) triple.
+\end{frame}
+
+\begin{frame}{Worked example 6: answer and interpretation}
+  \begin{enumerate}
+    \item L4: 1 table.
+    \item Distinct L4 indices $\{0, 4, 255\}$: 3 L3 tables.
+    \item Distinct (L4, L3): (0, 482), (4, 104), (255, 478), (255, 481): 4 L2 tables.
+    \item Distinct (L4, L3, L2): (0, 482, 320), (4, 104, 341), (4, 104, 342), (255, 478, 80), (255, 481, 507): 5 L1 tables.
+  \end{enumerate}
+  \textbf{Answer.} $1 + 3 + 4 + 5 = 13$ tables $= 52$\,KiB, to map 7 pages (28\,KiB) --- computed by \texttt{calc.py}.
+  \vspace{2mm}
+
+  \textbf{Interpretation.}
+  \begin{itemize}
+    \item A sparse layout costs one chain of tables per \emph{region}, not per page: the three image pages share one L1 table.
+    \item Add more pages near these and the count barely moves: a dense 1\,GiB region needs 512 L1 tables, $\approx 0.2\%$ overhead (8 bytes per 4096).
+    \item A lower bound only: the real process maps many more pages (all of \texttt{ntdll}, the PEB, \ldots). And ASLR changes the heap and stack indices from run to run.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ MEASURING
+\section{Measuring virtual memory}
+
+\begin{frame}{Counting page faults}
+  \begin{itemize}
+    \item \textbf{Minor (soft) fault:} no I/O --- a demand-zero page, a page already in the page cache, a copy-on-write copy. \textbf{Major (hard) fault:} the page must be read from disk. Their costs differ by orders of magnitude; count them separately.
+    \item \textbf{Windows (observed):} \texttt{GetProcessMemoryInfo} $\to$ \texttt{PageFaultCount}, read before and after the region of interest (\texttt{faults.c}: $\approx 1$ fault per first-touched page, 0 on the second pass). The counter includes soft faults.
+    \item \textbf{Linux (described, not run here):}
+      \begin{itemize}
+        \item \texttt{getrusage(RUSAGE\_SELF)}: \texttt{ru\_minflt}, \texttt{ru\_majflt}, in code, around a region;
+        \item \texttt{/usr/bin/time -v ./prog}: whole-run major and minor fault counts;
+        \item \texttt{perf stat -e page-faults,minor-faults,major-faults ./prog};
+        \item \texttt{/proc/<pid>/maps} and \texttt{smaps}: the areas and how much of each is resident.
+      \end{itemize}
+  \end{itemize}
+  \keyidea{A fault count is a hypothesis test: predict it from the access pattern (pages touched, copy-on-write writes) and compare. A mismatch means your model of the program is wrong.}
+\end{frame}
+
+\begin{frame}[fragile]{Measuring TLB effects: a harness (\texttt{tlb.c}, runs here; numbers not quoted)}
+\begin{lstlisting}[language=C, basicstyle=\ttfamily\tiny]
+for (size_t n = 16; n <= (1u << 16); n *= 4) {             /* 64 KiB .. 256 MiB */
+    char *buf = malloc(n * PAGE);
+    size_t *perm = malloc(n * sizeof *perm);
+    for (size_t i = 0; i < n; i++) perm[i] = i;
+    for (size_t i = n - 1; i > 0; i--) {                    /* Fisher-Yates */
+        size_t j = (size_t)rand() % (i + 1), t = perm[i]; perm[i] = perm[j]; perm[j] = t;
+    }
+    for (size_t i = 0; i < n; i++)                          /* cycle: page perm[i] -> perm[i+1] */
+        *(char **)(buf + perm[i] * PAGE) = buf + perm[(i + 1) % n] * PAGE;
+    char *p = buf + perm[0] * PAGE;
+    const long steps = 1 << 24;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (long s = 0; s < steps; s++) p = *(char **)p;      /* dependent loads */
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    /* print ns per load, and p so the loop is not removed; free buffers */
+\end{lstlisting}
   \footnotesize
   \begin{itemize}
-    \item \textbf{Mixing VA and PA:} page-table entries hold physical addresses; the kernel needs a virtual alias to read them.
-    \item \textbf{Forgetting permission bits:} a page mapped without \texttt{PTE\_U} faults in user mode; one mapped with \texttt{PTE\_W} where it should not be breaks isolation silently.
-    \item \textbf{Leaking on failure:} a half-built child (\texttt{fork} out of memory) must give back every page and page-table page.
-    \item \textbf{Assuming \texttt{malloc} memory is resident:} pages appear on first touch; timing the first pass of a loop measures page faults.
-    \item \textbf{Ignoring \texttt{errno}:} the raw syscall returns $-\text{errno}$; the libc wrapper returns $-1$. Check both forms correctly.
-    \item \textbf{Mapping length 0 or past EOF:} \texttt{mmap} of 0 bytes fails; touching a mapped page wholly past end-of-file raises \texttt{SIGBUS}.
+    \item One load per page, in a random cycle, each load depending on the last: the time per load is the latency of (TLB lookup or walk) $+$ (cache or DRAM access). Building the cycle touches every page first, so faults stay out of the timed loop.
+    \item Expect steps where the page count passes the L1 and L2 TLB entry counts. On Linux, add \texttt{perf stat -e dTLB-loads,dTLB-load-misses} (event names vary by CPU: \texttt{perf list}). Measure it; this deck quotes no times.
   \end{itemize}
-  \pitfall{The TLB is not coherent with your page-table writes by magic: after changing a PTE, the kernel must invalidate the stale entry (\texttt{invlpg}, or reload \texttt{CR3}).}
 \end{frame}
+
+\begin{frame}{Measuring system-call cost}
+  \begin{itemize}
+    \item Time a loop of $10^6$ trivial calls (Linux: \texttt{syscall(SYS\_getpid)}, not a libc call that might be answered in user space) and divide; compare with a loop of empty function calls.
+    \item Run it several times; report median and spread; pin the thread to one core.
+    \item \texttt{strace -c ./prog} counts calls and errors per system call. It slows every call a lot (it stops the process at each one), so use it to \emph{count}, not to time.
+    \item \texttt{perf trace} and \texttt{ltrace} (library calls) are the other standard tools on Linux.
+    \item Expect the cost to depend on the CPU, the kernel version and its security mitigations (e.g.\ extra page-table switching on kernel entry on some systems). Measure on the machine you care about.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Threats to VM measurements}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{First-touch faults inside the timed region:} the first pass over a fresh buffer measures page faults, not your loop. Touch (or \texttt{memset}) first, then time.
+    \item \textbf{Silent page-size changes:} Linux transparent huge pages can back a buffer with 2\,MiB pages and erase a TLB effect. Check \texttt{AnonHugePages} in \texttt{smaps}, or control it with \texttt{madvise}.
+    \item \textbf{Cache-set conflicts:} one load at the same offset in every page maps every load to the same few L1 sets; you then measure conflict misses, not TLB misses. Vary the offset per page.
+    \item \textbf{Prefetchers:} sequential page order lets the hardware prefetch; randomize the order.
+    \item \textbf{Layout randomness:} ASLR moves heap and stack per run (observed in \texttt{vminfo}); repeat runs.
+    \item \textbf{Frequency scaling, other processes, timer resolution:} repeat, report spread, use a monotonic clock.
+    \item \textbf{Virtual machines (WSL2, cloud):} nested paging makes each TLB miss a two-dimensional walk, so TLB effects look larger than on bare metal.
+    \item \textbf{Counter semantics:} Windows \texttt{PageFaultCount} mixes soft and hard faults; \texttt{perf} multiplexes counters when you request more than the hardware has.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ PITFALLS
+\section{Pitfalls}
+
+\begin{frame}{Pitfalls in kernel code (WeensyOS and friends)}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{Mixing VA and PA:} page-table entries hold physical addresses; the kernel needs a virtual alias to read them (WeensyOS: the kernel's identity map; user mappings are not identity).
+    \item \textbf{Forgetting permission bits:} a page mapped without \texttt{PTE\_U} faults in user mode --- at \emph{any} level of the walk; one mapped with \texttt{PTE\_W} where it should not be (the console, kernel memory) breaks isolation silently.
+    \item \textbf{Level numbering:} CS:APP's L1 is the top; Intel's and WeensyOS's L4 is. Off-by-direction indices map the wrong pages without crashing.
+    \item \textbf{Leaking on failure:} a half-built child (\texttt{fork} out of memory) must give back every page and page-table page. The lab checks: free-page count equal before and after $N \ge 100$ fork/exit cycles.
+    \item \textbf{Stale TLB entries:} after changing or removing a PTE, invalidate it (\texttt{invlpg}, or reload \texttt{CR3}), on every core that may cache it.
+    \item \textbf{Running WeensyOS natively on Windows:} it needs the CS~61 Linux toolchain and QEMU (Docker on WSL2, or a Linux VM).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls in user code}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{Assuming allocated memory is resident:} pages appear on first touch; timing the first pass of a loop measures page faults (\texttt{faults.c}).
+    \item \textbf{Testing \texttt{mmap} against \texttt{NULL}:} failure is \texttt{MAP\_FAILED}. \texttt{mmap} of length 0 fails; touching a mapped page wholly past end-of-file raises \texttt{SIGBUS}.
+    \item \textbf{\texttt{MAP\_PRIVATE} when you meant \texttt{MAP\_SHARED}:} writes go to a private copy and never reach the file (CS:APP HW 9.14, list L10, Q9). And the file must be opened \texttt{O\_RDWR} for a writable shared mapping.
+    \item \textbf{Expecting \texttt{mmap} to read the file at call time:} page faults do the I/O, later, one page at a time.
+    \item \textbf{Ignoring \texttt{errno} conventions:} the raw system call returns $-\text{errno}$; the libc wrapper returns $-1$ and sets \texttt{errno}. Check the form you actually called.
+    \item \textbf{Huge \texttt{fork}s are cheap, until they are not:} copy-on-write defers the copies; a child that writes everywhere pays them all, plus a fault per page.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Pitfall, observed: a variable changed by a fault handler}
+  \footnotesize Without \texttt{volatile} on \texttt{handled}, \texttt{restart.c} at \texttt{-O2} printed \texttt{after: BC, faults handled: 0} --- although the handler ran. The generated code (gcc 15.2 \texttt{-O2 -S -masm=intel}; lines elided, comments added):
+\begin{lstlisting}[basicstyle=\ttfamily\scriptsize]
+	mov	rax, QWORD PTR page[rip]
+	mov	r9d, DWORD PTR handled[rip]     # handled is read here ...
+	lea	rcx, .LC4[rip]
+	mov	BYTE PTR 100[rax], 66           # ... before the store that faults
+	movsx	edx, BYTE PTR 100[rax]
+	mov	BYTE PTR 101[rax], 67
+\end{lstlisting}
+  \begin{itemize}
+    \item To the compiler a store is just a store: it cannot call a function, so reading \texttt{handled} early is legal. The fault handler runs ``inside'' the store anyway.
+    \item \texttt{volatile} forces the read to happen where the source puts it; the fixed program prints \texttt{faults handled: 1}. Class 11's signal handlers have the same problem (\texttt{volatile sig\_atomic\_t}).
+  \end{itemize}
+  \vspace{1mm}
+  \textbf{Misconceptions.} ``A page fault is an error'' (most are routine). ``Virtual memory means swap'' (it means translation; swap is optional). ``\texttt{fork} copies the address space'' (it copies page tables). ``More RAM removes TLB misses'' (reach depends on entries $\times$ page size). ``The kernel is a process'' (it is code entered through exceptions).
+\end{frame}
+
+% ============================================================ IN-CLASS EXERCISES
+\section{In-class exercises}
+
+\begin{frame}{Exercise 1: classify the event}
+  For each event, give the exception class, whether it is synchronous, and where control goes afterwards (rule file, self-check 1):
+  \begin{enumerate}[(a)]
+    \item an integer divide by zero;
+    \item a timer interrupt;
+    \item a \texttt{read} system call;
+    \item a page fault on a valid, lazily mapped page;
+    \item a machine check.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Exercise 1 --- answer}
+  \begin{enumerate}[(a)]
+    \item \textbf{Fault} (exception 0), synchronous. Linux does not recover: the process gets \texttt{SIGFPE} (shell: ``Floating exception'').
+    \item \textbf{Interrupt}, asynchronous. Returns to the next instruction --- possibly in another process, if the scheduler switches.
+    \item \textbf{Trap}, synchronous and intentional. Returns to the instruction after \texttt{syscall}, with the result in \texttt{\%rax}.
+    \item \textbf{Fault} (exception 14), synchronous. The kernel maps the page and \emph{re-executes} the same instruction; the program does not notice.
+    \item \textbf{Abort} (exception 18). Never returns to the program.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Exercise 2: split a stack address}
+  Split the VA \texttt{0x00007ffd00001008} into its four page-table indices and offset (a self-check of the previous version of this deck).
+  \pause
+  \vspace{3mm}
+
+  \textbf{Answer} (checked with \texttt{calc.py}). The low 48 bits in groups of 9-9-9-9-12:
+  \[
+  \underbrace{011111111}_{255}\;\underbrace{111110100}_{500}\;\underbrace{000000000}_{0}\;\underbrace{000000001}_{1}\;\underbrace{000000001000}_{\texttt{0x008}}
+  \]
+  L4 = 255 (\texttt{0xff}), L3 = 500 (\texttt{0x1f4}), L2 = 0, L1 = 1, offset \texttt{0x008}.
+  \vspace{1mm}
+
+  \footnotesize L4 index 255 is the last slot of the user half (bit 47 $= 0$, bits 46--39 all 1): addresses just below $2^{47}$, where Linux puts the stack.
+\end{frame}
+
+\begin{frame}{Exercise 3: what do the page tables cost?}
+  x86-64, four levels, 4\,KiB tables. How much page-table memory is needed to map:
+  \begin{enumerate}[(a)]
+    \item a single 4\,KiB page, in an otherwise empty address space?
+    \item a contiguous 1\,GiB region aligned on a 1\,GiB boundary, with 4\,KiB pages?
+    \item the same 1\,GiB with 2\,MiB pages?
+  \end{enumerate}
+  And (d): what is the TLB reach of 1536 entries with 4\,KiB pages? With 2\,MiB pages?
+\end{frame}
+
+\begin{frame}{Exercise 3 --- answer}
+  \begin{enumerate}[(a)]
+    \item One table per level: $4 \times 4\,\text{KiB} = 16$\,KiB to map 4\,KiB.
+    \item The region is one L3 entry: 1 L4 $+$ 1 L3 $+$ 1 L2 table, and $2^{30}/2^{21} = 512$ L1 tables (each maps 2\,MiB). $515 \times 4\,\text{KiB} = 2060\,\text{KiB} \approx 2.01$\,MiB, about $0.2\%$ of the region.
+    \item The L2 entries map 2\,MiB pages directly (PS $= 1$): 3 tables, 12\,KiB.
+    \item $1536 \times 4\,\text{KiB} = 6$\,MiB; $1536 \times 2\,\text{MiB} = 3$\,GiB.
+  \end{enumerate}
+  \vspace{1mm}
+  \footnotesize All numbers from \texttt{calc.py}. Huge pages cut both costs: fewer table pages, a shorter walk, and 512 times the reach per TLB entry.
+\end{frame}
+
+\begin{frame}{Exercise 4: \texttt{MAP\_PRIVATE} instead of \texttt{MAP\_SHARED}}
+  \footnotesize CS:APP HW 9.14 (list L10, Q9): ``Given an input file \texttt{hello.txt} that consists of the string \texttt{Hello, world!\textbackslash n}, write a C program that uses \texttt{mmap} to change the contents of \texttt{hello.txt} to \texttt{Jello, world!\textbackslash n}.'' The list's solution maps with \texttt{PROT\_READ|PROT\_WRITE, MAP\_SHARED}, stores \texttt{p[0] = 'J'}, calls \texttt{msync}.
+  \vspace{1mm}
+
+  \normalsize Suppose you write \texttt{MAP\_PRIVATE} instead. What does \texttt{cat hello.txt} print afterwards, and what happened at the store?
+  \pause
+  \vspace{2mm}
+
+  \textbf{Answer.} \texttt{Hello, world!} --- unchanged. The private area's PTE is read-only; the store takes a protection fault, the kernel sees a private copy-on-write area, copies the page into a fresh frame for this process and restarts the store there. The page-cache page of the file is never modified, so neither \texttt{msync} nor \texttt{munmap} writes anything back.
+  \vspace{1mm}
+
+  \footnotesize (Reasoned from CS:APP \S9.8.1; the program needs Linux and was not run here: MinGW has no \texttt{<sys/mman.h>}.)
+\end{frame}
+
+% ============================================================ WRAP-UP
+\section{Wrap-up}
 
 \begin{frame}{Lab brief}
   \labbox{
     \textbf{Lab 10 --- \texttt{Labs/lab-10-kernel-virtual-memory/}}
     \begin{itemize}
-      \item CS 61 \textbf{Pset 3a WeensyOS} (kernel isolation, isolated address spaces, virtual page allocation, overlapping address spaces) and \textbf{Pset 3b Fork}. \url{https://cs61.seas.harvard.edu/site/2026/WeensyOS/}
+      \item CS 61 \textbf{Pset 3a WeensyOS} (kernel isolation, isolated address spaces, virtual page allocation, overlapping address spaces) and \textbf{Pset 3b Fork} (\texttt{fork} and \texttt{exit}). \url{https://cs61.seas.harvard.edu/site/2026/WeensyOS/}
       \item Alternative with a public schedule: Brown CSCI 0300 Lab 4 and Project 4 (same WeensyOS codebase).
-      \item Runs in QEMU inside the course Docker image (x86-64).
+      \item Runs in QEMU inside the CS 61 Docker image (WSL2 backend) or a Linux VM --- not natively on Windows.
+      \item For every page-table change, state which PTE bits you set and why (P, W, U). Explain in \texttt{RESULTS.md} how copy-on-write would change your \texttt{fork}.
     \end{itemize}
-    Measurable output: each phase's memory-viewer display matching the handout's expected picture, and the pset's checks passing; no process can read another's memory.
+    Measurable output: each phase meets the handout's acceptance behaviour with no kernel panic; \textbf{0 physical pages leaked} --- free-page count identical before and after $N \ge 100$ fork/exit cycles (record $N$).
   }
 \end{frame}
 
 \begin{frame}{Readings}
   \footnotesize
   \begin{itemize}
-    \reading{CS:APP 3e \S8.1 \emph{Exceptions}, \S8.2 \emph{Processes}, \S8.3 \emph{System Call Error Handling}}{main}
-    \reading{CS:APP 3e \S9.1--9.8 (addressing, VM as cache/management/protection, translation, Core i7/Linux, memory mapping)}{main}
-    \reading{Zhirkov, \emph{Low-Level Programming} ch.~4 \emph{Virtual Memory}, ch.~6 \emph{Interrupts and System Calls}}{x86-64 detail}
+    \reading{CS:APP 3e \S1.7; \S8.1 \emph{Exceptions}, \S8.2 \emph{Processes}, \S8.3 \emph{System Call Error Handling}}{main}
+    \reading{CS:APP 3e \S9.1--9.8 (\S9.6 \emph{Address Translation}, \S9.7 \emph{Case Study: The Intel Core i7/Linux Memory System}, \S9.8 \emph{Memory Mapping})}{main}
     \reading{Tanenbaum \& Bos, \emph{Modern Operating Systems} 4e ch.~3 \emph{Memory Management}}{OS view}
-    \reading{Kerrisk, TLPI ch.~49 \emph{Memory Mappings}, ch.~50 \emph{Virtual Memory Operations}}{\texttt{mmap}, \texttt{mprotect}}
     \reading{Love, \emph{Linux Kernel Development} 3e ch.~5 \emph{System Calls}, ch.~12 \emph{Memory Management}, ch.~15 \emph{The Process Address Space}}{Linux view}
+    \reading{Zhirkov, \emph{Low-Level Programming} ch.~4 \emph{Virtual Memory}, ch.~6 \emph{Interrupts and System Calls}}{x86-64 detail}
+    \reading{Kerrisk, TLPI ch.~49 \emph{Memory Mappings}, ch.~50 \emph{Virtual Memory Operations}}{\texttt{mmap}, \texttt{mprotect}}
     \reading{Stallings, \emph{Computer Organization and Architecture} 8e ch.~8 \emph{Operating System Support}}{hardware view}
+    \reading{Arpaci-Dusseau, \emph{Operating Systems: Three Easy Pieces}, virtualization chapters (free online)}{alternative}
   \end{itemize}
 \end{frame}
 
 \begin{frame}{Self-check questions}
+  \small
   \begin{enumerate}
     \item Why does a page fault return to the \emph{same} instruction while a \texttt{syscall} returns to the next one?
     \item Which register carries the fourth system-call argument on x86-64 Linux, and why not \texttt{\%rcx}?
-    \item Split \texttt{0x00007ffd00001008} into its four page-table indices and offset.
-    \item How much memory does a 4-level page table need to map a single 4\,KiB page? A contiguous 1\,GiB?
-    \item What is the TLB reach of 1536 entries with 4\,KiB pages? With 2\,MiB pages?
-    \item After \texttt{fork}, which PTEs change in the parent, and why?
-    \item Why can \texttt{close(fd)} follow \texttt{mmap} without breaking the mapping?
+    \item Split \texttt{0x00007f12\_3456\_789a} into its four page-table indices and offset.
+    \item Why does every level of the walk need the U bit for a user access to succeed?
+    \item How many memory references does a TLB miss cost in the worst case, and what caches help?
+    \item Walk through copy-on-write after \texttt{fork} when the child writes to a global variable. Which PTEs change in the parent at \texttt{fork}, and why?
+    \item Why does WeensyOS give each process its own page table, and what does switching \texttt{\%cr3} cost?
+    \item What is the difference between \texttt{MAP\_PRIVATE} and \texttt{MAP\_SHARED}? Why can \texttt{close(fd)} follow \texttt{mmap}?
   \end{enumerate}
 \end{frame}
 
 \begin{frame}{Summary}
   \begin{itemize}
-    \item Exceptions (interrupts, traps, faults, aborts) are the only doors into kernel mode.
+    \item Exceptions (interrupts, traps, faults, aborts) are the only doors into kernel mode; a fault re-executes, a trap and an interrupt continue.
     \item A system call is a trap: number and arguments in registers, $-\text{errno}$ back in \texttt{\%rax}.
-    \item The MMU translates every address through a per-process page table; x86-64 uses four 9-bit levels and a 12-bit offset.
-    \item The TLB caches translations; its reach, not just cache size, bounds random-access performance.
-    \item Page faults implement demand paging, copy-on-write \texttt{fork} and \texttt{mmap}ed files.
-    \item WeensyOS makes you build all of this in a few hundred lines of kernel code.
+    \item The MMU translates every address through a per-process page table; only the VPN is translated. Multi-level tables make table memory scale with use; x86-64 uses four 9-bit levels and a 12-bit offset, and permissions are the AND along the walk.
+    \item The TLB caches translations; its reach, not just cache size, bounds random-access performance. Huge pages multiply the reach.
+    \item Linux describes legal memory with areas; the fault handler reconciles areas and page tables: demand paging, demand-zero pages, copy-on-write \texttt{fork}, \texttt{mmap}ed files.
+    \item Measure it: fault counters and TLB-miss counters test your model of a program; time only with first-touch, page-size and layout threats controlled.
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Next class: processes, signals and the shell}
+  \begin{itemize}
+    \item The process API built on today's mechanisms: \texttt{fork} (copy-on-write), \texttt{execve} (delete areas, map new ones), \texttt{waitpid}, zombies.
+    \item File descriptors across \texttt{fork}; pipes, \texttt{dup2} and redirection.
+    \item Signals: how a fault the kernel cannot fix becomes \texttt{SIGSEGV}; handlers, async-signal safety, races with the main flow.
+    \item The program that uses all of it: the shell (CS 61 Pset 4, CMU Shell Lab).
+  \end{itemize}
+  \vspace{2mm}
+  \footnotesize Prepare: CS:APP 3e \S8.4--8.8 (the rest of chapter 8).
 \end{frame}
 
 \end{document}

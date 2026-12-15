@@ -2,7 +2,7 @@
 
 > **Class** - 11 (deck: Aula/class-11/class-11-processes-signals-shell.pdf; lab: Labs/lab-11-processes-signals-shell/)
 > **Main book** - CS:APP3e §8.4 *Process Control* – §8.8 (§8.5 *Signals*, §8.6 *Nonlocal Jumps*), §10.8 *Sharing Files*, §10.9 *I/O Redirection*, §12.1 *Concurrent Programming with Processes*, §12.2 (I/O multiplexing)
-> **Other refs** - Kerrisk *The Linux Programming Interface* Ch. 20–22 (signals), 24–28 (process creation, termination, monitoring children, program execution), 34 *Process Groups, Sessions, and Job Control*, 44 *Pipes and FIFOs*; Stevens & Rago *Advanced Programming in the UNIX Environment* 3e Ch. 7 *Process Environment*, Ch. 8 *Process Control*, Ch. 9 *Process Relationships*, Ch. 10 *Signals*; Tanenbaum & Bos *Modern Operating Systems* 4e §2.1 *Processes*
+> **Other refs** - Kerrisk *The Linux Programming Interface* Ch. 20–22 (signals), 24–28 (process creation, termination, monitoring children, program execution), 34 *Process Groups, Sessions, and Job Control*, 44 *Pipes and FIFOs*; Stevens & Rago *Advanced Programming in the UNIX Environment* 3e Ch. 7 *Process Environment*, Ch. 8 *Process Control*, Ch. 9 *Process Relationships*, Ch. 10 *Signals*; Tanenbaum & Bos *Modern Operating Systems* 4e §2.1 *Processes*; Arpaci-Dusseau *Operating Systems: Three Easy Pieces* Ch. 4 *The Abstraction: The Process*, Ch. 5 *Interlude: Process API*
 > **Model course** - Harvard CS 61 Unit 4 (Process control), Pset 4 Shell `sh61` (https://cs61.seas.harvard.edu/site/2026/Shell/), Section 7 (process control exercises); CMU 15-213 *Exceptional Control Flow* lectures (§8.1–8.8) and Shell Lab (`tsh`)
 
 ---

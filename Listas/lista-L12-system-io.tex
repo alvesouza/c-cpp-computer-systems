@@ -87,9 +87,9 @@
 
 {\footnotesize\sloppy\noindent\textbf{Instructions.} Twelve exercises on Unit 12 (\texttt{rules/12\_system-io.md},
 deck \texttt{Aula/class-12/class-12-system-io.tex}): Unix I/O and descriptors, short counts, \texttt{stdio} buffering,
-the page cache and durability, \texttt{mmap}, and single-slot caching. Eleven are real book exercises (CS:APP 3e, APUE
-3e, TLPI), reproduced verbatim from the PDFs, with whatever they refer to in a \emph{Referenced material} block; one
-(Question 11) is an original exercise, because no book on disk has an exercise on io61-style slot caches. CS:APP code
+the page cache and durability, \texttt{mmap}, and logical versus physical I/O. All twelve are real book exercises
+(CS:APP 3e, APUE 3e, TLPI, Gregg's \emph{Systems Performance} 2e), reproduced verbatim from the PDFs, with whatever they
+refer to in a \emph{Referenced material} block. CS:APP code
 uses the book's wrappers (\texttt{Open}, \texttt{Read}, \ldots), which call the Unix function and exit on error.
 \texttt{Listas/check/L12-check.py} reproduces every number in the solutions and compiles and runs every program that
 MinGW can build (sources in \texttt{Listas/check/L12/}); runs were made with MSYS2 MinGW-w64 gcc 15 on Windows, whose C
@@ -454,62 +454,65 @@ approach, plus the empty-file case, 64-bit sizes and a short-write loop. \emph{N
 \end{sol}
 
 % ---------------------------------------------------------------- Q11
-\questao{Reading a file backwards through a single slot}
-\origem{original exercise on single-slot caches and access patterns, built on \texttt{rules/12\_system-io.md}
-(``Single-slot cache'', ``Access patterns'', self-check questions 3--4) and the deck
-\texttt{Aula/class-12/class-12-system-io.tex} (frames ``Designing a single-slot cache'', ``Seeks and access
-patterns''). No book on disk has an exercise on this topic.}
+\questao{Logical versus physical I/O: \texttt{fsync}, \texttt{mmap}, inflation, deflation and copy-on-write (Gregg Exercise 8.9.3)}
+\fonte{Gregg, \textit{Systems Performance: Enterprise and the Cloud}, 2nd ed.\ (2020), Ch.~8 \textit{File Systems},
+\S8.9 Exercises, Exercise 3, printed p.~420 [PDF p.~459]; no answers given in the book.}
 
-A program reads a file of $S = 10{,}000$ bytes backwards, one byte at a time (positions $9999, 9998, \ldots, 0$), through
-a single-slot read cache with $\mathrm{SLOT} = 4096$ bytes. The slot holds file bytes $[\mathit{tag}, \mathit{end})$.
-On a miss at position $p$ (that is, $p \notin [\mathit{tag}, \mathit{end})$) the cache seeks and issues one \texttt{read}
-for bytes $[t, \min(t + \mathrm{SLOT}, S))$, where the refill policy chooses $t$:
-\begin{enumerate}[label=(\Alph*)]
-  \item $t = p$ (the policy that suits forward reading);
-  \item $t = \max(0,\ p - \mathrm{SLOT} + 1)$ ($p$ becomes the last byte of the slot);
-  \item $t = \lfloor p / \mathrm{SLOT} \rfloor \cdot \mathrm{SLOT}$ (aligned).
-\end{enumerate}
-\begin{enumerate}[label=(\alph*)]
-  \item For each policy, give the number of refills (\texttt{read} calls), the number of bytes transferred from the
-  kernel, and the number of 4\,KiB page-cache pages the refills touch (a refill touches every page its byte range
-  overlaps, pages being aligned at multiples of 4096).
-  \item Which policy would you implement, and why?
-  \item Give the number of refills under policy (C) for a file of $S$ bytes read backwards, and under policy (A) for the
-  same file read forwards from position 0.
-  \item State the invariants of the slot that every operation must keep.
-\end{enumerate}
+3. Answer the following deeper questions:
+\begin{itemize}[topsep=1pt]
+  \item Describe the advantages of using \texttt{fsync(2)} over \texttt{O\_SYNC}.
+  \item Describe the pros and cons of \texttt{mmap(2)} over \texttt{read(2)}/\texttt{write(2)}.
+  \item Describe reasons why logical I/O becomes inflated by the time it becomes physical I/O.
+  \item Describe reasons why logical I/O becomes deflated by the time it becomes physical I/O.
+  \item Explain how file system copy-on-write can improve performance.
+\end{itemize}
 \resolespaco
 \begin{sol}
 \begin{notacao}
-  \item $S=10{,}000$: file size; $\mathrm{SLOT}=4096$: slot size; $[\mathit{tag},\mathit{end})$: file range in the slot;
-  $p$: position of the next byte read.
+  \item Logical I/O: the requests an application makes to the file system (\texttt{read}, \texttt{write}, page faults
+  on a mapping). Physical I/O: the requests the file system issues to the disk (Gregg \S8.3.12).
 \end{notacao}
-\passo{1 (policy A)}{After a refill at $p$ the slot is $[p, \ldots)$; the next access $p-1 < \mathit{tag}$ misses again.
-So all $10{,}000$ accesses miss. Bytes: $\sum_{p=0}^{9999}\min(4096, 10000-p)$. For $p \le 5904$ (5905 values) each
-read is 4096 bytes; for $p = 5905,\ldots,9999$ it is $4095, \ldots, 1$ bytes. Total
-$5905\cdot 4096 + \tfrac{4095\cdot 4096}{2} = 24{,}186{,}880 + 8{,}386{,}560 = 32{,}573{,}440$ bytes, about 3257 times
-the file. The refills touch 18,190 pages.}
-\passo{2 (policy B)}{Miss at 9999: slot $[5904, 10000)$. Miss at 5903: $[1808, 5904)$. Miss at 1807: $t=0$, slot
-$[0, 4096)$. Three refills of 4096 bytes: 12,288 bytes, of which bytes $1808$--$4095$ (2288 bytes) are read twice.
-Pages: $[5904,10000)$ overlaps pages 1--2, $[1808,5904)$ pages 0--1, $[0,4096)$ page 0: 5 page touches.}
-\passo{3 (policy C)}{Miss at 9999: $t = 8192$, slot $[8192, 10000)$ (1808 bytes). Miss at 8191: $[4096, 8192)$. Miss at
-4095: $[0, 4096)$. Three refills, $1808 + 4096 + 4096 = 10{,}000$ bytes (each byte once), one page per refill: 3.}
-\passo{4 (choice)}{Policy C. It ties B on system calls and beats it on bytes copied and pages touched, because its reads
-coincide with page-cache pages (and file-system blocks); it also serves forward, backward and strided access alike, since
-the tag depends only on $p$. Policy A is a disaster for reverse access: one system call per byte.}
-\passo{5 (general counts)}{Policy C backwards: one refill per aligned block that holds a byte of the file,
-$\lceil S/\mathrm{SLOT}\rceil$. Policy A forwards from 0: the refills happen at $0, \mathrm{SLOT}, 2\,\mathrm{SLOT},
-\ldots$, which are already aligned, so also $\lceil S/\mathrm{SLOT}\rceil$. For $S = 10{,}000$: 3 in both cases.}
-\passo{6 (invariants)}{$\mathit{tag} \le \mathit{pos} \le \mathit{end}$ whenever the slot is valid;
-$\mathit{end} - \mathit{tag} \le \mathrm{SLOT}$; the slot bytes equal the file bytes $[\mathit{tag}, \mathit{end})$ (for a
-write slot: the file will equal them after the flush); under C, $\mathit{tag}$ is a multiple of $\mathrm{SLOT}$. A seek
-outside the slot (and close) must first flush a dirty write slot, then invalidate or refill.}
-
-\textbf{Answer.} (a) A: 10,000 refills, 32,573,440 bytes, 18,190 pages; B: 3 refills, 12,288 bytes, 5 pages;
-C: 3 refills, 10,000 bytes, 3 pages. (b) C, the aligned tag. (c) $\lceil S/\mathrm{SLOT}\rceil$ in both cases (3 here).
-(d) As in Step 6. \texttt{L12-check.py} simulates the three policies and asserts every number in (a) and (c).
-\refbib{\texttt{rules/12\_system-io.md}, ``Single-slot cache'', ``Access patterns''; CS 61 Pset 5 \texttt{io61}; deck
-frames ``Reading through the slot'' and ``Seeks and access patterns''.}
+\passo{1 (\texttt{fsync} over \texttt{O\_SYNC})}{\texttt{O\_SYNC} makes \emph{every} \texttt{write} synchronous: each
+call waits for its data (and the metadata needed to read it) to reach stable storage, so a program that writes in many
+small pieces pays one device round trip per call. With ordinary buffered writes plus one \texttt{fsync} at the point
+where durability is actually needed (end of a transaction, before acknowledging a client), the kernel can coalesce the
+writes in the page cache and issue few large, ordered device writes, then wait once. The application also chooses
+\emph{when} to pay: group commit (one \texttt{fsync} for many transactions) is impossible with \texttt{O\_SYNC}.
+(\texttt{fdatasync} skips non-essential metadata such as timestamps and is cheaper still.)}
+\passo{2 (\texttt{mmap} versus \texttt{read}/\texttt{write})}{Pros: no copy between the page cache and a user buffer
+(the process reads the cached pages directly); no system call per access once the pages are mapped, so random access
+to a large file is cheap; several processes can share one copy; the kernel does read-ahead on sequential faults.
+Cons: the cost moves to page faults (a minor fault per page first touched, a major one if the page is not cached) and
+TLB misses, and setting up and tearing down mappings (with TLB shootdowns on multicore) is not free, so for a single
+sequential pass with a reasonably sized buffer \texttt{read} is often as fast or faster; errors arrive as
+\texttt{SIGBUS} instead of a return code; the file size cannot change through the mapping; durability needs
+\texttt{msync}; on 32-bit systems the address space limits the mapped size.}
+\passo{3 (inflation: physical $>$ logical)}{Metadata I/O (inodes, directories, allocation bitmaps) issued on behalf of a
+data request; journaling (data or metadata written twice: journal then home location); file-system block size
+larger than the request (a 1-byte write becomes a read-modify-write of a 4 KiB block, Gregg's
+``record size''); RAID and mirroring (a write goes to several disks, RAID-5/6 parity reads and writes); read-ahead that
+fetches blocks the application never uses; copy-on-write file systems writing new copies of the indirect blocks up to
+the root; and other software (backups, scrubbing) sharing the device.}
+\passo{4 (deflation: physical $<$ logical)}{Caching: reads served by the page cache never reach the disk (this is
+what CS~61's single-slot \texttt{io61} cache and \texttt{stdio} do one level higher, in user space); write-back
+buffering: repeated writes to the same block in the cache are written once, and short-lived files deleted before
+the flush cost no disk I/O at all; write coalescing and I/O merging: many small sequential writes become one large
+request; read-ahead turning many small logical reads into few large physical ones; compression in the file system.}
+\passo{5 (copy-on-write file systems)}{A COW file system (ZFS, btrfs) never overwrites live blocks: modified blocks go to
+new locations. That lets it turn random logical writes into large sequential physical writes (it chooses where the new
+blocks go and can batch a whole transaction group), it needs no journal (the tree is switched atomically at the root,
+so there is no double write), and snapshots and clones become nearly free (keep the old root). The price is
+fragmentation of files that were laid out sequentially and later rewritten randomly, which can slow later sequential
+reads.}
+\par\textbf{Answer.} (1) \texttt{fsync} lets the kernel batch and order writes and lets the application pay for
+durability once, where it matters; \texttt{O\_SYNC} pays on every write. (2) \texttt{mmap}: no copy and no per-access
+system call, shared pages; but faults, TLB costs, \texttt{SIGBUS} errors, fixed size. (3) Inflation: metadata,
+journaling, block-size rounding (read-modify-write), RAID, unused read-ahead. (4) Deflation: cache hits, write-back
+absorption of overwrites and deleted files, coalescing, read-ahead batching, compression. (5) COW writes sequentially,
+avoids journal double writes and makes snapshots cheap, at the cost of fragmentation.
+\refbib{\texttt{rules/12\_system-io.md}, ``Buffering'', ``Page cache'', ``\texttt{mmap}'', ``Durability''; Gregg 2e
+\S8.3.7 (synchronous writes), \S8.3.10 (memory-mapped files), \S8.3.12 (logical vs.\ physical I/O), \S8.4.4; TLPI Ch.~13 (\texttt{fsync}, \texttt{O\_SYNC}), Ch.~49;
+deck frames on the page cache and \texttt{mmap}.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q12

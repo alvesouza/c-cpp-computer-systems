@@ -90,11 +90,12 @@
 
 {\footnotesize\noindent\textbf{Instructions.} Eleven exercises on Unit 15 (\texttt{rules/15\_memory-model-atomics.md},
 deck \texttt{Aula/class-15/class-15-memory-model-atomics.tex}): coherence (MSI/MESI) and its cost, false sharing,
-spinlocks, consistency models (SC, TSO, PSO), the C++ memory orders, lock-free stacks and ABA, and work/span.
-Seven are real book exercises (H\&P 6e ch.~5, MOS 4e ch.~8), reproduced verbatim from the PDFs; whatever a statement
-refers to (a figure, an earlier exercise, a listing) follows it in a \emph{Referenced material} block. Williams'
-\textit{C++ Concurrency in Action} (1st ed.), the unit's main book, has no exercise sets, so Questions 8--11 (C++
-memory orders, Peterson's algorithm on x86, ABA, work/span) are original and marked as such. \texttt{Listas/check/L15-check.py}
+spinlocks, consistency models (SC, TSO, PSO), the C++ memory orders, store buffering, lock-free stacks and ABA, and work/span.
+All eleven are real book exercises (H\&P 6e ch.~5, MOS 4e ch.~8; Herlihy et al., \emph{The Art of Multiprocessor
+Programming} 2nd ed., ch.~10, 11, 16; McKenney's \emph{perfbook}, ch.~15), reproduced verbatim from the books;
+whatever a statement refers to (a figure, an earlier exercise, a listing) follows it in a \emph{Referenced material}
+block. Williams' \textit{C++ Concurrency in Action} (2nd ed.), the unit's main book, has no exercise sets; Herlihy et
+al.'s exercises use Java, and the solutions translate them to C++ atomics. \texttt{Listas/check/L15-check.py}
 reproduces every number in the solutions; every complete program is in \texttt{Listas/check/L15/} and was compiled and run
 on this machine (\machine) with \texttt{run.ps1}. Counts of rare interleavings and timings differ from run to run; the
 solutions quote the runs actually observed. Difficulty: Questions 1--3 basic, 4--6 and 8--9 and 11 medium, 7 and 10
@@ -478,227 +479,374 @@ cache line''.}
 \end{sol}
 
 % =============================================================================
-\bloco{2}{The C++ memory model, lock-free code and parallel work}{original \,\textbullet\, Questions 8--11}
+\bloco{2}{The memory model, lock-free code and parallel work}{Herlihy et al.\ ch.~10, 11, 16; McKenney ch.~15 \,\textbullet\, Questions 8--11}
 
 % ---------------------------------------------------------------- Q8
-\questao{Message passing: a happens-before argument}
-\origem{original exercise on release/acquire synchronization, built on \texttt{rules/15\_memory-model-atomics.md}
-(``C/C++ model'', ``Cost on x86'', first code pattern, self-check 2--4), deck frames ``Message passing with
-release/acquire'' and ``\texttt{memory\_order}: guarantees and machine code'', and Williams, \textit{C++ Concurrency in
-Action} 1st ed., \S5.3 (synchronizing operations and enforcing ordering).}
+\questao{Does a two-thread queue need a memory barrier? (Herlihy et al.\ Exercise 10.2)}
+\fonte{Herlihy, Shavit, Luchangco and Spear, \textit{The Art of Multiprocessor Programming}, 2nd ed.\ (2020), Ch.~10 \textit{Queues, memory management, and the ABA problem}, \S10.9, Exercise 10.2, printed
+p.~248 (epub on disk: page numbers from its page markers, no PDF pages); no answer given in the book.}
 
-\begin{lstlisting}
-int data = 0;
-std::atomic<bool> ready{false};
-
-void producer() { data = 42; ready.store(true, std::memory_order_release); }
-void consumer() {
-    while (!ready.load(std::memory_order_acquire)) { /* spin */ }
-    assert(data == 42);
+Consider the queue presented in Fig.~10.21, a variant of the simple lock-free queue for a single enqueuer and a single
+dequeuer described in Chapter 3. This queue is blocking; that is, removing an item from an empty queue, or adding an
+item to a full one, causes the threads to spin. Surprisingly, this queue requires only loads and stores and not a more
+powerful read--modify--write synchronization operation.
+\begin{lstlisting}[language=Java,numbers=left,numberstyle=\tiny]
+class TwoThreadLockFreeQueue<T> {
+  int head = 0, tail = 0;
+  T[] items;
+  public TwoThreadLockFreeQueue(int capacity) {
+    head = 0; tail = 0;
+    items = (T[]) new Object[capacity];
+  }
+  public void enq(T x) {
+    while (tail - head == items.length) {};
+    items[tail % items.length] = x;
+    tail++;
+  }
+  public Object deq() {
+    while (tail - head == 0) {};
+    Object x = items[head % items.length];
+    head++;
+    return x;
+  }
 }
 \end{lstlisting}
-\begin{enumerate}[label=\alph*.]
-  \item Prove that the assertion cannot fail, naming each relation you use (sequenced-before, synchronizes-with,
-  happens-before).
-  \item The store is changed to \texttt{memory\_order\_relaxed} (the load stays acquire). What does the C++ standard now
-  say about the program? What can go wrong on an AArch64 machine, and what can the compiler do on any machine?
-  \item What instructions does gcc emit for the release store and the acquire load on x86-64? Why does a test on x86 not
-  reveal the bug of part b?
-  \item \texttt{check/L15/message\_passing.cpp} makes \texttt{data} atomic too (so the test itself has no data race):
-  the producer stores \texttt{data = i} then \texttt{flag = i} for $i=1,\dots,2\times10^7$; the consumer loads
-  \texttt{flag}, then \texttt{data}, and counts \texttt{data < flag}. Which memory orders make that count necessarily 0?
-  Predict the counts on x86 for relaxed and for release/acquire.
-\end{enumerate}
+\textit{Figure 10.21 A lock-free FIFO queue with blocking semantics for a single enqueuer and single dequeuer. The
+queue is implemented in an array. Initially the \texttt{head} and \texttt{tail} fields are equal and the queue is
+empty. If the \texttt{head} and \texttt{tail} differ by \texttt{capacity}, then the queue is full. The \texttt{enq}()
+method reads the \texttt{head} field, and if the queue is full, it repeatedly checks the \texttt{head} until the queue
+is no longer full. It then stores the object in the array, and increments the \texttt{tail} field. The \texttt{deq}()
+method works in a symmetric way.}
+
+Does the queue implementation, however, require the use of a memory barrier? If so, where in the code is such a
+barrier needed and why? If not, explain why not.
+\begin{refmaterial}\textit{The queue of Chapter 3 (Fig.~3.3, p.~51): ``A single-enqueuer/single-dequeuer FIFO queue.
+The structure is identical to that of the lock-based FIFO queue, except that there is no need for the lock to
+coordinate access.''}
+\begin{lstlisting}[language=Java,numbers=left,numberstyle=\tiny]
+class WaitFreeQueue<T> {
+  int head = 0, tail = 0;
+  T[] items;
+  public WaitFreeQueue(int capacity) {
+    items = (T[]) new Object[capacity];
+  }
+  public void enq(T x) throws FullException {
+    if (tail - head == items.length)
+      throw new FullException();
+    items[tail % items.length] = x;
+    tail++;
+  }
+  public T deq() throws EmptyException {
+    if (tail - head == 0)
+      throw new EmptyException();
+    T x = items[head % items.length];
+    head++;
+    return x;
+  }
+}
+\end{lstlisting}
+\end{refmaterial}
 \resolespaco
 \begin{sol}
-\passo{a}{(1) \texttt{data = 42} is sequenced-before the release store in the producer (same thread, program order).
-(2) The consumer's acquire load that exits the loop reads \texttt{true}, the value written by that release store, so the
-store synchronizes-with that load. (3) The load is sequenced-before \texttt{assert(data == 42)}. Happens-before is
-transitive through these: \texttt{data = 42} happens-before the read of \texttt{data}. So the read sees 42 (or a later
-write; there is none), and the two accesses to \texttt{data} are not a data race.}
-\passo{b}{A relaxed store does not synchronize with anything: there is no happens-before between \texttt{data = 42} and
-the read, the two non-atomic accesses conflict, so the program has a \textbf{data race: undefined behaviour}. On AArch64
-a relaxed store is a plain \texttt{str}, which may become visible before the earlier store to \texttt{data}; the consumer
-can see \texttt{ready == true} and \texttt{data == 0}. On any machine the compiler may move \texttt{data = 42} after the
-relaxed store (or sink it out of a loop), since nothing orders them.}
-\passo{c}{Both are plain \texttt{mov}: x86-TSO already keeps stores in order and loads in order, so release and acquire
-need only stop the \emph{compiler} from reordering. That is why the relaxed version also ``works'' on x86 in practice:
-the hardware never shows the reordering, and the bug stays latent until the code runs on ARM or the compiler moves the
-store.}
-\passo{d}{Release on the \texttt{flag} store plus acquire on the \texttt{flag} load: the consumer that reads
-\texttt{flag} $=f$ then happens-after \texttt{data = f}, so it reads \texttt{data} $\ge f$. With relaxed, \texttt{data
-< flag} is allowed. On x86 both versions compile to the same \texttt{mov}s (unless the compiler reorders the relaxed
-stores, which it has no reason to here), so both counts should be 0. Observed (two runs): relaxed 0, release/acquire 0.
-The 0 for relaxed is the x86 hardware, not a guarantee of the C++ program.}
-
-\textbf{Answer.} a: sb + sw + sb $\Rightarrow$ hb. b: data race, UB; stale \texttt{data} on ARM; compiler reordering
-anywhere. c: \texttt{mov}/\texttt{mov}; TSO hides it. d: release/acquire; 0 and 0 observed on x86.
-\refbib{rules/15 ``C/C++ model'', ``Common pitfalls''; Williams 1e \S5.3.}
+\passo{1 (the two hand-offs)}{Each index has a single writer: only \texttt{enq} writes \texttt{tail}, only \texttt{deq}
+writes \texttt{head}; that is why loads and stores suffice and no CAS is needed. But each increment \emph{publishes}
+something: \texttt{tail++} (line 11) tells the dequeuer ``slot \texttt{tail} holds an item'', and \texttt{head++} (line
+16) tells the enqueuer ``slot \texttt{head} may be overwritten''. These are message-passing patterns, and they are
+correct only if the reader of the index also sees the data the index announces.}
+\passo{2 (where the barriers go)}{Yes, barriers are needed (as written, with plain \texttt{int} fields, the code is
+also a data race in Java and in C++). (a) In \texttt{enq}, between the slot write (line 10) and \texttt{tail++} (line
+11): a store--store barrier, i.e.\ a \emph{release} store of \texttt{tail}; otherwise the dequeuer can see the new
+\texttt{tail} before the item and read a stale or null slot. (b) In \texttt{deq}, between reading \texttt{tail} in the
+spin (line 14) and reading the slot (line 15): a load--load barrier, i.e.\ an \emph{acquire} load of \texttt{tail}.
+(c) Symmetrically, \texttt{deq} must finish reading the slot (line 15) before publishing \texttt{head++} (line 16), a
+release store of \texttt{head}, and \texttt{enq} must read \texttt{head} with acquire before overwriting the slot;
+otherwise the enqueuer can overwrite an item the dequeuer has not read yet. (d) The compiler needs the same
+information: without it, it may hoist the loads of \texttt{head}/\texttt{tail} out of the spin loops (an infinite
+loop) or reorder the slot access with the index update.}
+\passo{3 (in Java and in C++)}{Declaring \texttt{head} and \texttt{tail} \texttt{volatile} in Java gives exactly these
+orderings (a volatile write is a release, a volatile read an acquire, and the loop rereads them). In C++ they become
+\texttt{std::atomic<long>}; the owner's own index can be loaded relaxed, the other side's index is loaded with
+\texttt{acquire} and each index is stored with \texttt{release}. On x86-64 every one of these is a plain \texttt{mov}
+(TSO keeps stores in order and loads in order), so the ``barriers'' cost nothing there but compiler ordering; on
+ARM they become \texttt{stlr}/\texttt{ldar}. No full (store--load) fence is needed: no thread stores and then must
+read another thread's store in that order, unlike Peterson's algorithm (Question 9).}
+\passo{4 (test)}{\texttt{check/L15/spsc\_queue.cpp} implements Fig.~10.21 this way and moves $10^7$ items through a
+1024-slot ring between two threads; observed: \texttt{items = 10000000, out of order or wrong = 0}. The companion
+\texttt{message\_passing.cpp} (one flag, one datum) observed 0 stale reads with relaxed \emph{and} with
+release/acquire: on x86 a test cannot expose a missing release/acquire; the argument above must.}
+\par\textbf{Answer.} Yes. The increments of \texttt{tail} and \texttt{head} publish data, so each must be a release
+store (store--store barrier after writing, resp.\ reading, the slot) and the other thread must read it with an acquire
+load (load--load barrier before touching the slot); in Java, make \texttt{head} and \texttt{tail} \texttt{volatile}.
+No read--modify--write and no full fence are needed.
+\refbib{\texttt{rules/15\_memory-model-atomics.md}, ``C/C++ model'' (release/acquire, message passing), ``Cost on
+x86''; Herlihy et al.\ 2e \S3.8 and App.~B (memory barriers); Williams 2e \S5.3.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q9
-\questao{Peterson's algorithm on a store-buffer machine}
-\origem{original exercise on store-buffering and \texttt{seq\_cst}, built on MOS 4e \S2.3.3, Fig.~2-24
-(p.~125 [PDF p.~156]), \texttt{rules/15\_memory-model-atomics.md} (``x86-TSO'', ``C/C++ model'': \texttt{seq\_cst} is needed
-for Dekker/Peterson, store-buffering litmus pattern), and deck frames ``Sequential consistency, and how x86 breaks it''
-and ``\texttt{seq\_cst} fixes the litmus test''.}
+\questao{Can the compiler reorder the store-buffering test? (McKenney Quick Quiz 15.4)}
+\fonte{McKenney (ed.), \textit{Is Parallel Programming Hard, And, If So, What Can You Do About It?} (perfbook, release
+v2025.12.18a), Ch.~15 \textit{Advanced Synchronization: Memory Ordering}, \S15.2, Quick Quiz 15.4, printed p.~331 [PDF
+p.~343]; answer in the book, Appendix~E, printed p.~572 [PDF p.~584].}
+The compiler can also reorder Thread \texttt{P0()}'s and Thread \texttt{P1()}'s memory accesses in Listing 15.1,
+right?
+\begin{refmaterial}\textit{Listing 15.1: Memory Misordering: Store-Buffering Litmus Test}
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+C C-SB+o-o+o-o
 
-MOS presents Peterson's solution in ANSI C (Figure 2-24, reproduced as printed, including the stray semicolon after the
-first function header):
-\begin{lstlisting}[language=C]
-#define FALSE 0
-#define TRUE  1
-#define N     2                         /* number of processes */
+{}
 
-int turn;                               /* whose turn is it? */
-int interested[N];                      /* all values initially 0 (FALSE) */
-
-void enter_region(int process);         /* process is 0 or 1 */
+P0(int *x0, int *x1)
 {
-    int other;                          /* number of the other process */
+  int r2;
 
-    other = 1 - process;                /* the opposite of process */
-    interested[process] = TRUE;         /* show that you are interested */
-    turn = process;                     /* set flag */
-    while (turn == process && interested[other] == TRUE) /* null statement */ ;
+  WRITE_ONCE(*x0, 2);
+  r2 = READ_ONCE(*x1);
 }
 
-void leave_region(int process)          /* process: who is leaving */
+P1(int *x0, int *x1)
 {
-    interested[process] = FALSE;        /* indicate departure from critical region */
+  int r2;
+
+  WRITE_ONCE(*x1, 2);
+  r2 = READ_ONCE(*x0);
 }
+
+exists (1:r2=0 /\ 0:r2=0)
 \end{lstlisting}
-\begin{enumerate}[label=\alph*.]
-  \item MOS argues the algorithm is correct. Which memory model does that argument assume? Give an execution on an x86-TSO
-  machine (each core with a FIFO store buffer, loads may read their own buffered stores) in which both processes are in
-  their critical regions at once.
-  \item Rewrite the shared variables as \texttt{std::atomic}. Which memory orders make the algorithm correct? Is
-  ``release stores, acquire loads'' enough? Why?
-  \item \texttt{check/L15/peterson.cpp} runs two threads through \texttt{enter\_region}/\texttt{leave\_region}
-  $2\times10^6$ times each and counts the times a thread finds the other already inside. Predict the counts for
-  relaxed, release/acquire and \texttt{seq\_cst}, and say what instruction makes the difference on x86.
-\end{enumerate}
+(Note added in this list, not part of the quiz: \texttt{x0} and \texttt{x1} start at 0; the \texttt{exists} clause asks whether both threads can end with
+\texttt{r2 = 0}. The text that follows the listing reports that \texttt{litmus7} observed this outcome 314 times in
+100{,}000{,}000 trials on an x86 laptop.)
+\end{refmaterial}
 \resolespaco
 \begin{sol}
-\passo{a}{The argument assumes sequential consistency: when process 0 reads \texttt{interested[1]}, any earlier store by
-process 1 is visible. Under TSO: P0 puts \texttt{interested[0]=TRUE} and \texttt{turn=0} in its store buffer; P1 puts
-\texttt{interested[1]=TRUE} and \texttt{turn=1} in its own. P0 reads \texttt{turn}: its own buffered 0, so
-\texttt{turn == process}; it reads \texttt{interested[1]} from memory: still FALSE; the loop exits. P1 symmetrically
-reads its own \texttt{turn}$=1$ and \texttt{interested[0]} $=$ FALSE from memory, and exits. Both are inside; only
-afterwards do the buffers drain. It is the store-buffering litmus test: each process's load passes its own earlier
-store.}
-\passo{b}{Every store and load must be \texttt{seq\_cst} (or: \texttt{seq\_cst} fence between the stores and the loads
-in \texttt{enter\_region}). Release/acquire is not enough: release orders a store after \emph{earlier} accesses and
-acquire orders a load before \emph{later} ones, but nothing orders a store before a \emph{later} load. Only
-\texttt{seq\_cst} puts all these operations in one total order consistent with program order, which forbids both loads
-reading the old values.}
-\passo{c}{Prediction: violations possible for relaxed and for release/acquire (on x86 both compile to plain
-\texttt{mov} stores, which sit in the store buffer), none for \texttt{seq\_cst}. Observed in three runs:
-relaxed 4, 3, 14; release/acquire 18, 3, 22; \texttt{seq\_cst} 0, 0, 0. The \texttt{-S} output shows the
-\texttt{seq\_cst} stores compiled to \texttt{xchg} (an implicitly locked instruction that drains the store buffer); the
-others are \texttt{mov}. Violations are rare (a few per $4\times10^6$ entries) because the window is a few cycles wide:
-a test that runs once, or on few iterations, would pass.}
-
-\textbf{Answer.} a: SC; the execution above. b: \texttt{seq\_cst} (release/acquire cannot order store$\to$load). c: a
-handful of violations for relaxed and release/acquire, 0 for \texttt{seq\_cst} (\texttt{xchg}).
-\refbib{rules/15 self-check 1; MOS \S2.3.3; Williams 1e \S5.3.3 (memory ordering for atomic operations).}
+\passo{1 (the compiler's freedom)}{For plain C accesses, yes: the store to \texttt{*x0} and the load from \texttt{*x1}
+touch different objects and nothing orders them, so the compiler may issue the load first (to start a cache miss
+early, or after inlining and scheduling). That alone produces \texttt{r2 = 0} in both threads.}
+\passo{2 (why not here)}{In Listing 15.1 the accesses are \texttt{WRITE\_ONCE()} and \texttt{READ\_ONCE()}, which are
+\texttt{volatile} accesses: the compiler must emit each exactly once and may not reorder volatile accesses with each
+other, so the compiler does \emph{not} reorder this test. This is the book's answer (Appendix~E): in general
+compilers reorder more aggressively than CPUs, but the volatile accesses prevent it here.}
+\passo{3 (the outcome still happens)}{The \texttt{exists} clause can still be satisfied, by the \emph{hardware}: each
+CPU's store sits in its store buffer while its later load reads the other variable from cache, so both loads return
+0. Even x86-TSO allows exactly this store$\to$load reordering. Preventing it needs a full barrier between the store
+and the load in each thread (\texttt{smp\_mb()}, \texttt{mfence}, a locked instruction); in C++, \texttt{seq\_cst}
+stores and loads (or \texttt{atomic\_thread\_fence(seq\_cst)}). Release/acquire is not enough, because it never orders
+a store before a \emph{later} load.}
+\passo{4 (the same pattern in Peterson's algorithm)}{Peterson's \texttt{enter\_region} (MOS Fig.~2-24) stores its own
+\texttt{interested} flag and \texttt{turn}, then loads the other's flag: a store-buffering shape. \texttt{check/L15/peterson.cpp}
+($2\times10^6$ entries per thread, g++ 15.2 \texttt{-O2}, x86-64) observed: relaxed 4, release/acquire 2, \texttt{seq\_cst}
+0 mutual-exclusion violations (earlier runs: 4/3/14, 18/3/22, 0/0/0); the \texttt{seq\_cst} stores compile to
+\texttt{xchg}, which drains the store buffer.}
+\par\textbf{Answer.} In general yes, but not in Listing 15.1: \texttt{READ\_ONCE()}/\texttt{WRITE\_ONCE()} are volatile
+accesses, which the compiler may not reorder (nor do much else with). The counter-intuitive outcome comes from the
+CPU's store buffers, and only a full barrier (or \texttt{seq\_cst} in C/C++) in both threads forbids it.
+\refbib{\texttt{rules/15\_memory-model-atomics.md}, ``x86-TSO'' (store buffer), ``C/C++ model'' (\texttt{seq\_cst} for
+Dekker/Peterson); perfbook \S15.2--15.4; MOS \S2.3.3; deck frames on the store-buffering litmus test.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q10
-\questao{ABA in a lock-free stack}
-\origem{original exercise on CAS and the ABA problem, built on \texttt{rules/15\_memory-model-atomics.md}
-(``Lock-free'', self-check 6), deck frames ``Compare-and-swap and a lock-free push'' and ``Pop and the ABA problem'', and
-Williams, \textit{C++ Concurrency in Action} 1st ed., ch.~7 (lock-free stack, memory reclamation).}
+\questao{A lock-free stack without a garbage collector (Herlihy et al.\ Exercise 11.3)}
+\fonte{Herlihy, Shavit, Luchangco and Spear, \textit{The Art of Multiprocessor Programming}, 2nd ed.\ (2020), Ch.~11 \textit{Stacks and elimination}, \S11.6, Exercise 11.3, printed p.~261 (epub on disk: page
+numbers from its page markers); no answer given in the book.}
+Modify the unbounded lock-free stack of Section 11.2 to work in the absence of a garbage collector. Create a
+thread-local pool of preallocated nodes and recycle them. To avoid the ABA problem, consider using the
+\texttt{AtomicStampedReference<T>} class from \texttt{java.util.concurrent.atomic} (see Pragma 10.6.1), which
+encapsulates both a reference and an integer \emph{stamp}.
+\begin{refmaterial}\textit{The unbounded lock-free stack of Section 11.2 (Figs.~11.2--11.4).} Figure 11.2: The
+\texttt{LockFreeStack<T>} class: In the \texttt{push}() method, threads alternate between trying to alter the
+\texttt{top} reference by calling \texttt{tryPush}(), and backing off using the \texttt{Backoff} class from Fig.~7.5.
+Figure 11.3: Lock-free stack list node. Figure 11.4: The \texttt{LockFreeStack<T>} class: The \texttt{pop}() method
+alternates between trying to change the \texttt{top} field and backing off.
+\begin{lstlisting}[language=Java,numbers=left,numberstyle=\tiny]
+public class LockFreeStack<T> {
+  AtomicReference<Node> top = new AtomicReference<Node>(null);
+  static final int MIN_DELAY = ...;
+  static final int MAX_DELAY = ...;
+  Backoff backoff = new Backoff(MIN_DELAY, MAX_DELAY);
 
-The deck's lock-free stack (a Treiber stack): its \texttt{push}, and a \texttt{pop} in the same style:
-\begin{lstlisting}
-struct Node { int value; Node* next; };
-std::atomic<Node*> head{nullptr};
-
-void push(int v) {
-    Node* n = new Node{v, head.load(std::memory_order_relaxed)};
-    while (!head.compare_exchange_weak(n->next, n,
-               std::memory_order_release, std::memory_order_relaxed))
-        ;
+  protected boolean tryPush(Node node){
+    Node oldTop = top.get();
+    node.next = oldTop;
+    return(top.compareAndSet(oldTop, node));
+  }
+  public void push(T value) {
+    Node node = new Node(value);
+    while (true) {
+      if (tryPush(node)) {
+        return;
+      } else {
+        backoff.backoff();
+      }
+    }
+  }
+  ...
 }
-Node* pop() {                      // returns the node; caller deletes or reuses it
-    Node* old = head.load(std::memory_order_acquire);
-    while (old && !head.compare_exchange_weak(old, old->next,
-                       std::memory_order_acquire, std::memory_order_acquire))
-        ;
-    return old;
+public class Node {
+    public T value;
+    public Node next;
+    public Node(T value) {
+      value = value;
+      next = null;
+    }
 }
+  protected Node tryPop() throws EmptyException {
+    Node oldTop = top.get();
+    if (oldTop == null) {
+      throw new EmptyException();
+    }
+    Node newTop = oldTop.next;
+    if (top.compareAndSet(oldTop, newTop)) {
+      return oldTop;
+    } else {
+      return null;
+    }
+  }
+  public T pop() throws EmptyException {
+    while (true) {
+      Node returnNode = tryPop();
+      if (returnNode != null) {
+        return returnNode.value;
+      } else {
+        backoff.backoff();
+      }
+    }
+  }
 \end{lstlisting}
-\begin{enumerate}[label=\alph*.]
-  \item The stack holds A$\to$B$\to$C. Give an interleaving of one \texttt{pop} by thread 1 with operations of thread 2
-  in which thread 1's CAS succeeds but leaves the stack corrupted. Describe the final state.
-  \item Replace the head by a pair (pointer, counter) that every successful CAS increments. Show that the same schedule
-  now fails safely. How can the pair be updated atomically on x86-64?
-  \item Does the counter make \texttt{pop} safe if thread 2 \texttt{delete}s B? What else is needed?
-\end{enumerate}
+(The three figures carry consecutive line numbers 1--23, 24--31 and 32--53 in the book.)
+
+\textit{Pragma 10.6.1 (p.~242).} The \texttt{AtomicStampedReference<T>} class encapsulates both a reference to an object
+of Type \texttt{T} and an integer stamp. It generalizes the \texttt{AtomicMarkableReference<T>} class (Pragma 9.8.1),
+replacing the Boolean mark with an integer stamp.
+
+We most commonly use this stamp as a version number to avoid the ABA problem, incrementing the value of the stamp each
+time we modify the object. Sometimes, as in the \texttt{LockFreeExchanger<>} class of Chapter 11, we use the stamp to
+hold one of a finite set of states.
+
+The stamp and reference fields can be updated atomically, either together or individually. For example, the
+\texttt{compareAndSet()} method tests expected reference and stamp values, and if both tests succeed, replaces them with
+updated reference and stamp values. The \texttt{get}() method has an unusual interface: It returns the object's
+reference value and stores the stamp value in an integer array argument. Fig.~10.16 illustrates the signatures for
+these methods.
+\begin{lstlisting}[language=Java,numbers=left,numberstyle=\tiny]
+public boolean compareAndSet(T expectedReference,
+                             T newReference,
+                             int expectedStamp,
+                             int newStamp);
+public T get(int[] stampHolder);
+public T getReference();
+public int getStamp();
+public void set(T newReference, int newStamp);
+\end{lstlisting}
+\textit{Figure 10.16 The \texttt{AtomicStampedReference<T>} class: the \texttt{compareAndSet()} and \texttt{get}()
+methods. The \texttt{compareAndSet()} method tests and updates both the stamp and reference fields; the \texttt{get}()
+method returns the encapsulated reference and stores the stamp at position 0 in the argument array; the
+\texttt{getReference}() and \texttt{getStamp}() methods return the reference and stamp, respectively; and the
+\texttt{put}() method updates the encapsulated reference and the stamp.}
+
+In a language like C or C++, one could provide this functionality efficiently in a 64-bit architecture by
+``stealing'' bits from pointers. A 32-bit architecture would probably require a level of indirection.
+\end{refmaterial}
 \resolespaco
 \begin{sol}
-\passo{a}{T1: \texttt{old = A}, reads \texttt{old->next = B}, is preempted before the CAS. T2: \texttt{pop()} $\to$ A,
-\texttt{pop()} $\to$ B (T2 now owns B, may free it), \texttt{push} A back: the stack is A$\to$C. T1 resumes:
-\texttt{CAS(head, A, B)} compares values only, finds A, succeeds and sets \texttt{head = B}. Final state: the stack is
-B$\to$C, B is also owned by T2 (or freed: \texttt{head} dangles), and A has been popped by T1 correctly but C is now
-reachable only through B. The CAS could not tell ``A again'' from ``A still''.}
-\passo{b}{Head $=(\text{A},0)$ when T1 reads it. T2's pop, pop, push each succeed and bump the counter: head
-$=(\text{A},3)$. T1's CAS expects $(\text{A},0)$: it fails, reloads $(\text{A},3)$ with the current \texttt{next} (C),
-and retries correctly: it pops A, leaving C. On x86-64 the pair can be a 16-byte value updated with
-\texttt{lock cmpxchg16b} (\texttt{std::atomic} of a 16-byte struct, lock-free only if the compiler is allowed to use that
-instruction, \texttt{-mcx16}), or one 64-bit word holding a node index into a pool plus a counter (the program's
-approach), or tag bits in unused pointer bits.}
-\passo{c}{No. Between T1's \texttt{head.load()} and its read of \texttt{old->next}, T2 may pop and \texttt{delete} A:
-T1 then reads freed memory (undefined behaviour) even if the later CAS would fail. The counter only stops a stale CAS
-from succeeding. A reclamation scheme must keep a node alive while any thread may still read it: hazard pointers,
-epoch-based reclamation, reference counting (Williams 1e ch.~7), or a pool that never returns nodes to the allocator.}
-
-\textbf{Answer.} a: the schedule above; head ends at B, a node the stack no longer owns. b: the counter makes the stale
-CAS fail; \texttt{cmpxchg16b} or index$+$tag in 64 bits. c: no, safe memory reclamation is also required.
-
-\textbf{Checked.} \texttt{check/L15/aba.cpp} replays the schedule deterministically in one thread (so the result does
-not depend on timing) and printed: ``untagged: thread 1 CAS succeeded, popped 1, head is now node 2 (B was popped by
-thread 2: head points to a node the stack no longer owns)'' and ``tagged: thread 1 CAS failed (expected tag 0, head tag
-3); retry succeeded, popped node 1, head is now node 3''.
-\refbib{rules/15 ``Lock-free'' (ABA, remedies); deck frame ``Pop and the ABA problem''; Williams 1e \S7.2.}
+\passo{1 (why the GC mattered)}{In Java a node popped by one thread cannot be reused while another thread still holds a
+reference to it, so \texttt{top.compareAndSet(oldTop, newTop)} never sees a recycled \texttt{oldTop}. Recycle nodes and
+this schedule appears: T1 reads \texttt{oldTop = A} and \texttt{newTop = A.next = B}, stalls; T2 pops A, pops B, pushes
+A back (recycled, now above C); T1's CAS finds \texttt{top == A} and succeeds, setting \texttt{top = B}, a node T2 owns.
+That is ABA: equal references, different states.}
+\passo{2 (design)}{Nodes are preallocated in one array that lives as long as the stack, so a stale read of
+\texttt{node.next} reads valid (if outdated) memory instead of freed memory. Each thread keeps a local pool (a vector of
+free node indices): \texttt{push} takes a node from the pool instead of \texttt{new Node(value)}; a popped node goes
+into the popping thread's pool. The top is a single 64-bit atomic word holding (node index, stamp), the C++ analogue
+of \texttt{AtomicStampedReference} without the indirection: every successful CAS installs stamp$+1$, so T1's stale
+CAS in step 1 expects stamp $s$ but finds $s+3$ and fails.}
+\begin{lstlisting}[language=C++]
+std::atomic<std::uint64_t> top;          // (stamp << 32) | index, index 0xFFFFFFFF = empty
+void push(std::uint32_t n, long value) { // n comes from the calling thread's pool
+    nodes[n].value = value;
+    std::uint64_t old = top.load(std::memory_order_relaxed);
+    do nodes[n].next.store(idx(old), std::memory_order_relaxed);
+    while (!top.compare_exchange_weak(old, pack(n, stamp(old) + 1),
+                                      std::memory_order_release, std::memory_order_relaxed));
+}
+std::uint32_t pop() {                    // returns a node index; caller puts it in its pool
+    std::uint64_t old = top.load(std::memory_order_acquire);
+    while (idx(old) != kNil) {
+        std::uint32_t next = nodes[idx(old)].next.load(std::memory_order_relaxed);
+        if (top.compare_exchange_weak(old, pack(next, stamp(old) + 1),
+                                      std::memory_order_acquire, std::memory_order_acquire))
+            return idx(old);
+    }
+    return kNil;
+}
+\end{lstlisting}
+\passo{3 (memory orders and limits)}{The release CAS in \texttt{push} publishes \texttt{value} and \texttt{next}; the
+acquire CAS in \texttt{pop} makes them visible to the popper. \texttt{next} is itself atomic (relaxed) because a
+stale popper may read it while its new owner writes it: harmless, since that CAS then fails on the stamp. A 32-bit
+stamp can wrap after $2^{32}$ successful operations during one stall: unlikely, not impossible (more bits help; with
+16-byte CAS, \texttt{cmpxchg16b}, a full pointer plus a 64-bit counter fits). Back-off from Fig.~11.2 is omitted (it
+only reduces contention). If nodes had to return to the general allocator, a stamp would not suffice: hazard
+pointers or epochs are needed.}
+\passo{4 (test)}{\texttt{check/L15/pool\_stack.cpp}: 4 threads, $10^6$ rounds each of push (from the own pool) then
+pop (a node that may belong to any thread, recycled into the popper's pool), 8 preallocated nodes per thread. Observed
+(g++ 15.2 \texttt{-O2}, two runs): \texttt{pushed 4000000 values; every pushed value popped exactly once, none
+invented: yes}. The deterministic replay \texttt{aba.cpp} shows the schedule of step 1: without the tag the stale CAS
+succeeds and \texttt{top} points to a node the stack no longer owns; with the tag it fails (expected 0, found 3) and
+the retry pops correctly.}
+\par\textbf{Answer.} Preallocate nodes in a stable array, recycle them through per-thread pools, and replace the top
+reference by a (reference, stamp) pair updated by one CAS that increments the stamp; a recycled node then never
+satisfies a stale CAS. In C++ on x86-64: index$+$stamp in one 64-bit atomic (or pointer$+$counter with
+\texttt{cmpxchg16b}).
+\refbib{\texttt{rules/15\_memory-model-atomics.md}, ``Lock-free'' (ABA, remedies); Herlihy et al.\ 2e \S10.6, \S11.2;
+Williams 2e Ch.~7; deck frame ``Pop and the ABA problem''.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q11
-\questao{Work, span and the greedy bound}
-\origem{original exercise on work/span analysis, built on \texttt{rules/15\_memory-model-atomics.md} (``Work/span'',
-self-check 7) and the deck frame ``Work and span (MIT 6.172 L7--L8)''.}
+\questao{Work, span and the greedy bound (Herlihy et al.\ Exercises 16.3 and 16.5)}
+\fonte{Herlihy, Shavit, Luchangco and Spear, \textit{The Art of Multiprocessor Programming}, 2nd ed.\ (2020), Ch.~16 \textit{Scheduling and work distribution}, \S16.7, Exercises 16.3 (printed p.~401) and 16.5
+(printed p.~402) (epub on disk: page numbers from its page markers); no answers given in the book.}
+\textbf{Exercise 16.3.} Assume that the actual running time of a parallel program on a dedicated $P$-processor machine is
+\[T_P = T_1/P + T_\infty.\]
+Your research group has produced two chess programs, a simple one and an optimized one. The simple one has
+$T_1 = 2048$ seconds and $T_\infty = 1$ second. When you run it on your 32-processor machine, sure enough, the running
+time is 65 steps. Your students then produce an ``optimized'' version with $T_1' = 1024$ seconds and $T_\infty = 8$
+seconds. When you run it on your 32-processor machine, the running time is 40 steps, as predicted by our formula.
 
-A parallel computation is a DAG of unit-time tasks with work $T_1=10^9$ and span $T_\infty=10^6$.
-\begin{enumerate}[label=\alph*.]
-  \item What is its parallelism? What is the best speedup any scheduler can reach on $P=64$ cores?
-  \item Use the greedy-scheduler bound to give a speedup that is \emph{guaranteed} on 64 cores.
-  \item Find the largest $P$ for which the greedy bound still guarantees a parallel efficiency $T_1/(P\,T_P)$ of at least
-  90\%.
-  \item A divide-and-conquer sum of $n=2^{20}$ numbers splits the array in halves recursively and adds the two partial
-  sums (unit cost per addition). Give $T_1$, $T_\infty$ and the parallelism.
-  \item Real runs of such code fall short of these bounds. Name two reasons from this unit.
-\end{enumerate}
+Which program will scale better to a 512-processor machine?
+
+\textbf{Exercise 16.5.} Professor Jones takes some measurements of his (deterministic) multithreaded program, which is
+scheduled using a greedy scheduler, and finds that $T_4 = 80$ seconds and $T_{64} = 10$ seconds. What is the fastest
+that the professor's computation could possibly run on 10 processors? Use the following inequalities and the bounds
+implied by them to derive your answer ($P$ is the number of processors):
+\begin{align*}
+T_P &\geqslant \frac{T_1}{P}, \tag{16.7.1}\\
+T_P &\geq T_\infty, \tag{16.7.2}\\
+T_P &\leqslant \frac{(T_1 - T_\infty)}{P} + T_\infty, \tag{16.7.3}
+\end{align*}
+where the last inequality holds on a greedy scheduler.
 \resolespaco
 \begin{sol}
 \begin{notacao}
-  \item $T_P$: time on $P$ cores. Bounds: $T_P\ge T_1/P$, $T_P\ge T_\infty$; greedy: $T_P\le T_1/P+T_\infty$.
+  \item $T_1$: work; $T_\infty$: span (critical path); $T_P$: time on $P$ processors; parallelism $T_1/T_\infty$.
 \end{notacao}
-\passo{a}{Parallelism $T_1/T_\infty = 1000$. Speedup $T_1/T_P \le \min(P, T_1/T_\infty) = \min(64,1000) = 64$.}
-\passo{b}{$T_{64}\le 10^9/64 + 10^6 = 15.625\times10^6+10^6 = 16.625\times10^6$, so speedup
-$\ge 10^9/16.625\times10^6 \approx 60.15$.}
-\passo{c}{Efficiency $\ge T_1/(P(T_1/P+T_\infty)) = T_1/(T_1+P\,T_\infty)\ge 0.9 \iff P\,T_\infty \le T_1/9 \iff
-P\le 10^9/(9\times10^6) = 111.1$. Largest $P = 111$ (efficiency bound 90.009\%; at $P=112$ it is 89.93\%).}
-\passo{d}{The recursion tree has $n$ leaves and $n-1$ additions: $T_1 = 2^{20}-1 = 1\,048\,575$. The critical path is one
-addition per level: $T_\infty = \log_2 n = 20$. Parallelism $\approx 52\,429$.}
-\passo{e}{The DAG model ignores memory: coherence traffic on shared lines (contended atomics, a shared counter),
-false sharing between per-thread results, memory bandwidth, and the scheduler's own overhead (spawn cost, work
-stealing). Reducers or per-thread padded accumulators address the first two.}
-
-\textbf{Answer.} a: 1000; at most 64. b: at least $\approx 60.15$. c: $P=111$. d: $T_1=1\,048\,575$, $T_\infty=20$,
-parallelism $\approx 52\,429$. e: coherence/false sharing, bandwidth, scheduling overhead. All numbers in
-\texttt{L15-check.py}.
-\refbib{rules/15 ``Work/span''; deck frame ``Work and span''; MIT 6.172 L7--L8.}
+\passo{16.3}{Check the model at $P=32$: simple $2048/32+1=65$, optimized $1024/32+8=40$, as stated. At $P=512$: simple
+$2048/512+1 = 5$ s, optimized $1024/512+8 = 10$ s. The simple program scales better: its parallelism is
+$2048/1=2048$ against $1024/8=128$ for the optimized one; once $P$ passes the parallelism, the span dominates. The two
+break even where $2048/P+1 = 1024/P+8$, i.e.\ $P = 1024/7\approx146$.}
+\passo{16.5, constraints}{Unknowns $T_1, T_\infty$. From (16.7.1) at $P=4$: $T_1\le 4\cdot80=320$. From (16.7.2) at
+$P=64$: $T_\infty\le 10$. From (16.7.3): at $P=4$, $80\le (T_1+3T_\infty)/4$, i.e.\ $T_1+3T_\infty\ge 320$; at $P=64$,
+$10\le (T_1+63T_\infty)/64$, i.e.\ $T_1+63T_\infty\ge 640$.}
+\passo{16.5, optimum}{On 10 processors, (16.7.1)--(16.7.2) give $T_{10}\ge\max(T_1/10,\,T_\infty)$; the fastest
+possible run minimises this over the $(T_1,T_\infty)$ consistent with the measurements. To make $T_1/10$ small we want
+$T_1$ small, but $T_1+3T_\infty\ge320$ with $T_\infty\le10$ forces $T_1\ge320-30=290$. At $T_1=290$, $T_\infty=10$
+every constraint holds ($290\le320$; $290+630\ge640$; $290+30=320$), and $\max(29,10)=29$. Hence $T_{10}\ge29$
+seconds, and no smaller bound is consistent with the data. (Check against the greedy bound: such a program runs on 10
+processors in at most $(290-10)/10+10=38$ seconds.)}
+\par\textbf{Answer.} 16.3: the simple program (5 s against 10 s on 512 processors; its parallelism is 2048 versus
+128). 16.5: no faster than 29 seconds on 10 processors (the measurements imply $290\le T_1\le320$ and
+$T_\infty\le10$, so $T_{10}\ge T_1/10\ge29$; the bound is reached with $T_1=290$, $T_\infty=10$). \texttt{L15-check.py} solves the small linear program on a grid and
+asserts both answers.
+\refbib{\texttt{rules/15\_memory-model-atomics.md}, ``Work/span''; Herlihy et al.\ 2e \S16.3 (analyzing parallelism),
+\S16.4; deck frame ``Work and span (MIT 6.172 L7--L8)''.}
 \end{sol}
 
 \end{document}

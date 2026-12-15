@@ -7,7 +7,7 @@
 
 \tikzset{
   box/.style={draw, rounded corners=2pt, minimum height=6mm, inner sep=3pt, font=\scriptsize, align=center},
-  st/.style={circle, draw, thick, minimum size=9mm, font=\small\bfseries},
+  st/.style={draw, circle, minimum size=8mm, font=\scriptsize},
   arr/.style={->, thick, >=Stealth},
 }
 
@@ -17,34 +17,115 @@
   \titlepage
 \end{frame}
 
+\begin{frame}{Agenda}
+  \begin{enumerate}
+    \item Motivation: three programs that break without a memory model
+    \item Formal setup: coherence, consistency, SC, litmus tests, data races, \texttt{memory\_order}
+    \item The hardware: MESI, the cost of a shared written line, false sharing, store buffers and TSO
+    \item The language: release/acquire, \texttt{seq\_cst}, fences, \texttt{volatile}, what the compiler emits
+    \item Lock-free building blocks: CAS, a Treiber stack, ABA, spinlocks
+    \item Work and span: what parallelism can buy at best
+    \item Worked examples (MOS, H\&P; list L15) with litmus tests run on this machine
+    \item Testing and measuring; pitfalls; in-class exercises; lab
+  \end{enumerate}
+\end{frame}
+
 \begin{frame}{Where this sits}
   \begin{itemize}
-    \item \textbf{Previous (Class 14):} threads, mutexes, condition variables --- correct programs built from locks.
-    \item \textbf{This class:} what lies under the locks. How caches stay coherent, which reorderings hardware and compilers perform, and how \texttt{std::atomic} with \texttt{memory\_order} tames them.
-    \item \textbf{Next (Class 16):} the single core in depth --- performance engineering and SIMD.
+    \item \textbf{Previous (Class 14):} threads, mutexes, condition variables; data races are UB.
+    \item \textbf{This class:} what ``a data race'' and ``synchronizes'' mean precisely; what the hardware does underneath; atomics as the tool to build locks and lock-free structures.
+    \item \textbf{Next (Class 16):} performance engineering, SIMD and the capstone --- measuring and optimizing whole programs.
   \end{itemize}
-  \vspace{1mm}
+  \vspace{2mm}
   \begin{block}{Model courses}
     \footnotesize
     \begin{itemize}
-      \item MIT 6.172 (Fall 2018): L6 \emph{Multicore Programming}, L7 \emph{Races and Parallelism}, L8 \emph{Analysis of Multithreaded Algorithms}, L16 \emph{Nondeterministic Programming}, L17 \emph{Synchronization without Locks}.
-      \item Columbia W4995 bonus lecture: false sharing, atomics, release/acquire (\texttt{rel-acq.cpp}, \texttt{atomic.cpp}).
-      \item Harvard CS 61 Unit 6 covers the C++ synchronization API; this class goes below it.
+      \item MIT 6.172 (Fall 2018, OCW): L6--L8 (multicore, races, work/span), L16 \emph{Nondeterministic Programming}, L17 \emph{Synchronization without Locks}; HW10 \emph{Data Synchronization}, HW4 \emph{Cilk \& Reducers}.
+      \item Columbia W4995 bonus lecture (false sharing, atomics, release/acquire); Harvard CS 61 Unit 6.
     \end{itemize}
   \end{block}
 \end{frame}
 
 \begin{frame}{Learning goals}
   \begin{enumerate}
-    \item Explain cache coherence and walk the MESI protocol through a write to a shared line.
-    \item Diagnose and fix false sharing.
-    \item Define sequential consistency and show, with a store buffer, how x86 (TSO) breaks it.
-    \item Use the C++ memory model: sequenced-before, synchronizes-with, happens-before.
-    \item Choose a \texttt{memory\_order} and say what it compiles to on x86-64 and AArch64.
-    \item Write CAS loops, a spinlock and a lock-free push; explain the ABA problem.
-    \item Analyze parallel algorithms with work and span.
+    \item Define sequential consistency, x86 TSO and weak (ARM) ordering, and give the litmus test that separates each.
+    \item Use \texttt{std::atomic}/\texttt{\_Atomic} with \texttt{relaxed}, \texttt{acquire}/\texttt{release}, \texttt{acq\_rel}, \texttt{seq\_cst}, and justify each choice with a happens-before argument.
+    \item Explain cache coherence (MESI), why atomics on a shared line are slow under contention, and false sharing.
+    \item Implement a spinlock and a lock-free stack; explain ABA and one remedy.
+    \item Analyse parallel work with work/span: $T_1$, $T_\infty$, parallelism, and the greedy bound $T_P \le T_1/P + T_\infty$.
   \end{enumerate}
 \end{frame}
+
+% ============================================================ MOTIVATION
+\section{Motivation}
+
+\begin{frame}[fragile]{Problem 1: a flag loop that the compiler deletes (real g++ 15.2 \texttt{-O2})}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C++]
+#include <atomic>
+bool ready_plain;
+std::atomic<bool> ready_atomic;
+void wait_plain()
+  { while (!ready_plain) { } }
+void wait_atomic()
+  { while (!ready_atomic.load(
+        std::memory_order_acquire)) { } }
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+_Z10wait_plainv:
+        ret
+_Z11wait_atomicv:
+.L4:
+        movzx   eax, BYTE PTR ready_atomic[rip]
+        test    al, al
+        je      .L4
+        ret
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  \vspace{2mm}
+  \footnotesize
+  \begin{itemize}
+    \item The plain version is \emph{one instruction}: \texttt{ret}. Another thread writing \texttt{ready\_plain} would be a data race (UB), so the compiler may assume no one does; a side-effect-free loop that never ends is also UB, so it assumes the loop ends at once.
+    \item The atomic version re-loads the flag on every iteration: the compiler must assume another thread writes it.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Problem 2: Peterson's algorithm fails on this laptop}
+  \begin{itemize}
+    \item Peterson's mutual exclusion (MOS 4e Fig.~2-24) is proved correct in every OS textbook --- assuming sequential consistency.
+    \item \texttt{Listas/check/L15/peterson.cpp} runs it with two threads, $2 \times 10^6$ entries each, and counts the times both are inside at once. Observed here (x86-64, g++ 15.2 \texttt{-O2}):
+  \end{itemize}
+  \centering\footnotesize
+  \begin{tabular}{@{}lr@{}}
+    \toprule
+    Memory order of the shared variables & violations (one run) \\
+    \midrule
+    relaxed stores / relaxed loads & 30 \\
+    release stores / acquire loads & 16 \\
+    \texttt{seq\_cst} stores / \texttt{seq\_cst} loads & 0 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{2mm}
+
+  \raggedright
+  \keyidea{The hardware reorders a store and a later load. Without the right memory order, a textbook-correct algorithm lets two threads into the critical section --- rarely, a few times in millions.}
+\end{frame}
+
+\begin{frame}{Problem 3: more threads, less speed}
+  \begin{itemize}
+    \item Four threads each add up a quarter of an array into \texttt{sum[p]} --- different variables, no data race, a correct program.
+    \item It can still be several times slower than giving each thread its own cache line (H\&P Exercise 5.28; list L15, Q5): the four \texttt{sum[p]} share one line, and every update moves it between cores.
+    \item Likewise a spinlock that spins with \texttt{exchange} slows down faster with threads than one that spins with a load (MOS ch.~8 Problem 7; \texttt{spinlock.cpp}).
+  \end{itemize}
+  \pitfall{Correct concurrent code can be slow for reasons invisible in the source: which cache lines are written by which cores. This class gives the model to see it.}
+\end{frame}
+
+% ============================================================ FORMAL SETUP
+\section{Formal setup}
 
 \begin{frame}{A multicore chip, from the memory system's view}
   \centering
@@ -64,11 +145,111 @@
   \vspace{1mm}
   \begin{itemize}
     \footnotesize
-    \item Each core caches lines privately; the protocol keeps all copies of one line consistent (\textbf{coherence}: one order of writes per location).
-    \item The \textbf{store buffer} lets a core keep executing while its writes wait to reach L1. It is the main source of the reordering on x86.
-    \item Coherence is about \emph{one} location; the \textbf{memory model} is about the order of accesses to \emph{different} locations.
+    \item Each core caches lines privately; the protocol keeps all copies of one line consistent.
+    \item The \textbf{store buffer} lets a core keep executing while its writes wait to reach L1. It is the main source of reordering on x86.
   \end{itemize}
 \end{frame}
+
+\begin{frame}{Coherence vs.\ consistency (H\&P 6e ch.~5)}
+  \begin{itemize}
+    \item \textbf{Coherence} is about \emph{one} location: all processors agree on a single order of the writes to that location, and a read returns the latest write in that order.
+    \item \textbf{Consistency} (the \emph{memory model}) is about \emph{different} locations: when a write to $x$ becomes visible relative to reads and writes of $y$.
+    \item A machine can be perfectly coherent and still let a core see the write to $y$ before the earlier write to $x$.
+  \end{itemize}
+  \keyidea{MESI gives coherence. Store buffers, out-of-order execution and the compiler break naive \emph{consistency}. The language memory model is the contract on top of both.}
+\end{frame}
+
+\begin{frame}{Sequential consistency (Lamport)}
+  \textbf{Definition.} An execution is \emph{sequentially consistent} if its result is the same as if the operations of all threads were executed in \emph{some} single total order, and the operations of each thread appear in that order in program order.
+  \vspace{2mm}
+
+  \begin{itemize}
+    \item SC is the model programmers assume by default: interleave the threads like shuffling cards without reordering any one hand.
+    \item No modern multicore gives SC for plain loads and stores: it would forbid store buffers and many compiler optimizations.
+    \item So both the hardware and the language give \emph{weaker} models, plus tools (fences, atomic orders) to get SC back where needed.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Litmus tests: the store-buffering (SB) test}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+      \footnotesize
+      \textbf{Definition.} A litmus test is a tiny multi-threaded program plus a question: ``is this final outcome allowed?'' Its answer characterizes a memory model.
+      \vspace{2mm}
+
+      $x = y = 0$ initially:
+      \begin{center}
+      \begin{tabular}{@{}ll@{}}
+        \toprule
+        Thread 1 & Thread 2 \\
+        \midrule
+        \texttt{x = 1;} & \texttt{y = 1;} \\
+        \texttt{r1 = y;} & \texttt{r2 = x;} \\
+        \bottomrule
+      \end{tabular}
+      \end{center}
+      Is $r1 = r2 = 0$ allowed?
+    \end{column}
+    \begin{column}{0.53\textwidth}
+      \footnotesize
+      \textbf{Under SC: no.} Proof: in the single total order, one of the two stores comes first, say \texttt{x = 1}. Then \texttt{r2 = x} comes after it (it follows \texttt{y = 1}, which follows\ldots) --- more carefully: \texttt{r1 = y} follows \texttt{x = 1} and \texttt{r2 = x} follows \texttt{y = 1}; whichever load is \emph{last} in the order comes after both stores and reads 1. So at least one of $r1, r2$ is 1.
+      \vspace{2mm}
+
+      \textbf{Under x86-TSO: yes} (next frames) --- and observed on this machine.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Data races and happens-before (C11/C++11)}
+  \begin{itemize}
+    \item \textbf{Conflict:} two accesses to the same memory location, at least one a write.
+    \item \textbf{Sequenced-before:} program order within one thread.
+    \item \textbf{Synchronizes-with:} e.g.\ a release store and an acquire load that reads the value it wrote; a mutex unlock and the next lock; thread creation and join.
+    \item \textbf{Happens-before:} (roughly) the transitive closure of sequenced-before and synchronizes-with.
+    \item \textbf{Data race:} two conflicting accesses, at least one not atomic, not ordered by happens-before. A program with a data race has \textbf{undefined behaviour}.
+    \item \textbf{SC-DRF:} a data-race-free program that uses only \texttt{seq\_cst} atomics behaves sequentially consistently.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Atomics and \texttt{memory\_order}: the interface}
+\begin{lstlisting}[language=C++]
+std::atomic<int> a{0};                          // C: _Atomic int a; <stdatomic.h>
+a.store(1, std::memory_order_release);
+int v = a.load(std::memory_order_acquire);
+int old = a.fetch_add(1, std::memory_order_relaxed);        // read-modify-write
+bool ok = a.compare_exchange_weak(expected, desired);       // CAS, default seq_cst
+std::atomic_thread_fence(std::memory_order_seq_cst);        // a fence
+\end{lstlisting}
+  \begin{itemize}
+    \item Every operation on an atomic object is indivisible; atomics never take part in a data race.
+    \item The \texttt{memory\_order} argument says how it orders \emph{other} memory accesses around it: \texttt{relaxed} $<$ \texttt{acquire}/\texttt{release} $<$ \texttt{acq\_rel} $<$ \texttt{seq\_cst} (the default).
+    \item Observed here: \texttt{atomic<int>} and \texttt{atomic<long long>} are always lock-free; \texttt{atomic<struct\{long long a, b;\}>} is not (16 bytes: the library may use a lock).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Progress guarantees}
+  \footnotesize
+  \centering
+  \begin{tabular}{@{}lp{0.62\textwidth}@{}}
+    \toprule
+    Guarantee & Meaning \\
+    \midrule
+    Blocking (locks) & a thread can be stopped forever by another holding a lock (e.g.\ descheduled) \\
+    Obstruction-free & a thread running alone (others suspended) finishes in finitely many steps \\
+    Lock-free & at every moment, \emph{some} thread makes progress \\
+    Wait-free & \emph{every} thread finishes in a bounded number of its own steps \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+  \raggedright
+  \begin{itemize}
+    \item Lock-free structures are built on compare-and-swap loops: one thread's CAS failing means another's succeeded.
+    \item Lock-free says nothing about speed: under contention, failed CAS attempts are wasted cache-line transfers.
+  \end{itemize}
+\end{frame}
+
+% ============================================================ HARDWARE
+\section{The hardware: coherence and store buffers}
 
 \begin{frame}{MESI: four states per cache line}
   \begin{columns}[T]
@@ -87,9 +268,7 @@
         \draw[arr, dashed] (M) to[bend right=20] node[below left]{rR} (S);
         \draw[arr, dashed] (M) -- node[left]{rW} (I);
       \end{tikzpicture}
-
       \scriptsize R/W: this core reads/writes; rR/rW (dashed): another core does. RFO: read-for-ownership.
-
     \end{column}
     \begin{column}{0.53\textwidth}
       \footnotesize
@@ -106,11 +285,34 @@
       \vspace{2mm}
       \begin{itemize}
         \item To write, a core needs the line in M or E. From S or I it sends a \emph{read-for-ownership}: every other copy is invalidated.
-        \item Real CPUs add states (MESIF, MOESI), but the cost logic is the same.
-        \item H\&P 6e ch.~5 covers snooping and directory protocols.
+        \item Real CPUs add states (MESIF, MOESI); the cost logic is the same. H\&P 6e ch.~5 covers snooping and directory protocols.
       \end{itemize}
     \end{column}
   \end{columns}
+\end{frame}
+
+\begin{frame}{MESI, step by step: two cores and one line}
+  \centering\footnotesize
+  \begin{tabular}{@{}llccl@{}}
+    \toprule
+    Step & Event & core 0 & core 1 & Traffic \\
+    \midrule
+    0 & initially & I & I & --- \\
+    1 & core 0 reads $x$ & E & I & line from memory \\
+    2 & core 1 reads $x$ & S & S & line supplied; both shared \\
+    3 & core 0 writes $x$ & M & I & invalidate core 1's copy \\
+    4 & core 1 reads $x$ & S & S & core 0 supplies dirty line (write-back) \\
+    5 & core 1 writes $x$ & I & M & invalidate core 0's copy \\
+    6 & core 0 writes $x$ & M & I & RFO: line moves back \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+
+  \raggedright
+  \begin{itemize}
+    \item Steps 5 and 6 repeat for every alternating write: each one is a cache-to-cache transfer instead of an L1 hit.
+    \item Reads alone settle in S and cost nothing after the first miss.
+  \end{itemize}
 \end{frame}
 
 \begin{frame}{The cost of sharing a written line}
@@ -126,11 +328,11 @@
   \end{tikzpicture}
   \vspace{2mm}
   \begin{itemize}
-    \item Two cores that both write one line force it to move between their caches on every write: the line \textbf{ping-pongs}. Each transfer costs a cache-to-cache miss instead of an L1 hit.
-    \item This is why a contended lock, a shared atomic counter or a \texttt{shared\_ptr} copied by many threads scales badly: the work is serialized on one cache line.
+    \item Two cores that both write one line force it to move on every write: the line \textbf{ping-pongs}.
+    \item A contended lock, a shared atomic counter, a \texttt{shared\_ptr} copied by many threads: the work is serialized on one line.
     \item Reads are cheap to share (all copies in S). Writes are what cost.
   \end{itemize}
-  \keyidea{Scalable shared-memory code avoids writing shared lines: per-thread data, combined at the end (MIT 6.172's reducers are this idea).}
+  \keyidea{Scalable shared-memory code avoids writing shared lines: per-thread data, combined at the end (MIT 6.172's reducers).}
 \end{frame}
 
 \begin{frame}[fragile]{False sharing}
@@ -144,13 +346,10 @@ struct alignas(64) Padded {       // GOOD: one line each
     long n;
 };
 Padded per_thread[8];             // index by thread id
-
 void work(int id, long iters) {
     for (long i = 0; i < iters; ++i)
         per_thread[id].n++;       // no other thread writes here
 }
-// C++17: std::hardware_destructive_interference_size
-// (<new>) names the line size, where the library has it.
 \end{lstlisting}
     \end{column}
     \begin{column}{0.43\textwidth}
@@ -161,30 +360,26 @@ void work(int id, long iters) {
       \end{tikzpicture}
       \footnotesize
       \begin{itemize}
-        \item Threads write \emph{different} variables that happen to share a line. No data race --- the program is correct --- but the line ping-pongs exactly as if they shared one variable.
-        \item Fix: pad or align per-thread data to the line size (64 bytes on current x86-64 parts; check your CPU), or accumulate in a local and write once.
-        \item Find it with \texttt{perf c2c}, or by timing per-thread scaling.
+        \item Threads write \emph{different} variables on one line. No data race --- correct --- but the line ping-pongs as if shared.
+        \item Fix: pad/align per-thread data to the line size, or accumulate locally and write once.
+        \item Observed with g++ 15.2: \texttt{std::hardware\_} \texttt{destructive\_} \texttt{interference\_size} = 64.
       \end{itemize}
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}{Sequential consistency, and how x86 breaks it}
+\begin{frame}{Store buffers: how x86 produces $r1 = r2 = 0$}
   \begin{columns}[T]
     \begin{column}{0.48\textwidth}
       \footnotesize
-      \textbf{Store-buffering litmus test} ($x = y = 0$ initially):
-      \begin{center}
-      \begin{tabular}{@{}ll@{}}
-        \toprule
-        Thread 1 & Thread 2 \\
-        \midrule
-        \texttt{x = 1;} & \texttt{y = 1;} \\
-        \texttt{r1 = y;} & \texttt{r2 = x;} \\
-        \bottomrule
-      \end{tabular}
-      \end{center}
-      \textbf{Sequential consistency} (Lamport): the result equals \emph{some} interleaving of the threads' operations, each thread in program order. Every interleaving puts a store first, so $r1 = r2 = 0$ is impossible under SC.
+      \begin{enumerate}
+        \item T1 executes \texttt{x = 1}: the store goes into core 1's store buffer, not yet to L1.
+        \item T2 executes \texttt{y = 1}: into core 2's store buffer.
+        \item T1 executes \texttt{r1 = y}: no pending store to \texttt{y} in its own buffer, so it reads the cache: 0.
+        \item T2 executes \texttt{r2 = x}: reads 0 likewise.
+        \item Later, both buffers drain to memory.
+      \end{enumerate}
+      Each core sees its \emph{own} stores at once (store forwarding) but others' only after the drain.
     \end{column}
     \begin{column}{0.5\textwidth}
       \centering
@@ -200,10 +395,10 @@ void work(int id, long iters) {
         \draw[arr, warn] (m.west) to[bend left=40] node[left]{\texttt{r1=0}} (c1.west);
         \draw[arr, warn] (m.east) to[bend right=40] node[right]{\texttt{r2=0}} (c2.east);
       \end{tikzpicture}
-      \footnotesize
-      On x86 each store waits in its core's store buffer while the following load reads memory: both loads see 0. x86 is \textbf{TSO} (total store order): SC except that a later load may pass an earlier store.
     \end{column}
   \end{columns}
+  \vspace{1mm}
+  \footnotesize x86 is \textbf{TSO} (total store order): SC except that a later load may pass an earlier store to a different address. \texttt{mfence} or any \texttt{lock}-prefixed instruction (also \texttt{xchg}) drains the buffer first.
 \end{frame}
 
 \begin{frame}{Hardware memory models}
@@ -219,15 +414,17 @@ void work(int id, long iters) {
     \bottomrule
   \end{tabular}
   \vspace{2mm}
-
   \raggedright\small ($a\to b$: a later access $b$ becoming visible before an earlier access $a$ to a different location.)
   \vspace{2mm}
   \begin{itemize}
-    \item Weak machines order accesses only where the program asks: barrier instructions, acquire/release instructions, or data and address dependencies.
-    \item The \textbf{compiler} reorders too, on every architecture: it may move, merge or delete plain loads and stores that a single thread cannot tell apart.
-    \item So code that ``works on x86'' can fail on ARM, and code that works at \texttt{-O0} can fail at \texttt{-O2}. The language memory model is the contract that covers both.
+    \item Weak machines order accesses only where the program asks: barriers (\texttt{dmb}), acquire/release instructions (\texttt{ldar}/\texttt{stlr}), or dependencies.
+    \item The \textbf{compiler} reorders too, on every architecture: it may move, merge or delete plain loads and stores a single thread cannot tell apart (problem 1).
+    \item Code that ``works on x86'' can fail on ARM; code that works at \texttt{-O0} can fail at \texttt{-O2}.
   \end{itemize}
 \end{frame}
+
+% ============================================================ LANGUAGE
+\section{The language: release, acquire, seq\_cst}
 
 \begin{frame}{The C++ (and C11) memory model}
   \centering
@@ -237,18 +434,15 @@ void work(int id, long iters) {
     \node[box, fill=accent!20] (b1) at (6,0) {\texttt{ready.load(acquire)} reads \texttt{true}};
     \node[box, fill=ok!15] (b2) at (6,-1.2) {read \texttt{data}: sees 42};
     \draw[arr] (a1) -- node[left]{sequenced-before} (a2);
-    \draw[arr, warn] (a2) -- node[above]{synchronizes-with} (b1);
+    \draw[arr, warn] (a2) -- node[below, font=\tiny]{synchronizes-with} (b1);
     \draw[arr] (b1) -- node[right]{sequenced-before} (b2);
-    \draw[arr, dashed, accent] (a1.east) to[bend left=15] node[above, sloped]{happens-before} (b2.north west);
+    \draw[arr, dashed, accent] (a1.east) -- node[above]{happens-before} (9.4,1.2) |- (b2.east);
   \end{tikzpicture}
   \vspace{2mm}
   \begin{itemize}
     \footnotesize
-    \item \textbf{Sequenced-before:} program order within one thread.
-    \item \textbf{Synchronizes-with:} a release store and an acquire load that reads its value (also: unlock/lock of a mutex, thread create/join).
-    \item \textbf{Happens-before:} the transitive closure of the two. If a write happens-before a read, the read sees it (or something later).
-    \item \textbf{Data race:} conflicting non-atomic accesses not ordered by happens-before: UB. Atomics never race.
-    \item \textbf{SC-DRF guarantee:} a program with no data races that uses only \texttt{seq\_cst} atomics behaves sequentially consistently.
+    \item If a write happens-before a read of the same location (and no other write intervenes), the read sees it.
+    \item Every mutex is this pattern: \texttt{lock} is an acquire, \texttt{unlock} a release.
   \end{itemize}
 \end{frame}
 
@@ -256,7 +450,6 @@ void work(int id, long iters) {
 \begin{lstlisting}[language=C++]
 int data = 0;                                   // plain, non-atomic
 std::atomic<bool> ready{false};
-
 void producer() {
     data = 42;                                         // (1)
     ready.store(true, std::memory_order_release);      // (2) publishes everything before it
@@ -268,10 +461,67 @@ void consumer() {
 \end{lstlisting}
   \footnotesize
   \begin{itemize}
-    \item \textbf{Release}: no earlier read or write may move after the store. \textbf{Acquire}: no later read or write may move before the load. Together: (1) happens-before (4).
-    \item With \texttt{relaxed} on both, (4) may fail and the access to \texttt{data} is a data race. With a plain \texttt{bool} the loop may never end: the compiler may hoist the load out of it.
-    \item This is the pattern inside every mutex: \texttt{lock} is an acquire, \texttt{unlock} a release.
+    \item \textbf{Release}: no earlier read or write may move after the store. \textbf{Acquire}: no later read or write may move before the load.
+    \item With \texttt{relaxed} on the store, (4) may fail and the access to \texttt{data} is a data race. With a plain \texttt{bool} the loop may never end --- or vanish (problem 1).
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Proposition: release/acquire message passing is correct}
+  \textbf{Proposition.} In the program above, if the consumer's loop exits, then (4) reads 42 and the program has no data race.
+  \vspace{2mm}
+
+  \textbf{Proof.}
+  \begin{enumerate}
+    \item (1) is sequenced-before (2): same thread, program order.
+    \item The load (3) that exits the loop reads \texttt{true}; the only store of \texttt{true} is (2), a release store; (3) is an acquire load $\Rightarrow$ (2) synchronizes-with (3).
+    \item (3) is sequenced-before (4).
+    \item Happens-before is transitive over these: (1) happens-before (4).
+    \item No other write to \texttt{data} exists, so (4) reads the value of (1): 42. The two accesses to \texttt{data} are ordered by happens-before, so they do not race. \hfill$\square$
+  \end{enumerate}
+  \footnotesize This was part (a) of an original exercise of the previous list version (L15 Q8 is now Herlihy et al.\ Exercise 10.2). Every step names a relation; ``it ran fine'' is not one of them.
+\end{frame}
+
+\begin{frame}{Why release/acquire cannot fix the SB test}
+  \begin{itemize}
+    \item Release orders a store after \emph{earlier} accesses; acquire orders a load before \emph{later} accesses.
+    \item The SB test needs ``my store before my \emph{later} load'': store$\to$load order. Neither release nor acquire gives it.
+    \item \texttt{seq\_cst} adds a \textbf{single total order} $S$ of all \texttt{seq\_cst} operations, consistent with program order; each \texttt{seq\_cst} load sees the last \texttt{seq\_cst} store before it in $S$ (or something later).
+    \item With all four SB operations \texttt{seq\_cst}, the SC proof (litmus frame) applies to $S$: $r1 = r2 = 0$ is impossible.
+  \end{itemize}
+  \keyidea{Message passing needs release/acquire. Mutual exclusion by flags (Dekker, Peterson) needs \texttt{seq\_cst} --- or a \texttt{seq\_cst} fence between the store and the load.}
+\end{frame}
+
+\begin{frame}[fragile]{What g++ 15.2 emits on x86-64 (real \texttt{-O2} output)}
+  \begin{columns}[T]
+    \begin{column}{0.44\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+load_relaxed:  mov  eax, DWORD PTR a[rip]
+load_acquire:  mov  eax, DWORD PTR a[rip]
+load_seq_cst:  mov  eax, DWORD PTR a[rip]
+store_relaxed: mov  DWORD PTR a[rip], ecx
+store_release: mov  DWORD PTR a[rip], ecx
+store_seq_cst: xchg ecx, DWORD PTR a[rip]
+fetch_add_relaxed:
+               mov  eax, 1
+               lock xadd DWORD PTR a[rip], eax
+cas:           mov  eax, ecx
+               lock cmpxchg DWORD PTR a[rip], edx
+               sete al
+fence_sc:      lock or QWORD PTR [rsp], 0
+\end{lstlisting}
+      \tiny Function names shortened, one instruction per function shown, \texttt{ret} omitted.
+    \end{column}
+    \begin{column}{0.54\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item TSO already orders load$\to$load, load$\to$store, store$\to$store, so acquire loads and release stores are plain \texttt{mov}.
+        \item Only the \texttt{seq\_cst} \emph{store} pays: \texttt{xchg} (implicitly locked) drains the store buffer.
+        \item Every RMW is \texttt{lock}ed whatever order you ask for: a relaxed \texttt{fetch\_add} still owns the line exclusively.
+        \item A \texttt{seq\_cst} fence is \texttt{lock or [rsp], 0} --- a locked no-op on the stack, used instead of \texttt{mfence}.
+        \item On x86, the weaker orders still matter: they constrain the \emph{compiler}.
+      \end{itemize}
+    \end{column}
+  \end{columns}
 \end{frame}
 
 \begin{frame}{\texttt{memory\_order}: guarantees and machine code}
@@ -279,7 +529,7 @@ void consumer() {
   \scriptsize
   \begin{tabular}{@{}llll@{}}
     \toprule
-    Order & Guarantees & x86-64 & AArch64 \\
+    Order & Guarantees & x86-64 (observed) & AArch64 (rule file; not compiled here) \\
     \midrule
     \texttt{relaxed} & atomicity; per-location order & \texttt{mov} & \texttt{ldr} / \texttt{str} \\
     \texttt{acquire} (load) & later accesses stay after & \texttt{mov} & \texttt{ldar} \\
@@ -291,64 +541,55 @@ void consumer() {
   \vspace{3mm}
   \begin{itemize}
     \footnotesize
-    \item On x86, TSO already gives acquire/release for plain loads and stores; only the store$\to$load order needs a full barrier, so only \texttt{seq\_cst} \emph{stores} cost extra. Every RMW (\texttt{fetch\_add}, CAS) is a \texttt{lock}ed instruction on x86 whatever order you ask for.
-    \item The orders still matter on x86: they constrain the \emph{compiler}. Check the generated code in Compiler Explorer for both targets.
+    \item Check AArch64 code yourself (e.g.\ Compiler Explorer with an \texttt{aarch64} target); this machine has no ARM compiler installed.
     \item \texttt{memory\_order\_consume} exists but compilers treat it as \texttt{acquire}; do not use it.
+    \item Default to \texttt{seq\_cst}; weaken an order only with a happens-before argument for why it is enough.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{\texttt{seq\_cst} fixes the litmus test; \texttt{relaxed} counts}
-  \begin{columns}[T]
-    \begin{column}{0.5\textwidth}
+\begin{frame}[fragile]{\texttt{relaxed} is for counters, not for flags}
 \begin{lstlisting}[language=C++]
-std::atomic<int> x{0}, y{0};
-int r1, r2;
-void t1() { x.store(1); r1 = y.load(); }
-void t2() { y.store(1); r2 = x.load(); }
-// default order is seq_cst:
-// r1 == 0 && r2 == 0 is impossible.
-// With release stores and acquire loads
-// it is allowed -- and x86 shows it.
-\end{lstlisting}
-    \end{column}
-    \begin{column}{0.48\textwidth}
-\begin{lstlisting}[language=C++, basicstyle=\ttfamily\tiny]
 std::atomic<long> hits{0};
 void on_request() {
-    hits.fetch_add(1, std::memory_order_relaxed);
-}   // only the final total matters:
-    // no other data is published
+    hits.fetch_add(1, std::memory_order_relaxed);  // only the final total matters
+}
+long report() { return hits.load(std::memory_order_relaxed); }
 \end{lstlisting}
-      \footnotesize
-      \begin{itemize}
-        \item Relaxed is right for statistics counters, and wrong for flags that publish data.
-        \item A relaxed \texttt{fetch\_add} is still a \texttt{lock add} on x86: the line still ping-pongs.
-      \end{itemize}
-    \end{column}
-  \end{columns}
-  \vspace{2mm}
-  \footnotesize
   \begin{itemize}
-    \item Store-buffering (Dekker-style) code needs \texttt{seq\_cst} or a \texttt{seq\_cst} fence (\texttt{std::atomic\_thread\_fence}) between the store and the load.
-    \item Default to \texttt{seq\_cst}; weaken an order only with a happens-before argument for why it is enough.
+    \item Relaxed operations are atomic and each location has a single modification order, so no increment is lost.
+    \item Nothing else is published through \texttt{hits}, so no ordering is needed.
+    \item Contention is unchanged: \texttt{lock xadd} on a shared line ping-pongs it. A per-thread padded counter, summed on demand, scales better.
+    \item Wrong use: a relaxed \texttt{ready} flag in message passing --- the reader may see the flag and stale data (on ARM, and in the compiler's view everywhere).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Fences}
+  \begin{itemize}
+    \item \texttt{std::atomic\_thread\_fence(order)} orders memory accesses without being an access itself.
+    \item A release fence followed by a relaxed store, paired with a relaxed load followed by an acquire fence, synchronizes like a release store/acquire load pair --- useful when one fence covers many flags.
+    \item A \texttt{seq\_cst} fence between a store and a later load restores store$\to$load order: the fix for SB and Peterson without making every access \texttt{seq\_cst}.
+    \item On x86-64, g++ 15.2 emits \texttt{lock or QWORD PTR [rsp], 0} for a \texttt{seq\_cst} fence (observed) and nothing for acquire/release fences (TSO needs none).
+    \item H\&P Exercise 5.18 (list L15, Q6) asks where fences turn a weaker hardware model (PSO) into TSO and into SC.
   \end{itemize}
 \end{frame}
 
 \begin{frame}{\texttt{volatile} is not \texttt{atomic}}
   \begin{itemize}
-    \item \texttt{volatile} tells the compiler every access is observable: do not delete or merge it. It exists for memory-mapped I/O and \texttt{setjmp}/signal-handler cases.
-    \item It does \textbf{not} make \texttt{x++} atomic, does \textbf{not} order surrounding non-volatile accesses, and emits \textbf{no} barriers. Concurrent \texttt{volatile} accesses are still a data race in C++.
-    \item \texttt{std::atomic} gives atomicity and ordering; the compiler may still optimize it where the model allows (e.g., merge adjacent relaxed loads).
+    \item \texttt{volatile} tells the compiler every access is observable: do not delete or merge it. It exists for memory-mapped I/O and \texttt{setjmp}/signal-handler cases (Class 11).
+    \item It does \textbf{not} make \texttt{x++} atomic, does \textbf{not} order surrounding non-volatile accesses, and emits \textbf{no} barriers: a \texttt{volatile int} load compiled to a plain \texttt{mov} here. Concurrent \texttt{volatile} accesses are still a data race in C++.
+    \item \texttt{std::atomic} gives atomicity and ordering; the compiler may still optimize it where the model allows.
     \item Meyers, EMC++ item 40: \emph{Use \texttt{std::atomic} for concurrency, \texttt{volatile} for special memory.}
   \end{itemize}
-  \pitfall{Old C code and some Java habits use \texttt{volatile} flags between threads. In C and C++ that is a race; replace with \texttt{atomic} (C: \texttt{\_Atomic}/\texttt{<stdatomic.h>}).}
+  \pitfall{Old C code and some Java habits use \texttt{volatile} flags between threads. In C and C++ that is a race; use \texttt{std::atomic} (C: \texttt{\_Atomic}/\texttt{<stdatomic.h>}).}
 \end{frame}
+
+% ============================================================ LOCK-FREE
+\section{Lock-free building blocks}
 
 \begin{frame}[fragile]{Compare-and-swap and a lock-free push}
 \begin{lstlisting}[language=C++]
 struct Node { int value; Node* next; };
 std::atomic<Node*> head{nullptr};
-
 void push(int v) {
     Node* n = new Node{v, head.load(std::memory_order_relaxed)};
     while (!head.compare_exchange_weak(n->next, n,
@@ -358,9 +599,8 @@ void push(int v) {
 \end{lstlisting}
   \footnotesize
   \begin{itemize}
-    \item \texttt{compare\_exchange(expected, desired)}: if \texttt{*this == expected}, store \texttt{desired} and return true; else load the current value into \texttt{expected} and return false. One \texttt{lock cmpxchg} on x86.
-    \item \texttt{\_weak} may fail spuriously (it maps to LL/SC on ARM); fine inside a loop.
-    \item \textbf{Lock-free}: some thread always makes progress, even if others are suspended. Not the same as fast: under contention every failed CAS is a wasted line transfer.
+    \item \texttt{compare\_exchange(expected, desired)}: if \texttt{*this == expected}, store \texttt{desired} and return true; else load the current value into \texttt{expected} and return false. One \texttt{lock cmpxchg} on x86 (observed above).
+    \item \texttt{\_weak} may fail spuriously (LL/SC on ARM); fine inside a loop.
     \item Release on success publishes \texttt{n}'s fields to whichever thread acquires \texttt{head}.
   \end{itemize}
 \end{frame}
@@ -382,9 +622,21 @@ void push(int v) {
   \vspace{2mm}
   \begin{itemize}
     \item CAS compares \emph{values}, not histories: ``A again'' looks the same as ``A still''.
-    \item Fixes: a version counter next to the pointer (double-width CAS, or tag bits in unused pointer bits); or \textbf{safe memory reclamation} --- hazard pointers, epoch-based reclamation --- so a node is not reused while any thread may still read it.
     \item Even without ABA, \texttt{pop} reads \texttt{old->next} from a node another thread may have freed: lock-free structures need a reclamation scheme (Williams 1e ch.~7).
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Fixing ABA: tags and safe reclamation}
+  \begin{itemize}
+    \item \textbf{Tagged pointer:} store a version counter with the pointer and bump it on every successful CAS; ``A with tag 0'' $\ne$ ``A with tag 3''. Needs a double-width CAS (\texttt{cmpxchg16b}) or spare pointer bits.
+    \item \textbf{Hazard pointers:} each thread publishes the node it is about to dereference; a node is freed only when no hazard pointer names it.
+    \item \textbf{Epoch-based reclamation:} free a node only after every thread has passed a quiescent point since it was unlinked.
+  \end{itemize}
+  \footnotesize Observed here (\texttt{Listas/check/L15/aba.cpp}, the interleaving scripted step by step):
+  \vspace{1mm}
+
+  \scriptsize\texttt{untagged: thread 1 CAS succeeded, popped 1, head is now node 2 (B was popped by thread 2: head points to a node the stack no longer owns)}\\
+  \texttt{tagged:   thread 1 CAS failed (expected tag 0, head tag 3); retry succeeded, popped node 1, head is now node 3}
 \end{frame}
 
 \begin{frame}[fragile]{A spinlock: test-and-test-and-set}
@@ -406,10 +658,13 @@ public:
 \end{lstlisting}
   \footnotesize
   \begin{itemize}
-    \item A bare \texttt{exchange} loop writes the line on every attempt: every waiter keeps stealing it in M state. Spinning on a \emph{load} keeps the line in S in every waiter's cache; traffic happens only when it is released.
-    \item Spinlocks suit very short critical sections with one thread per core. If the holder is descheduled, waiters burn their time slices --- a \texttt{std::mutex} sleeps instead.
+    \item A bare \texttt{exchange} loop (TAS) writes the line on every attempt: every waiter keeps stealing it in M. Spinning on a \emph{load} (TTAS) keeps it in S in every waiter's cache; traffic happens only at release.
+    \item Spinlocks suit very short critical sections, one thread per core. If the holder is descheduled, waiters burn their time slices --- \texttt{std::mutex} sleeps instead.
   \end{itemize}
 \end{frame}
+
+% ============================================================ WORK/SPAN
+\section{Work and span}
 
 \begin{frame}{Work and span (MIT 6.172 L7--L8)}
   \begin{columns}[T]
@@ -424,7 +679,6 @@ public:
         \foreach \u/\v in {a/b,a/c,b/d,b/e,c/f,c/g,d/h,e/h,f/i,g/i,h/j,i/j} { \draw[->] (\u) -- (\v); }
         \draw[warn, very thick, ->] (a) -- (b); \draw[warn, very thick, ->] (b) -- (d); \draw[warn, very thick, ->] (d) -- (h); \draw[warn, very thick, ->] (h) -- (j);
       \end{tikzpicture}
-
       \scriptsize $T_1 = 10$ nodes; $T_\infty = 5$ (red path); parallelism $= 2$.
     \end{column}
     \begin{column}{0.58\textwidth}
@@ -432,37 +686,398 @@ public:
       \begin{itemize}
         \item Model a parallel computation as a DAG of unit tasks.
         \item \textbf{Work} $T_1$: total tasks (time on one core). \textbf{Span} $T_\infty$: longest path (time on infinitely many cores).
-        \item Lower bounds: $T_P \ge T_1 / P$ and $T_P \ge T_\infty$.
-        \item A greedy scheduler achieves $T_P \le T_1/P + T_\infty$: near-linear speedup while $P \ll T_1/T_\infty$, the \textbf{parallelism}.
+        \item \textbf{Parallelism} $T_1/T_\infty$: the maximum useful number of cores.
         \item Parallel sum of $n$ numbers by divide and conquer: $T_1 = \Theta(n)$, $T_\infty = \Theta(\log n)$.
-        \item The model ignores memory: coherence traffic and false sharing are why real speedup falls short.
       \end{itemize}
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}{Pitfalls}
-  \footnotesize
+\begin{frame}{Proposition: the bounds on $T_P$}
+  \textbf{Lower bounds.} For any scheduler on $P$ cores: $T_P \ge T_1/P$ (work law) and $T_P \ge T_\infty$ (span law). Hence speedup $T_1/T_P \le \min(P,\, T_1/T_\infty)$.
+  \vspace{2mm}
+
+  \textbf{Greedy bound.} A greedy scheduler (never idles a core while a task is ready) achieves $T_P \le T_1/P + T_\infty$.
+  \vspace{2mm}
+
+  \textbf{Proof sketch.} Classify each time step:
+  \begin{enumerate}
+    \item \emph{Complete step:} at least $P$ tasks ready, $P$ executed. At most $T_1/P$ such steps (only $T_1$ tasks exist).
+    \item \emph{Incomplete step:} fewer than $P$ ready, all executed. Every ready task at the start of the step is a source of the remaining DAG, so the longest remaining path shrinks by one: at most $T_\infty$ such steps.
+  \end{enumerate}
+  Adding both kinds: $T_P \le T_1/P + T_\infty$. \hfill$\square$
+  \vspace{1mm}
+
+  \footnotesize Consequence: near-linear speedup while $P \ll T_1/T_\infty$. The model ignores memory --- coherence traffic and false sharing are why real speedup falls short.
+\end{frame}
+
+% ============================================================ WORKED EXAMPLES
+\section{Worked examples}
+
+\begin{frame}{Worked example 1: a cache block ping-ponging --- problem}
+  \footnotesize\textbf{Source:} Tanenbaum \& Bos, \emph{Modern Operating Systems} 4e, ch.~8, Problem 10, pp.~589--590 (list L15, Q1); solved in the solutions manual.
+  \vspace{2mm}
+
+  \normalsize
+  ``When the TSL instruction is used for multiprocessor synchronization, the cache block containing the mutex will get shuttled back and forth between the CPU holding the lock and the CPU requesting it if both of them keep touching the block. To reduce bus traffic, the requesting CPU executes one TSL every 50 bus cycles, but the CPU holding the lock always touches the cache block between TSL instructions. If a cache block consists of 16 32-bit words, each of which requires one bus cycle to transfer, and the bus runs at 400 MHz, what fraction of the bus bandwidth is eaten up by moving the cache block back and forth?''
+\end{frame}
+
+\begin{frame}{Worked example 1: steps and answer}
+  \begin{enumerate}
+    \item \textbf{Method:} count bus cycles of transfers per 50-cycle period.
+    \item TSL writes, so the requester needs the block exclusively: block moves holder $\to$ requester, 16 words $=$ 16 bus cycles.
+    \item The holder touches the block before the next TSL: it moves back, another 16 cycles.
+    \item Per 50-cycle period: $2 \times 16 = 32$ cycles. Fraction $32/50 = 0.64$.
+  \end{enumerate}
+  \vspace{2mm}
+  \textbf{Answer.} 64\% of the bus bandwidth (agrees with the manual). The 400 MHz does not change the fraction.
+  \vspace{2mm}
+
+  \textbf{Interpretation.} One waiter polling a lock with a \emph{writing} instruction eats most of the interconnect --- the MESI steps 5--6 loop. Spinning on a read (TTAS, MOS ch.~8 Problem 7; list L15, Q4) removes it.
+\end{frame}
+
+\begin{frame}{Worked example 2: two spin loops under SC and TSO --- problem}
+  \footnotesize\textbf{Source:} Hennessy \& Patterson, \emph{Computer Architecture} 6e, Exercise 5.15, p.~456 (list L15, Q2); solution in the solutions manual.
+  \vspace{2mm}
+
+  \normalsize
+  ``Consider the following code segments running on two processors P1 and P2. Assume A and B are initially 0.
+  \begin{center}
+  \begin{tabular}{l@{\qquad\qquad}l}
+    P1: & P2:\\
+    \texttt{While (B == 0);} & \texttt{While (A==0);}\\
+    \texttt{A=1;} & \texttt{B = 1;}
+  \end{tabular}
+  \end{center}
+  a. If the processors adhere to sequential consistency (SC) consistency model. What are the possible values of A and B at the end of the segments? Show the statement interleaving supporting your answer(s). b. Repeat (a) if the processors adhere to the total store order (TSO) consistency model.''
+\end{frame}
+
+\begin{frame}{Worked example 2: steps and answer}
+  \begin{enumerate}
+    \item \textbf{SC.} P1 can write A only after reading $B \ne 0$; P2 can write B only after reading $A \ne 0$. In any interleaving the first write would need the other write to have happened already: no write ever happens. Example: P1 reads B = 0, P2 reads A = 0, P1 reads B = 0, \ldots\ forever.
+    \item \textbf{TSO.} TSO relaxes only store$\to$load order. Each segment is read-then-write: there is no store followed by a load to reorder. TSO allows nothing SC forbids here.
+  \end{enumerate}
+  \vspace{2mm}
+  \textbf{Answer.} Under both: A = 0, B = 0, and neither loop ever finishes (agrees with the manual).
+  \vspace{2mm}
+
+  \textbf{Interpretation.} To tell two models apart you need a litmus test that exercises the relaxed order --- here, a store followed by a load (the SB test).
+\end{frame}
+
+\begin{frame}{Worked example 3: the compiler breaks SC --- problem}
+  \footnotesize\textbf{Source:} H\&P 6e, Exercise 5.16, pp.~456--457 (list L15, Q3).
+  \vspace{2mm}
+
+  \normalsize
+  ``Consider the following code segments running on two processors P1 and P2. Assume A, and B, are initially 0. Explain how an optimizing compiler might make it impossible for B to be ever set to 2 in a sequentially consistent execution model.
+  \begin{center}
+  \begin{tabular}{l@{\qquad\qquad}l}
+    P1: & P2:\\
+    \texttt{A=1;} & \texttt{B=1;}\\
+    \texttt{A=2;} & \texttt{While (A <> 1);}\\
+    \texttt{While (B == 0);} & \texttt{B = 2;}
+  \end{tabular}
+  \end{center}''
+\end{frame}
+
+\begin{frame}{Worked example 3: steps and answer}
+  \begin{enumerate}
+    \item Unoptimized, SC allows B = 2: \texttt{B=1}, \texttt{A=1}, P2 reads A = 1 and exits, \texttt{B=2}, \texttt{A=2}. P2 must observe the \emph{transient} A = 1.
+    \item In P1 alone, \texttt{A=1; A=2;} has no read in between: \texttt{A=1} is a dead store, and the compiler deletes it. A is never 1, P2 spins forever, B is never 2.
+    \item Also legal: P2 loads A once and spins on a register (exactly what happened to \texttt{wait\_plain} in problem 1).
+  \end{enumerate}
+  \vspace{2mm}
+  \textbf{Answer.} Dead-store elimination of \texttt{A=1} (agrees with the manual).
+  \vspace{2mm}
+
+  \textbf{C++ view.} With plain \texttt{int} the program has a data race: UB, both transformations allowed. With \texttt{std::atomic<int>} the hoisted load is gone, but merging \texttt{A=1; A=2;} is still allowed --- correct code never depends on seeing a transient value.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 4: false sharing in a parallel sum --- problem}
+  \footnotesize\textbf{Source:} H\&P 6e, Exercise 5.28, pp.~459--460 (list L15, Q5); solution in the manual.
+  \vspace{1mm}
+
+  ``An application is calculating the number of occurrences of a certain word in a very large number of documents. [\ldots] They created a huge array---\texttt{word\_count}---of 32-bit integers, every element of which is the number of times the word occurred in some document. In a second phase, the computation is moved to a small SMP server with four processors. Each processor sums up approximately $\frac14$ of the array elements. Later, one processor calculates the total sum.''
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+for (int p = 0; p<=3; p++) // Each iteration of is executed on a separate processor.
+{
+    sum [p] = 0;
+    for (int i = 0; i < n/4; i++) // n is size of word_count and is divisible by 4
+        sum[p] = sum[p] + word_count[p+4*i];
+}
+total_sum = sum[0] +sum[1]+sum[2]+sum[3] //executed only on processor.
+\end{lstlisting}
+  ``a. Assuming each processor has a 32-byte L1 data cache. Identify the cache line sharing (true or false) that the code exhibits. b. Rewrite the code to reduce the number of misses to elements of the array \texttt{word\_count}. c. Identify a manual fix you can make to the code to rid it of any false sharing.''
+\end{frame}
+
+\begin{frame}{Worked example 4: steps}
+  \footnotesize (Read ``32-byte L1 data cache'' as 32-byte lines, as the manual does: 8 \texttt{int}s per line.)
+  \normalsize
+  \begin{enumerate}
+    \item[(a)] \texttt{sum[0..3]}: 16 bytes, one line; processor $p$ writes only \texttt{sum[p]}, every iteration $\Rightarrow$ \textbf{false sharing}, the line ping-pongs in M. \texttt{word\_count}: processor $p$ reads elements $p, p+4$ of every line $\Rightarrow$ every line fetched by all four (false sharing too, but read-only: 4 misses per line, no invalidations). True sharing only in the final total.
+    \item[(b)] Contiguous quarters: \texttt{for (i = p*n/4; i < (p+1)*n/4; i++)} --- each line read by one processor.
+    \item[(c)] One line per partial sum (\texttt{alignas(64)}, or \texttt{int sum[4][8]}), or better a local accumulator written once.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 4: measured here and interpreted}
+  \texttt{Listas/check/L15/false\_sharing.cpp}: $n = 2^{24}$, 4 threads, \texttt{sum} updated through a \texttt{volatile} pointer so every update is a real store (otherwise g++ keeps \texttt{sum[p]} in a register and the effect disappears).
+  \vspace{2mm}
+
   \begin{itemize}
-    \item \textbf{Testing only on x86:} TSO hides missing acquire/release that AArch64 will expose. Test on ARM, and run TSan, which checks the language model, not the CPU.
+    \item All four variants printed the expected total 16\,777\,215.
+    \item In the runs here (list L15, Q5, and again for this deck), ``blocked, padded sums'' was clearly faster than the shared \texttt{sum[4]} variants, and the local accumulator fastest; blocking alone helped little.
+    \item Absolute times differ between runs: measure them yourself (median of several runs, same machine).
+  \end{itemize}
+  \vspace{1mm}
+  \textbf{Interpretation.} The fix that matters is the one that removes \emph{written} shared lines. Read-only false sharing costs extra misses, which the prefetcher partly hides.
+\end{frame}
+
+\begin{frame}{Worked example 5: Peterson on a store-buffer machine --- problem}
+  \footnotesize\textbf{Origin:} original exercise of the previous list version on MOS 4e \S2.3.3, Fig.~2-24 (Peterson's solution).
+  \vspace{2mm}
+
+  \normalsize
+  \texttt{enter\_region(process)}: \texttt{other = 1 - process; interested[process] = TRUE; turn = process; while (turn == process \&\& interested[other] == TRUE);} \quad \texttt{leave\_region}: \texttt{interested[process] = FALSE}.
+  \begin{enumerate}
+    \item[(a)] Which memory model does MOS's correctness argument assume? Give an x86-TSO execution in which both processes are in their critical regions at once.
+    \item[(b)] With \texttt{std::atomic}, which memory orders make it correct? Is release/acquire enough?
+    \item[(c)] Predict the violation counts of \texttt{peterson.cpp} for relaxed, release/acquire, \texttt{seq\_cst}.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 5: the TSO execution}
+  \centering
+  \begin{tikzpicture}[font=\scriptsize, x=1cm, y=0.75cm]
+    \node[anchor=east] at (0,0) {P0};
+    \node[anchor=east] at (0,-2) {P1};
+    \foreach \x/\t in {1.8/{\texttt{int[0]=T} (buffered)}, 4.8/{\texttt{turn=0} (buffered)}, 7.8/{read \texttt{turn}: 0 (own buffer)}, 10.8/{read \texttt{int[1]}: F}} { \node[box, fill=ok!15, text width=24mm] at (\x,0) {\t}; }
+    \foreach \x/\t in {1.8/{\texttt{int[1]=T} (buffered)}, 4.8/{\texttt{turn=1} (buffered)}, 7.8/{read \texttt{turn}: 1 (own buffer)}, 10.8/{read \texttt{int[0]}: F}} { \node[box, fill=warn!15, text width=24mm] at (\x,-2) {\t}; }
+    \node[accent] at (6.3,-3.2) {both loops exit; both enter the critical region; only then do the buffers drain};
+  \end{tikzpicture}
+  \vspace{2mm}
+  \begin{itemize}
+    \item (a) MOS's argument assumes \textbf{SC}. Each process's load of \texttt{interested[other]} passes its own earlier store: it is the SB litmus test.
+    \item (b) All accesses \texttt{seq\_cst} (or a \texttt{seq\_cst} fence between the stores and the loop). Release/acquire cannot order a store before a \emph{later} load.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Worked example 5: observed on this machine}
+  \centering\footnotesize
+  \begin{tabular}{@{}lrr@{}}
+    \toprule
+    Memory order & violations, run for this deck & previous list version (three runs) \\
+    \midrule
+    relaxed / relaxed & 30 & 4, 3, 14 \\
+    release / acquire & 16 & 18, 3, 22 \\
+    \texttt{seq\_cst} / \texttt{seq\_cst} & 0 & 0, 0, 0 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3mm}
+
+  \raggedright
+  \begin{itemize}
+    \item $2 \times 10^6$ entries per thread. Violations are rare --- a few per $4 \times 10^6$ --- because the window is a few cycles wide. A short test would pass.
+    \item The \texttt{seq\_cst} stores are \texttt{xchg}, which drains the store buffer; the others are plain \texttt{mov}.
+    \item \textbf{Interpretation:} the TSO reordering is not hypothetical: an ordinary x86 laptop shows it. And 0 violations in the \texttt{seq\_cst} column is evidence, not proof: the proof is the total-order argument.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Worked example 6: work, span and the greedy bound}
+  \footnotesize\textbf{Origin:} original exercise of the previous list version. A DAG of unit tasks with $T_1 = 10^9$, $T_\infty = 10^6$.
+  \normalsize
+  \begin{enumerate}
+    \item[(a)] Parallelism $T_1/T_\infty = 1000$. Best speedup on 64 cores: $\min(64, 1000) = 64$.
+    \item[(b)] Guaranteed by greedy: $T_{64} \le 10^9/64 + 10^6 = 16.625 \times 10^6$ $\Rightarrow$ speedup $\ge 10^9 / 16.625\times10^6 \approx 60.15$.
+    \item[(c)] Efficiency $\ge T_1/(T_1 + P T_\infty) \ge 0.9 \iff P \le 10^9/(9 \times 10^6) = 111.1$: largest $P = 111$.
+    \item[(d)] Divide-and-conquer sum of $n = 2^{20}$: $T_1 = 2^{20} - 1 = 1\,048\,575$ additions, $T_\infty = 20$, parallelism $\approx 52\,429$.
+  \end{enumerate}
+  \vspace{1mm}
+  \footnotesize Numbers asserted in \texttt{Listas/check/L15-check.py}. \textbf{Interpretation:} the bound is about the DAG; real runs fall short through coherence traffic, false sharing, bandwidth and scheduling overhead.
+\end{frame}
+
+% ============================================================ EMPIRICAL
+\section{Testing and measuring}
+
+\begin{frame}[fragile]{Running a litmus test (real output, this machine)}
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\tiny]
+template <std::memory_order ST, std::memory_order LD>
+long run() {                                   // count (r1, r2) == (0, 0)
+    std::atomic<int> x{0}, y{0};
+    int r1 = 0, r2 = 0;  long both0 = 0;
+    std::barrier sync(2, [&]() noexcept { both0 += (r1 == 0 && r2 == 0); x.store(0); y.store(0); });
+    std::thread a([&] { for (int i = 0; i < N; ++i) { x.store(1, ST); r1 = y.load(LD); sync.arrive_and_wait(); } });
+    std::thread b([&] { for (int i = 0; i < N; ++i) { y.store(1, ST); r2 = x.load(LD); sync.arrive_and_wait(); } });
+    a.join(); b.join();
+    return both0;
+}
+\end{lstlisting}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+iterations: 200000                                 iterations: 200000
+relaxed         : (0,0) seen 804 times              relaxed         : (0,0) seen 416 times
+release/acquire : (0,0) seen 5041 times             release/acquire : (0,0) seen 1045 times
+seq_cst         : (0,0) seen 0 times                seq_cst         : (0,0) seen 0 times
+\end{lstlisting}
+  \footnotesize Two runs side by side (\texttt{sb.cpp}, g++ 15.2 \texttt{-O2 -pthread}). The counts vary a lot between runs; the zero for \texttt{seq\_cst} is what the model guarantees. Lab target: $(0,0)$ must be 0 under \texttt{seq\_cst}.
+\end{frame}
+
+\begin{frame}{Litmus testing: method and threats}
+  \begin{itemize}
+    \item \textbf{Method:} run the two threads many times with a barrier per iteration so they start close together; count each outcome; compare with what the model allows.
+    \item \textbf{Threats:}
+      \begin{itemize}
+        \item a test harness that synchronizes too strongly (e.g.\ a \texttt{seq\_cst} operation between the store and the load) hides the reordering;
+        \item threads that rarely overlap (one starts long after the other) never race: counts near 0 prove nothing;
+        \item x86 shows only store$\to$load reordering: message-passing bugs (relaxed flag) show up on ARM, not here --- \texttt{message\_passing.cpp} printed 0 stale reads for both relaxed and release/acquire on this machine.
+      \end{itemize}
+    \item \textbf{Conclusion:} tests can show a bug exists; correctness comes from a happens-before argument.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{ThreadSanitizer and other tools (described)}
+  \begin{itemize}
+    \item \textbf{TSan} (\texttt{-fsanitize=thread}, Linux/macOS): instruments every access and tracks happens-before (vector clocks); reports data races --- including the relaxed-flag message passing that x86 hardware hides, because it checks the \emph{language} model.
+    \item On this machine \texttt{-fsanitize=thread} fails to link (mingw64 g++ 15.2 ships no \texttt{libtsan}): run TSan in WSL2 or a VM, as the lab says. Lab target: 0 TSan reports.
+    \item \textbf{Model checkers} for the C++ memory model (e.g.\ CDSChecker, GenMC) explore all allowed executions of small tests --- they find the rare ones.
+    \item \textbf{ARM hardware} (Apple Silicon, Raspberry Pi, cloud AArch64) shows load/store reorderings x86 cannot.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Measuring contention and false sharing}
+  \begin{itemize}
+    \item \textbf{Benchmarks:} $T$ threads doing a fixed number of lock/increment/unlock (\texttt{spinlock.cpp}) or partial sums (\texttt{false\_sharing.cpp}); vary $T = 1, 2, 4, 8$; report best or median of several runs and the ratio between variants. Check the result value every run (here: counter exactly $T \times 10^6$).
+    \item \textbf{Counters (Linux, described):} \texttt{perf stat} for cycles and cache misses; \texttt{perf c2c} finds lines with cross-core HITM traffic --- false sharing shows up directly.
+    \item \textbf{Threats:} more threads than physical cores (time slicing, a preempted spinlock holder); frequency scaling; the optimizer keeping a ``shared'' counter in a register (use \texttt{volatile} access or an atomic in the benchmark); timing thread creation.
+  \end{itemize}
+  \pitfall{No timings in this deck: the programs print them; they vary run to run and machine to machine. Report ratios, the spread, and the machine.}
+\end{frame}
+
+% ============================================================ PITFALLS
+\section{Pitfalls}
+
+\begin{frame}{Pitfalls: ordering}
+  \begin{itemize}
+    \item \textbf{Testing only on x86:} TSO hides missing acquire/release that AArch64 exposes. Test on ARM and run TSan.
     \item \textbf{Weakening orders by guesswork:} every \texttt{relaxed} needs an argument for why nothing is published through it.
-    \item \textbf{Mixing atomic and non-atomic access} to the same object (e.g., reading an atomic through a plain pointer).
-    \item \textbf{Assuming atomics are free:} every RMW is a locked instruction; contended ones serialize on a cache line.
-    \item \textbf{False sharing} between per-thread counters, queue head and tail, or a lock and the data it protects.
-    \item \textbf{Lock-free without reclamation:} use-after-free and ABA. Prefer a mutex unless you have measured the need.
+    \item \textbf{Release/acquire for Dekker/Peterson-style code:} store$\to$load order needs \texttt{seq\_cst}.
+    \item \textbf{Mixing atomic and non-atomic access} to the same object.
     \item \textbf{\texttt{volatile} for synchronization.}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls: performance}
+  \begin{itemize}
+    \item \textbf{Assuming atomics are free:} every RMW is a locked instruction; contended ones serialize on a cache line.
+    \item \textbf{False sharing} between per-thread counters, a queue's head and tail, or a lock and the data it protects.
+    \item \textbf{Spinning with \texttt{exchange}} (TAS): every attempt is a write.
+    \item \textbf{Spinlocks with more threads than cores:} waiters spin while the holder is descheduled.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls: lock-free code}
+  \begin{itemize}
+    \item \textbf{Lock-free without reclamation:} use-after-free in \texttt{pop}, and ABA.
+    \item \textbf{Assuming lock-free means fast:} a mutex is often faster under contention, and always simpler. Prefer a mutex unless you have measured the need.
+    \item \textbf{16-byte atomics assumed lock-free:} \texttt{atomic<P16>::is\_always\_lock\_free} was false here; check it.
   \end{itemize}
   \pitfall{``It passed a million runs'' is not evidence for a memory-ordering argument. Litmus outcomes can be rare on one machine and common on another.}
 \end{frame}
+
+\begin{frame}{Misconceptions}
+  \begin{itemize}
+    \item \textbf{``Coherence means all cores see writes in the same order.''} Only per location. Across locations, that is consistency --- TSO, not SC.
+    \item \textbf{``\texttt{seq\_cst} is always expensive.''} On x86 only \texttt{seq\_cst} stores (\texttt{xchg}) and fences cost extra; loads are plain \texttt{mov}.
+    \item \textbf{``Relaxed atomics can lose increments.''} No: atomicity holds; only ordering with other data is lost.
+    \item \textbf{``A data race only gives a wrong value.''} It is undefined behaviour: the compiler may delete your loop (problem 1).
+  \end{itemize}
+\end{frame}
+
+% ============================================================ IN-CLASS EXERCISES
+\section{In-class exercises}
+
+\begin{frame}{Exercise 1}
+  In the message-passing program, the store becomes \texttt{memory\_order\_relaxed} (the load stays \texttt{acquire}).
+  \begin{enumerate}
+    \item[(a)] What does the C++ standard say about the program now?
+    \item[(b)] What can go wrong on AArch64? On any machine?
+    \item[(c)] Why does a test on x86 not reveal it?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Exercise 1 --- answer (original exercise of the previous list version)}
+  \begin{enumerate}
+    \item[(a)] A relaxed store synchronizes with nothing: no happens-before between \texttt{data = 42} and the read; two conflicting non-atomic accesses $\Rightarrow$ \textbf{data race, UB}.
+    \item[(b)] AArch64: the relaxed store is a plain \texttt{str} that may become visible before the store to \texttt{data}: the consumer sees \texttt{ready} and \texttt{data == 0}. Anywhere: the compiler may move \texttt{data = 42} after the store.
+    \item[(c)] On x86 both versions are plain \texttt{mov}s and TSO keeps stores in order; \texttt{message\_passing.cpp} found 0 stale reads for both. The bug is latent.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Exercise 2}
+  Construct an ABA interleaving for the Treiber-stack \texttt{pop}:
+  \begin{center}
+    \texttt{old = head.load(); next = old->next; head.compare\_exchange(old, next);}
+  \end{center}
+  starting from the stack \texttt{A $\to$ B $\to$ C}, with two threads. What does \texttt{head} point to at the end, and why is it wrong?
+\end{frame}
+
+\begin{frame}{Exercise 2 --- answer (original exercise of the previous list version)}
+  \begin{enumerate}
+    \item T1: \texttt{old = A}, \texttt{next = B}; preempted.
+    \item T2: pops A, pops B (and frees or reuses B), pushes A back: stack \texttt{A $\to$ C}.
+    \item T1: CAS sees \texttt{head == A}, succeeds, sets \texttt{head = B}.
+  \end{enumerate}
+  \texttt{head} now points to B, a node no longer in the stack (possibly freed): C is lost, and the next \texttt{pop} reads freed memory. Fix: a version tag with the pointer (the tagged run of \texttt{aba.cpp} failed the CAS and retried correctly) or safe reclamation.
+\end{frame}
+
+\begin{frame}{Exercise 3}
+  On x86-64 with g++ 15.2 at \texttt{-O2}, which instruction does each compile to?
+  \begin{enumerate}
+    \item[(a)] \texttt{a.load(std::memory\_order\_seq\_cst)}
+    \item[(b)] \texttt{a.store(v, std::memory\_order\_release)}
+    \item[(c)] \texttt{a.store(v)} (default order)
+    \item[(d)] \texttt{a.fetch\_add(1, std::memory\_order\_relaxed)}
+  \end{enumerate}
+  Explain (c) with the store buffer.
+\end{frame}
+
+\begin{frame}{Exercise 3 --- answer}
+  \begin{enumerate}
+    \item[(a)] \texttt{mov} --- TSO loads are already ordered.
+    \item[(b)] \texttt{mov} --- TSO stores are already ordered with earlier accesses.
+    \item[(c)] \texttt{xchg} --- the only reordering TSO allows is a later load passing this store; \texttt{xchg} is implicitly locked and waits for the store buffer to drain.
+    \item[(d)] \texttt{lock xadd} --- an RMW must own the line, whatever the order.
+  \end{enumerate}
+  All four observed in the \texttt{-S} output shown earlier.
+\end{frame}
+
+\begin{frame}{Exercise 4}
+  Eight threads each increment \texttt{counts[id]} in \texttt{long counts[8]} a billion times.
+  \begin{enumerate}
+    \item[(a)] Is there a data race? Is there a performance problem? Describe it in MESI terms.
+    \item[(b)] Give two fixes.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Exercise 4 --- answer}
+  \begin{enumerate}
+    \item[(a)] No data race: each thread writes its own element. But the 64 bytes are one cache line: every increment needs the line in M, invalidating it in the other seven caches --- the line ping-pongs (false sharing).
+    \item[(b)] \texttt{struct alignas(64) Slot \{ long n; \}; Slot counts[8];} --- one line per thread (64 $=$ \texttt{hardware\_destructive\_interference\_size} here); or count in a local variable and store once at the end.
+  \end{enumerate}
+\end{frame}
+
+% ============================================================ CLOSING
+\section{Wrap-up}
 
 \begin{frame}{Lab brief}
   \labbox{
     \textbf{Lab 15 --- \texttt{Labs/lab-15-memory-model-atomics/}}
     \begin{itemize}
-      \item MIT 6.172 \textbf{HW10 Data Synchronization} and \textbf{HW4 Cilk and Reducers} (OCW Fall 2018); run with OpenCilk, or port to \texttt{std::thread}/OpenMP.
-      \item Columbia W4995's bonus \texttt{rel-acq.cpp} and \texttt{atomic.cpp} lecture code under ThreadSanitizer, on x86-64 and, if available, on AArch64.
+      \item MIT 6.172 \textbf{HW10} \emph{Data Synchronization} and \textbf{HW4} \emph{Cilk \& Reducers} (OCW; OpenCilk or a port to \texttt{std::thread}/OpenMP).
+      \item Store-buffering litmus test, $10^6$ iterations per order: count $(r_1, r_2)$ outcomes.
+      \item Message passing relaxed vs.\ release/acquire under TSan and, if available, on ARM.
+      \item False sharing: unpadded vs.\ \texttt{alignas(64)} counters at $T = 2, 4, 8$; instruction table per memory order (x86-64 and AArch64).
     \end{itemize}
-    Measurable output: for the store-buffering litmus test, the count of $r1 = r2 = 0$ outcomes per $10^6$ trials with \texttt{relaxed} vs.\ \texttt{seq\_cst} on each machine; for false sharing, the throughput ratio of padded vs.\ packed per-thread counters at your core count.
+    Measurable output: $(0,0)$ count 0 under \texttt{seq\_cst}; unpadded/padded time ratio (median of 5); HW10 tests pass with 0 TSan reports. Litmus and false sharing build on MinGW; TSan and OpenCilk need Linux.
   }
 \end{frame}
 
@@ -471,37 +1086,47 @@ public:
   \begin{itemize}
     \reading{Williams, \emph{C++ Concurrency in Action} 1e ch.~5 \emph{The C++ memory model and operations on atomic types}}{main}
     \reading{Williams 1e ch.~7 \emph{Designing lock-free concurrent data structures}, ch.~8 \emph{Designing concurrent code}}{main}
-    \reading{Gustedt, \emph{Modern C} ch.~18 \emph{Threads}, ch.~19 \emph{Atomic access and memory consistency}}{C11 view}
-    \reading{Meyers, \emph{Effective Modern C++} item 40 (\texttt{std::atomic} vs.\ \texttt{volatile})}{idiom}
-    \reading{Hennessy \& Patterson 6e ch.~5 \emph{Thread-Level Parallelism} (coherence, consistency)}{hardware}
-    \reading{Andrist \& Sehr, \emph{C++ High Performance} 2e ch.~11 \emph{Concurrency}}{C++}
-    \reading{Zhirkov, \emph{Low-Level Programming} ch.~17 \emph{Multithreading}}{x86 view}
-    \reading{Drepper, \emph{What Every Programmer Should Know About Memory} \S6 (free; gap book)}{multicore caches}
-    \reading{MIT 6.172 L6--L8, L16--L17 (OCW)}{lectures}
+    \reading{Gustedt, \emph{Modern C} ch.~19 \emph{Atomic access and memory consistency}}{C side}
+    \reading{Meyers, \emph{Effective Modern C++} item 40}{\texttt{atomic} vs.\ \texttt{volatile}}
+    \reading{Hennessy \& Patterson 6e ch.~5 \emph{Thread-Level Parallelism}}{coherence, consistency}
+    \reading{Andrist \& Sehr, \emph{C++ High Performance} 2e ch.~11 \emph{Concurrency}}{practice}
+    \reading{Zhirkov, \emph{Low-Level Programming} ch.~17 \emph{Multithreading}; Love, LKD 3e ch.~9--10}{low level}
+    \reading{Drepper, \emph{What Every Programmer Should Know About Memory} \S6 (free)}{caches, sharing}
+    \reading{MIT 6.172 L6--L8, L16, L17; cppreference \texttt{std::memory\_order}}{lectures}
   \end{itemize}
 \end{frame}
 
 \begin{frame}{Self-check questions}
   \begin{enumerate}
-    \item Trace the MESI states of one line when core 0 reads, core 1 reads, core 1 writes, core 0 reads.
-    \item Why does false sharing slow a correct program, and how do you detect it?
-    \item Which reordering does x86-TSO allow, and which litmus test exposes it?
-    \item In the message-passing example, what can go wrong if the store is \texttt{relaxed}? If the load is \texttt{relaxed}?
-    \item What does a \texttt{seq\_cst} store compile to on x86-64, and why is a \texttt{seq\_cst} load just a \texttt{mov}?
-    \item Construct an ABA interleaving for the lock-free stack and name two fixes.
-    \item For a DAG with $T_1 = 10^6$ and $T_\infty = 10^3$, bound $T_{64}$ under a greedy scheduler.
+    \item Which outcome of the store-buffering test does x86-TSO allow that SC forbids, and which instruction prevents it?
+    \item Give a happens-before argument for the message-passing example; what breaks if the store is \texttt{relaxed}?
+    \item What does a \texttt{seq\_cst} store compile to on x86-64, and an acquire load?
+    \item Why is \texttt{volatile bool ready} not a correct publication flag?
+    \item Explain false sharing with MESI states, and how padding fixes it.
+    \item Construct an ABA interleaving for a CAS-based stack \texttt{pop}.
+    \item A computation has $T_1 = 10^9$ and $T_\infty = 10^6$. What is its parallelism, and what speedup can 64 cores reach at best?
   \end{enumerate}
 \end{frame}
 
 \begin{frame}{Summary}
   \begin{itemize}
-    \item Coherence (MESI) keeps each line consistent; writing shared lines makes them ping-pong, and false sharing does it by accident.
-    \item Store buffers and compilers reorder; SC is what you get only for data-race-free \texttt{seq\_cst} code.
-    \item Happens-before = sequenced-before + synchronizes-with; release/acquire is the pattern under every lock.
-    \item On x86 only \texttt{seq\_cst} stores and RMWs cost barriers; on AArch64 acquire/release have their own instructions.
-    \item CAS enables lock-free code, which brings ABA and memory reclamation with it.
-    \item Work and span bound parallel speedup; the memory system decides how close you get.
+    \item Coherence orders writes to one location; the memory model orders accesses to different ones.
+    \item x86 is TSO: a later load may pass an earlier store (observed here); ARM reorders more; the compiler reorders everywhere.
+    \item C/C++: data races are UB; release/acquire builds happens-before for message passing; \texttt{seq\_cst} adds a total order for store$\to$load patterns.
+    \item On x86 only \texttt{seq\_cst} stores, fences and RMWs cost extra instructions; contended written lines cost the most.
+    \item CAS builds lock-free structures; ABA and memory reclamation are the hard parts; TTAS beats TAS.
+    \item Work/span bounds speedup; memory effects explain the gap.
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Next class: performance engineering, SIMD and the capstone}
+  \begin{itemize}
+    \item Measuring whole programs: profilers, hardware counters, benchmarks done right.
+    \item Vectorization: SSE/AVX, what auto-vectorization needs, intrinsics.
+    \item Putting Classes 01--15 together on one program.
+  \end{itemize}
+  \vspace{2mm}
+  \footnotesize Prepare: see \texttt{rules/16\_performance-simd-capstone.md} for the readings.
 \end{frame}
 
 \end{document}

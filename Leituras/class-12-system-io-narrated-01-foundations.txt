@@ -1,0 +1,229 @@
+Class 12. System-Level I O and Caching I O. File 1 of 6: Part one, motivation; Part two, the formal setup; and Part three, robust I O.
+
+Math is spoken, code and shell commands are described as the order of operations and never read, and hexadecimal values are spelled in words. This deck quotes no timings, only exact system-call counts; programs were run on this course's Windows machine with MSYS2 mingw64 GCC 15.2 and are quoted exactly as printed, while fsync, O direct, mmap, the Linux page cache and strace are described from CS APP, Kerrisk and APUE.
+
+Part one. Motivation.
+
+This part has three ideas: a system call costs the same however few bytes it moves; returned is not written, and written is not durable; and the same program can print its lines in a different order depending on where its output goes.
+
+One point one. Count the lines of a file: 151,391 system calls or 20.
+
+The experiment. A text file of 151,390 bytes with 5000 lines is counted twice on this course's machine, with the read call wrapped so that every call to it is counted. The program is the rio count program, built with MinGW GCC 15.2. These are counts, not timings.
+
+The first method reads one byte per read call. It finds 5000 lines and makes 151,391 read calls. The second method uses the RIO package's buffered line reader, rio read line b. It also finds 5000 lines, and makes 20 read calls.
+
+Same answer, same bytes moved, and over 7500 times fewer traps into the kernel.
+
+Where the two counts come from. 151,391 equals 151,390 plus one: one call per byte, plus the call that returns zero, which is how read reports end of file. And 20 equals the ceiling of 151,390 divided by 8192, plus one: one refill per 8192-byte buffer, which is 8 kibibytes, plus the call that returns end of file. The ceiling of 151,390 over 8192 is 19, because 18 buffers hold 147,456 bytes and the rest needs a nineteenth; 19 plus one is 20.
+
+CS APP, section 10.5.2, calls the first approach "inefficient, requiring a trap to the kernel to read each byte in the file".
+
+The key idea. A system call has a cost that does not depend on how many bytes it moves. Buffering turns many small requests into few large ones.
+
+One point two. Returned is not written; written is not durable.
+
+Walk four calls and say where the bytes are once each call returns. After fprintf returns, the bytes are in the standard I O buffer, in user memory. After fflush returns, they are in the kernel's page cache. After a write on a descriptor returns, they are also in the kernel's page cache. After fsync returns, they are on the device, or at least in the device's own cache.
+
+Two kinds of crash follow from that. A crash of the process loses what is still in its standard I O buffer. A crash of the machine, a power loss, also loses dirty pages in the page cache, the pages the kernel has not yet written back.
+
+Databases, editors and package managers must know exactly which layer holds their data; TLPI section 13.3 is the reference.
+
+The pitfall. "The write succeeded" tells you the kernel has a copy. It says nothing about the disk.
+
+One point three. Same program, different output order.
+
+The program, from TLPI Exercise 13-4, which is question 8 of list L12, does two things. First it calls printf with the text "If I had more time," followed by a newline. Then it calls write directly on standard output, descriptor 1, with the 43 bytes "I would have written you a shorter letter." followed by a newline.
+
+On this machine, with standard output redirected to a file, the file shows the write line first: "I would have written you a shorter letter.", and only then "If I had more time,".
+
+Why. printf only fills a user-space buffer; write goes straight to the kernel. On a terminal, the order is the program order, because a terminal stream is line buffered.
+
+The key idea. To reason about I O you must know which layer each call talks to, and when each layer passes data down. That is this class. Worked example 2 in part nine traces this program step by step.
+
+Recap of part one. You should be able to explain where the counts 151,391 and 20 come from. You should be able to say, for fprintf, fflush, write and fsync, where the bytes are once the call returns. You should be able to say what a process crash loses and what a power loss loses. You should be able to say why printf and write can come out in the reverse order when output goes to a file.
+
+Part two. The formal setup.
+
+This part defines the Unix I O model: files as byte sequences, descriptors and positions, the five calls, and the short count. It ends with a recap of the three kernel tables behind a descriptor.
+
+Two point one. Unix I O: a file is a sequence of bytes. CS APP section 10.1.
+
+A file is a sequence of m bytes: B zero, B one, and so on through B k, up to B m minus one.
+
+All I O devices, disks, terminals and networks, are modelled as files, so one small interface, called Unix I O, serves them all.
+
+Opening a file returns a small nonnegative integer, the descriptor. The kernel keeps all the other state.
+
+Every process starts with descriptors 0, 1 and 2 open: standard input, standard output and standard error, named STDIN FILENO, STDOUT FILENO and STDERR FILENO.
+
+The kernel keeps a file position, k, initially zero, for each open file; lseek sets it.
+
+A read of n bytes copies bytes starting at B k into memory and adds the count to k. Reading when k is greater than or equal to m is end of file, EOF. There is no "EOF character" in the file: end of file is a condition the read call reports, not a byte.
+
+Closing frees the kernel's structures; when a process exits, the kernel closes everything it had open.
+
+Two point two. File types and pathnames. CS APP section 10.2.
+
+A regular file holds arbitrary bytes. "Text" versus "binary" is the application's view; to the Linux kernel there is no difference.
+
+A directory is an array of links, each mapping a name to a file. It always contains dot, itself, and dot dot, its parent.
+
+A socket is a file used to talk to another process across a network; class 14 previews it.
+
+Other types are named pipes, symbolic links, and character and block devices.
+
+An absolute pathname starts at the root, slash; a relative pathname starts at the current working directory.
+
+The figure, after part of CS APP Figure 10.1, draws a tree: the root holds bin, etc, home and usr; home holds droh and bryant; droh holds the file hello dot c. From the directory home bryant, the relative path to hello dot c is dot dot, then droh, then hello dot c: up one level, then down into droh.
+
+The pitfall. Windows, this machine, ends text lines with a carriage return and a line feed, and its C runtime translates the newline character in "text mode". CS APP's aside on end-of-line indicators describes it; part ten shows it happening.
+
+Two point three. open and close. CS APP section 10.3.
+
+open takes a file name, flags and a mode, and returns a new descriptor or minus one. close takes a descriptor and returns zero or minus one.
+
+The rule that matters most: open returns the smallest descriptor not currently open in the process.
+
+The flags are exactly one of O read only, O write only, or O read write, combined by bitwise or with others: for example O creat, create the file if it is missing; O trunc, truncate it to zero length if it exists; and O append, which before each write sets the position to the end of the file.
+
+The mode gives the permission bits of a new file, named from S I R U S R, read by the user, through S I X O T H, execute by others. The file actually gets the mode with the bits of the process's umask cleared: the mode, bitwise and, the complement of the umask.
+
+The CS APP example. With a umask that masks group write and other write, and a requested mode of read and write for user, group and others, the file gets read and write for the user and read only for group and others.
+
+Closing a descriptor that is already closed is an error.
+
+The usage shown opens out dot t x t for writing, creating it and truncating it, with read and write permission for the user. Then it checks the result: if the descriptor is negative, it prints the error with perror, naming the file, and exits with status 1. The trap is skipping that check.
+
+Two point four. read, write, lseek. CS APP section 10.4, and TLPI chapter 4.
+
+read takes a descriptor, a buffer and a count n, and returns the number of bytes read, zero at end of file, or minus one on error. write takes the same three and returns the number of bytes written, or minus one on error. lseek takes a descriptor, an offset and a "whence", and returns the new offset, or minus one on error.
+
+read copies at most n bytes from the current position; the return value says how many.
+
+write copies at most n bytes to the current position, or to the end of the file when the descriptor has O append.
+
+For lseek, whence is SEEK SET, counting from zero; SEEK CUR, counting from the current position; or SEEK END, counting from the end. An lseek to offset zero from the end returns the file size.
+
+lseek fails on pipes, sockets and terminals, with the error ESPIPE: they have no position.
+
+The return type of read and write, s size t, is signed so that minus one can mean error. On x86-64 Linux it is a long, and the unsigned size t is an unsigned long, per a CS APP aside. On this machine, which follows the LLP64 model, s size t and size t are 8 bytes, but off t, the offset type, is only 4 bytes; part ten shows it.
+
+Two point five. Definition: short count.
+
+The definition. A call to read or write with a count n returns a short count when it returns a value r with r at least zero and less than n. A short count is not an error; CS APP section 10.4.
+
+When it happens, four cases.
+
+End of file on reads: with 20 bytes left and 50 requested, the first read returns 20, and the next returns zero.
+
+Terminals: each read returns one text line.
+
+Pipes and sockets: internal buffer limits and network delays; both read and write may be short.
+
+Signals: a handler interrupts a slow call, which then returns a partial count, or minus one with errno set to EINTR. Class 11 covered this.
+
+CS APP notes that in practice there are no short counts on disk files except at end of file, and none on disk writes. But code that reads "a file" is soon handed a pipe.
+
+Two point six. Recap: three tables behind every descriptor. CS APP section 10.8.
+
+The figure, after CS APP Figure 10.12, draws three tables. On the left, the descriptor table, one per process, with slots fd 0 through fd 4. In the middle, the open-file table, shared by all processes, with one entry per open: here file A and file B, each with a position and a reference count of 1. On the right, the v-node table, also shared by all, holding each file's access information, size and type. fd 1 points to file A's entry, which points to its v-node; fd 4 points to file B's entry, which points to its v-node. The two descriptors name different files; nothing is shared.
+
+The position lives in the open-file entry. The stat information lives in the v-node.
+
+Two opens of one file give two entries and two positions. dup, dup2 and fork give one shared entry. Class 11 traced this.
+
+Recap of part two. You should be able to state the Unix I O model: a file is a sequence of bytes, a descriptor names an open file, the kernel keeps the position, and end of file is a condition, not a character. You should be able to state the lowest-descriptor rule for open, and compute a new file's permissions from a mode and a umask. You should be able to give the contracts of read, write and lseek, including what zero and minus one mean. You should be able to define a short count and give its four causes. You should be able to say which of the three tables holds the position and which holds the size.
+
+Part three. Robust I O.
+
+This part builds a read loop that survives short counts and proves it correct, then presents the RIO package from CS APP: its unbuffered pair, its buffered reader, the read-count proposition, and the short counts observed on this machine.
+
+Three point one. Proposition: a read loop that survives short counts.
+
+The routine is called read n. It takes a descriptor, a buffer and a count n, and promises to read exactly n bytes unless end of file or an error comes first. It returns the number of bytes read, which is less than n only at end of file, or minus one.
+
+The order of operations. Keep a count of bytes left, starting at n, and a pointer into the buffer, starting at its beginning. While bytes are left: call read for the bytes left, at the pointer. If read returns a negative value, then if errno is EINTR a handler ran, so go round again; any other error returns minus one. If read returns zero, that is end of file: leave the loop. Otherwise subtract the count from the bytes left and advance the pointer by the count. After the loop, return n minus the bytes left.
+
+The proposition. If read only ever returns minus one, zero, or a count from 1 up to the bytes left, then read n returns n, or fewer bytes only if end of file was reached, or minus one on a real error.
+
+The proof, by a loop invariant, in four steps.
+
+Step one, the invariant: the pointer minus the start of the buffer equals n minus the bytes left, and those bytes are the next bytes of the file, in order.
+
+Step two: a positive return r keeps it, because the bytes left drop by r and the pointer advances by r.
+
+Step three: EINTR changes nothing and retries.
+
+Step four: the loop ends either when the bytes left reach zero, so all n bytes were read, or on a return of zero, end of file; in both cases the routine returns n minus the bytes left, which by the invariant is the number of bytes read. That ends the proof.
+
+Three point two. RIO unbuffered: rio read n and rio write n. CS APP Figure 10.4.
+
+rio read n has the shape just proved. It keeps the bytes left and a buffer pointer. In its loop it calls read for the bytes left. If read returns a negative value and errno is EINTR, it sets the count read to zero, so the loop calls read again; any other error returns minus one, with errno set by read. If read returns zero, end of file, it breaks out. Otherwise it subtracts the count and advances the pointer. It returns n minus the bytes left, which is never negative.
+
+rio write n has the same shape for writing, with one difference: it treats a return of zero or less as the failure case. If errno is EINTR, it sets the count written to zero and calls write again; otherwise it returns minus one. Then it subtracts the count and advances the pointer. When the loop ends, it returns n.
+
+So rio read n returns short only at end of file, and rio write n never returns short.
+
+These are the same as Stevens' read n and write n, as a CS APP aside notes.
+
+Three point three. RIO buffered: the rio t read buffer. CS APP section 10.5.2.
+
+The figure draws one buffer, rio buf, of 8192 bytes, in three regions from left to right. First, bytes already consumed. Then the unread bytes, rio cnt of them, starting where the pointer rio bufptr points. Then stale bytes, left over from earlier. The unread region is served by memcpy, with no system call.
+
+The structure rio t holds four fields: the descriptor, rio fd; the count of unread bytes, rio cnt; the pointer to the next unread byte, rio bufptr; and the buffer itself, rio buf, of RIO BUFSIZE bytes, which is 8192.
+
+rio read init b, given a rio t and a descriptor, sets up an empty buffer, with rio cnt equal to zero, bound to that descriptor. Call it once per descriptor.
+
+rio read line b, given the rio t, a user buffer and a maximum length, returns the next text line, including its newline, at most the maximum length minus one bytes, and terminates it with a NUL byte.
+
+rio read n b, given the rio t, a user buffer and n, returns up to n raw bytes from the same buffer. So lines and binary data can be mixed on one descriptor; that is what HTTP needs.
+
+Do not mix the buffered functions with rio read n on one descriptor: bytes already in the buffer would be skipped.
+
+Three point four. rio read: a buffered read. CS APP Figure 10.7.
+
+rio read is the internal routine everything buffered is built on. It takes a rio t, a user buffer and n.
+
+The order of operations. While the buffer holds no unread bytes, refill it: call read on the descriptor for the whole buffer's size, and store the result in rio cnt. If that result is negative and errno is not EINTR, return minus one; if errno is EINTR, the loop simply tries again. If the result is zero, that is end of file: return zero. Otherwise reset the buffer pointer to the start of the buffer.
+
+Once the buffer holds data, copy the smaller of n and rio cnt bytes from the buffer pointer to the user buffer with memcpy, advance the buffer pointer by that count, decrease rio cnt by it, and return the count.
+
+Four properties follow.
+
+First, the same contract as read: minus one with errno on error, zero on end of file, and a short count when fewer bytes are buffered than were asked for.
+
+Second, a short count from the refill is fine: the buffer is just partly full.
+
+Third, so every loop built on read can be made buffered by substituting rio read: that is exactly how rio read n b and rio read line b are written.
+
+Fourth, the state lives in the caller's rio t, not in a static buffer, so it is thread-safe, unlike Stevens' original readline.
+
+Three point five. rio read line b, and how many reads it costs. CS APP Figure 10.8.
+
+rio read line b takes the rio t, a user buffer and a maximum length. It loops with a counter n from 1 while n is less than the maximum length. Each time round, it asks rio read for one byte. If it got one byte, it stores it in the user buffer and advances; if that byte is a newline, it increments n and leaves the loop. If rio read returned zero, end of file, then if n is still 1 nothing was read and it returns zero; otherwise some data was read, and it leaves the loop. If rio read returned an error, it returns minus one. After the loop it stores a terminating NUL byte and returns n minus one, the number of bytes stored.
+
+The proposition. Reading a whole file of m bytes, m at least zero, with rio read line b makes exactly the ceiling of m over 8192, plus one, calls to read, for a regular file without short counts before end of file.
+
+The derivation, in three steps.
+
+Step one: read is called only when rio cnt is less than or equal to zero, that is, when the buffer is drained.
+
+Step two: each refill returns the smaller of 8192 and the bytes remaining, and the buffer is drained before the next refill.
+
+Step three: so the ceiling of m over 8192 refills bring data, and one more returns zero.
+
+The check: with m equal to 151,390, that is 19 plus 1, which is 20: the count observed in the motivation.
+
+Three point six. Short counts observed on this machine.
+
+The short count program does two experiments.
+
+First, a 25-byte file, opened read only and in binary mode, is read with 10-byte requests in a loop that prints each return value and stops when the return is not positive.
+
+Second, a pipe inside one process, made with MinGW's underscore pipe call with a 4096-byte buffer in binary mode. The program writes the 10 bytes "hello pipe" into the write end, then reads from the read end asking for 100 bytes, the size of its buffer. Then it closes the write end, the last writer, and reads again.
+
+The real output, three lines. File, 10-byte requests: 10, 10, 5, 0. Pipe: asked 100, got 10, the text "hello pipe". Pipe after closing the write end: 0.
+
+What it shows. The file gives the CS APP pattern: full, full, short, zero. The pipe returns what it holds now; a loop that insisted on 100 bytes would block waiting for more. And end of file on a pipe needs every write end closed, as class 11 showed.
+
+Recap of part three. You should be able to describe read n as an order of operations and prove it with its loop invariant. You should be able to say what rio read n and rio write n guarantee about short counts. You should be able to describe the rio t buffer and its three regions, and explain why rio read has the same contract as read. You should be able to derive the read count of rio read line b, the ceiling of m over 8192 plus one, and check it on 151,390 bytes. You should be able to explain why the buffered RIO functions can be mixed with each other but not with rio read n. You should be able to read the short-count output of this machine: 10, 10, 5, 0 for the file, and 10 then 0 for the pipe.

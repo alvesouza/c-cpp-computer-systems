@@ -58,7 +58,7 @@ assert math.isclose(85 / 4, 21.25)                      # the manual's figure (F
 assert math.gcd(4, 2) == 2 and (5 - 4) % 2 != 0
 assert not ({2 * i + 4 for i in range(100)} & {4 * i + 5 for i in range(100)})
 
-# Q11 original AVX2 dot product, i7-9750H bounds (cycles per element)
+# Q11 (Bakhvalov Ch. 9 Q2) worked example: AVX2 dot product, i7-9750H bounds (cycles per element)
 lat, fp_ports, ld_ports = 4, 2, 2
 scalar = lat / 1                                 # one add chain
 acc4 = max(lat / 4, 2 / ld_ports, 2 / fp_ports)  # 4 chains; 2 loads and 2 FP ops (mul, add) per element

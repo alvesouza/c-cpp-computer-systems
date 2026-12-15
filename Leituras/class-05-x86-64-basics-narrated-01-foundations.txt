@@ -1,0 +1,161 @@
+Class 05. Machine-Level Programming one: x86-64 Basics. File 1 of 6: Parts one to four: orientation, motivation, the instruction set view, registers and operands.
+
+Math is spoken; code and assembly are described as the order of operations and never read; register names are said as letters and hexadecimal values are spelled in words after the word hex. Every listing and program output comes from this course's machine, the Intel Core i7-9750H, with gcc 15.2 from MSYS2 targeting MinGW-w64, unless it is called typical Linux output, simplified, or quoted from CS APP, which is Computer Systems: A Programmer's Perspective, third edition. On this machine the C type long is 4 bytes, so CS APP's 64-bit long is written long long.
+
+Part one. Orientation: the agenda, where this class sits, the goals and the toolchain.
+
+The class has twelve blocks. First, the motivation: two programs from one function, types hidden in instructions, and a branch that costs three to nine times as much as it should. Second, the view from the instruction set architecture: history, program encodings and data formats. Third, registers and sub-registers, operand forms and address arithmetic. Fourth, data movement: the move instructions, zero and sign extension, push and pop. Fifth, arithmetic: load effective address, unary and binary operations, shifts, and the 128-bit multiply and divide.
+
+Sixth, control: condition codes, the set instructions, jumps, and the conditional move, with the difference between legality and profitability. Seventh, loops: do-while, jump to the middle, guarded do-while, and for. Eighth, the switch statement: jump tables and compare trees. Ninth, worked examples from list L05, which come from the practice and homework problems of the CS APP book. Tenth, AT and T syntax against Intel syntax, and the System V calling convention against the Windows x64 one. Eleventh, the empirical side: objdump, the debugger gdb, tests that run assembly against C, a benchmark of a branch against a conditional move, and the perf tool. Twelfth, pitfalls, in-class exercises, the lab and the readings.
+
+A note on the name of the book. CS APP is Computer Systems: A Programmer's Perspective, by Bryant and O'Hallaron, third edition. Every section number in this narration refers to it unless another book is named.
+
+Where this sits. The previous class, class 04, covered C plus plus objects and the calls the compiler inserts. This class covers the instructions the compiler actually emits: registers, operands, data movement, arithmetic, condition codes, branches, loops and switches. The next class, class 06, covers procedures, the stack, objects in assembly, and attacks on the stack.
+
+The model course is Harvard's CS 61, Unit 2, Assembly and machine programming, which reads CS APP section 1.4 and sections 3.0 to 3.7, and which sets Problem Set 2, the BinaryBomb, and a set of assembly exercises. The class also mirrors Carnegie Mellon's 15-213 lectures Machine-Level Programming one and two, and its Bomb Lab.
+
+The syntax used throughout is AT and T, the syntax of gcc, objdump, gdb and CS APP, with one section on Intel syntax near the end.
+
+The learning goals are seven. One, name the sixteen general-purpose registers, their 32-, 16- and 8-bit views and their roles in the calling convention, and state the zero-extension rule for 32-bit writes. Two, evaluate any memory operand by hand, the general form with a displacement, a base register, an index register and a scale, and translate AT and T syntax into Intel syntax. Three, read the move instructions, the zero- and sign-extending moves, push and pop, load effective address, the arithmetic, logic and shift instructions, and the 128-bit multiply and divide.
+
+Four, derive the condition codes produced by compare and test, and map the set, jump and conditional-move instructions back to signed or unsigned C comparisons. Five, state when a conditional move is legal and when it is profitable. Six, recognise compiled if statements, loops and switch statements with jump tables, at the debugging optimisation level and at optimisation levels one and two, and reverse-engineer a function from its assembly. Seven, check a reading with tools: objdump, gdb, tests of assembly against C, and benchmarks.
+
+The toolchain behind every listing. The compiler is gcc 15.2 from MSYS2, targeting MinGW-w64, that is, Windows x64. Every assembly listing and every program output in the deck was produced on that machine, unless it carries the label simplified, typical Linux output, or a citation of CS APP.
+
+The data model on this machine is called LLP64, and in it the C type long is 4 bytes, not 8. CS APP's 64-bit long is therefore written long long, or a type alias for a 64-bit integer, in the C sources compiled here. Keep this in mind every time the narration says "a 64-bit integer": in the book it is a long, on this machine it is a long long.
+
+The assembly was produced with gcc at optimisation level two, in AT and T syntax, with a flag that switches only the calling convention to System V, the Linux convention. Under it the arguments arrive in the registers r d i, r s i, r d x, r c x, r 8 and r 9, in that order, exactly as in CS APP. The assembler directives that clutter Windows output were removed, and the comments in the listings were added by hand.
+
+Objects on this machine are in the Windows format, PE slash COFF, not the Linux format ELF. One visible consequence: jump tables live in a read-only data section called r data on Windows, where Linux calls it ro data.
+
+The perf tool is Linux-only. Its use is shown as typical Linux usage, with no numbers. All programs, listings and measurements are kept with the course build files.
+
+Register names are spoken in this narration as letters: "r a x", "e a x", "a l". They are never read with their written punctuation. Assembly is never read line by line; each listing is described as the order of operations.
+
+You should be able to: list the twelve blocks of the class; say which class comes before and after; state the seven goals; and explain why long is 4 bytes on the course machine and what that changes when you compile a CS APP example.
+
+Part two. Motivation: three reasons to read assembly.
+
+Motivation one: one C function, two programs. The function is called scale. It takes two 64-bit integers, x and y, and returns x plus 4 times y.
+
+Compiled at optimisation level zero, the function becomes ten instructions. It saves the frame pointer by pushing it, copies the stack pointer into the frame pointer, stores the first argument into a stack slot 8 bytes below the frame pointer, and stores the second argument into a slot 16 bytes below. Then it reloads y from its slot, computes 4 times y with a load effective address, reloads x from its slot, adds the two, restores the frame pointer by popping it, and returns.
+
+At level zero every variable gets a stack slot, and each statement is translated on its own, so that the debugger can show and change every variable.
+
+Compiled at optimisation level two, the same function becomes two instructions: one load effective address that computes x plus 4 times y directly into the return register, and a return. One address computation does the whole job.
+
+So reading assembly tells you what you actually pay for, what the optimiser assumed, which was the subject of class 03, and, in the Bomb lab, what a program does when you have no source at all.
+
+Motivation two: the type lives in the instruction. Two functions each return whether a is less than b. In the first, a and b are signed 64-bit integers. In the second, they are unsigned 64-bit integers.
+
+The compiled code is nearly identical. Both zero the return register with an exclusive-or of e a x with itself. Both compare the second argument with the first, which sets the flags of a minus b. Both then write one byte of the result from the flags and return. The only difference is that one instruction. The signed version uses set-if-less, which reads the sign flag exclusive-or the overflow flag. The unsigned version uses set-if-below, which reads the carry flag.
+
+The same bits sit in the same registers, and the same compare instruction runs. Only the condition differs: "less" for signed, "below" for unsigned. A register holds bits. Whether those bits are an int, a pointer or an unsigned value is decided by each instruction that uses them.
+
+The key idea: reverse engineering a binary means recovering types from the instructions that touch the data.
+
+Motivation three: the same work, three to nine times slower. The kernel is a loop over 2 to the 20 ints, each between 0 and 255. For each element, if it is at least 128, add it to a sum. The kernel is compiled twice: once with a conditional jump, and once with a conditional move.
+
+Here are the timings, in nanoseconds per element, as ranges over three runs, measured on this course's machine, the Intel Core i7-9750H. The branch version, which uses jump-if-less-or-equal, costs 5.0 to 7.4 on random data, and 0.95 to 1.47 on sorted data. The conditional-move version, which uses conditional-move-if-greater-or-equal, costs 0.74 to 1.60 on random data and 0.80 to 1.17 on sorted data. The method and the threats to validity come in the empirical part.
+
+Four points. The same instructions execute on the same data; only the order of the data differs. On random data the branch is mispredicted about half the time, and the pipeline throws away work each time. The conditional-move version has no branch to predict, so its cost is flat. And to understand and control this, you must read the instructions gcc chose.
+
+You should be able to: describe how the level-zero and level-two versions of scale differ and why; explain why the signed and unsigned less-than functions differ in exactly one instruction; and say, with the measured numbers, why a branch on random data is slower than a conditional move.
+
+Part three. The view from the instruction set architecture: history, machine state, program encodings and data formats. This follows CS APP sections 3.1 to 3.3.
+
+A historical perspective, CS APP section 3.1. The line starts in 1978 with the 8086, a 16-bit processor with about 29 thousand transistors. Then the 80286 in 1982. Then the i386 in 1985: 32 bits, with a flat address space, and about 275 thousand transistors. The PentiumPro in 1995 added the conditional move. The Pentium 3 in 1999 added SSE, and the Pentium 4 in 2000 added SSE2. The Pentium 4E in 2004 brought EM64T, Intel's name for x86-64, an extension designed by AMD. And Haswell in 2013 added AVX2, with about 1.4 billion transistors.
+
+Three lessons. First, every processor in the line is backward compatible, so x86-64 still carries the 8- and 16-bit register names, the convention that a "word" is 16 bits, and some odd encodings. Second, AMD introduced the 64-bit extension and Intel adopted it as EM64T, later Intel64; the course calls it x86-64. The transistor counts and years are in CS APP on printed pages 203 to 204. Third, 32-bit machines can address about 4 gigabytes. Current x86-64 machines use up to 256 terabytes, which is 2 to the 48 bytes, and the instruction set allows 2 to the 64. That is CS APP, printed page 202.
+
+The programmer-visible state. Picture one core of the processor. Inside it there are sixteen general registers, each 64 bits wide. There is the instruction pointer, called r i p, which is the program counter. There are the condition codes. And there are the sixteen x m m registers, numbered 0 to 15, for floating point and SIMD work. Outside the processor sits memory, holding code, data and heap, and the stack. The processor sends addresses to memory, and data and instructions travel in both directions.
+
+The instruction set hides caches, pipelines, register renaming and out-of-order execution: you see a sequential machine. That is CS APP section 3.2.1. Memory is a byte-addressed array of virtual addresses. C types, arrays and structs do not exist at this level. Only sizes and addresses do.
+
+Program encodings, from a C file to bytes, CS APP section 3.2. Take a C file, mstore dot c. The preprocessor turns it into a preprocessed file. The compiler proper turns that into assembly text, mstore dot s. This class reads at that stage. The assembler turns the assembly into machine code in an object file, mstore dot o, and objdump reads at that stage. Finally the linker turns the object into an executable.
+
+Asking gcc for assembly output stops after compilation; asking for an object file stops after assembly. The assembler turns each line into bytes, and the addresses of other functions and globals are left as relocations for the linker, which is the subject of class 07. The debugging optimisation level, called O g, "optimise for debugging", is CS APP's choice for readable output. Levels one and two restructure the code more.
+
+Machine-level code: assembly and bytes side by side. The function is multstore. It takes x, y and a pointer called dest. It calls a function mult2 on x and y, and stores the result through dest.
+
+At the debugging level the compiled code does this. It pushes the callee-saved register r b x to save it. It copies the third argument, the dest pointer, from r d x into r b x, because r b x survives the call. It calls mult2. It stores the returned value, which is in r a x, to the memory that r b x points to. It pops r b x to restore it, and returns.
+
+Then objdump shows the bytes of the same function. The push is one byte. The register copy is three bytes. The call is five bytes: the opcode e 8 followed by four zero bytes. The store is three bytes, the pop one byte, the return one byte. The output is real objdump output of the Windows object, with trailing padding cut.
+
+Three observations. Instructions are 1 to 15 bytes long, and a push of a register is a single byte. The call's target is a 4-byte hole of zeros that the linker fills in. And the instruction sequence is the same as CS APP's example in section 3.2.2: the instruction set is the same on Windows and on Linux.
+
+Data formats, CS APP section 3.3, Figure 3.1. Walk the C types. A char is what Intel calls a byte, suffix b, 1 byte. A short is a word, suffix w, 2 bytes. An int is a double word, suffix l, 4 bytes. A long under the Linux data model LP64 is a quad word, suffix q, 8 bytes. A char pointer is a quad word, suffix q, 8 bytes. A float is single precision, suffix s, 4 bytes. A double is double precision, suffix l, 8 bytes.
+
+Four remarks. "Word" means 16 bits because the line started as a 16-bit machine. The suffix is part of the mnemonic: there are move-byte, move-word, move-long and move-quad. The suffix l means a 4-byte integer and also an 8-byte double, and there is no ambiguity, because floating point uses different instructions and different registers. And on this course's machine, with LLP64, long is 4 bytes and takes the suffix l; you use long long, or the fixed-width 64-bit type, to get q.
+
+You should be able to: name the milestones from the 8086 to Haswell and say where the conditional move and x86-64 came in; list the programmer-visible state; trace a C file through preprocessor, compiler, assembler and linker and say where this class and objdump read; explain the hole in the call encoding; and give the size and suffix of every C scalar type, on Linux and on this machine.
+
+Part four. Registers and operands. This covers the sixteen integer registers, their roles, the zero-extension rule, operand forms and address arithmetic, with a worked exercise.
+
+The sixteen integer registers and their views. The first eight carry historical names: r a x, r b x, r c x, r d x, r s i, r d i, r b p and r s p. The other eight are numbered r 8 to r 15, and x86-64 added them.
+
+Each 64-bit register has three smaller views. The low 32 bits form the 32-bit view: e a x for r a x, e b x, e c x, e d x, e s i, e d i, e b p, e s p, and r 8 d to r 15 d for the numbered ones. The low 16 bits form the 16-bit view: a x, b x, c x, d x, s i, d i, b p, s p, and r 8 w to r 15 w. The low 8 bits form the byte view: a l, b l, c l, d l, then s i l, d i l, b p l and s p l, and r 8 b to r 15 b. This is CS APP Figure 3.2.
+
+The 8086 also named bits 15 to 8 of the first four registers: a h, b h, c h and d h. Compilers rarely use them.
+
+Register roles in the System V calling convention. Walk the table. r a x holds the return value and is saved by the caller. r b x has no special role and is saved by the callee. r c x is the fourth argument, caller-saved. r d x is the third argument, caller-saved. r s i is the second argument, caller-saved. r d i is the first argument, caller-saved. r b p is the optional frame pointer, callee-saved. r s p is the stack pointer. r 8 and r 9 are the fifth and sixth arguments, caller-saved. r 10 and r 11 are scratch, caller-saved. And r 12 to r 15 have no special role and are callee-saved.
+
+Four remarks. The roles are a convention, the ABI, the application binary interface, not hardware. The exception is the stack pointer, which push, pop, call and return use implicitly. When you read a function, start by labelling r d i, r s i and r d x with the parameter names, and r a x with the result. The saving rules and stack frames are class 06. And Windows x64 passes its first four arguments in r c x, r d x, r 8 and r 9, which comes at the end of this class.
+
+Writing part of a register: the zero-extension rule. The deck shows a real experiment. Each line starts by setting all of r a x to minus one, which is sixteen hex f digits, all ones. Then it runs one instruction, and reads r a x afterwards. The experiment is a small C file with inline assembly, run on the course machine.
+
+Writing the value 5 into the byte view a l leaves fourteen hex f digits followed by zero five. Only the lowest byte changed.
+
+Writing 5 into a h, bits 15 to 8, leaves twelve hex f digits, then zero five, then f f. Only the second byte changed.
+
+Writing 5 into the 16-bit view a x leaves twelve hex f digits followed by zero zero zero five. Only the low two bytes changed.
+
+Writing 5 into the 32-bit view e a x leaves the value 5 in all 64 bits: fifteen hex zeros then a five. The upper half was cleared.
+
+Writing minus one into the 32-bit view e a x leaves eight hex zeros followed by eight hex f digits: hexadecimal f f f f f f f f, which is 4,294,967,295, not minus one.
+
+And writing 5 into the full r a x leaves 5.
+
+The key idea: a write to a 32-bit register zeroes bits 63 to 32. A write to an 8- or 16-bit register leaves the other bits unchanged.
+
+Three consequences. First, a 32-bit move from e d i to e a x is, by itself, the conversion from unsigned int to a 64-bit unsigned integer: there is no separate zero-extending move from 32 to 64 bits, because none is needed. Second, an exclusive-or of e a x with itself clears all 64 bits of r a x in 2 bytes. Third, moving minus one into e a x gives hexadecimal f f f f f f f f in r a x, not minus one in 64 bits.
+
+Operand forms, CS APP section 3.4.1, Figure 3.3. Walk the eight forms.
+
+An immediate is a constant written in the instruction; its value is the constant itself, for example hex one zero, sixteen.
+
+A register operand's value is the contents of the register, for example r a x.
+
+An absolute memory operand is a constant used as an address; its value is the memory at that address.
+
+An indirect operand names a register; its value is the memory at the address held in that register, for example the memory that r d i points to.
+
+Base plus displacement adds a constant to a base register and reads the memory there, for example 8 bytes above the stack pointer.
+
+Indexed adds a base register and an index register, and reads the memory there.
+
+Scaled indexed is the general form: a displacement, plus a base register, plus an index register times a scale, and the operand is the memory at that sum. For example, 4 plus r d i plus 8 times r s i.
+
+And RIP-relative takes a displacement plus the address of the next instruction, and reads the memory there; this is how a global variable is reached, for example the less-than counter used later in this class.
+
+Three remarks. The scale is 1, 2, 4 or 8, exactly the sizes of the C scalar types, so an array element a of i is one operand. At most one operand of an instruction may be in memory: there is no memory-to-memory move. And RIP-relative addressing is how position-independent code reaches globals, which is class 07.
+
+Address arithmetic: the general form. Picture the hardware. The index register is multiplied by the scale. The product is added to the base register and to the displacement. The sum is the effective address. A move uses the effective address to load from or store to memory. Load effective address stops there and delivers the address itself.
+
+Every memory form is a special case of this one: leave out the base, the index or the displacement and it becomes zero, and the scale defaults to 1. A form with no base, only an index times 8, is legal.
+
+The C mapping. Take a pointer a to 64-bit integers in r d i and an index i in r s i. The element a of i is the operand with base r d i, index r s i, scale 8. A field at offset 16 of the struct that p points to is 16 plus the base. And a of i plus 1 is the same as a of i with a displacement of 8 added. The same adder serves load effective address, which stops before memory.
+
+Worked exercise: evaluate operands. Here is the machine state. Register r a x holds hex two zero zero, which is 512. Register r c x holds 2. Register r d x holds hex one zero, which is 16. Memory, in 8-byte words: at address hex two zero zero the value hex one one; at hex two zero eight the value hex two two; at hex two one zero the value hex three three; at hex two one eight the value hex four four.
+
+Evaluate eight operands. One, the register r a x. Two, the immediate hex two zero eight. Three, the absolute address hex two zero eight. Four, indirect through r a x. Five, 8 plus r a x. Six, r a x plus r d x. Seven, hex one zero plus r a x plus r c x times 4. Eight, hex one f eight plus r c x times 8, with no base.
+
+Pause here and answer before you go on.
+
+The answers. One: hex two zero zero, the register's contents. Two: hex two zero eight, the immediate itself. Three: the memory at hex two zero eight, which is hex two two. Four: the memory at hex two zero zero, which is hex one one. Five: the memory at hex two zero eight, which is hex two two. Six: hex two zero zero plus hex one zero is hex two one zero, and the memory there is hex three three.
+
+Seven: hex one zero plus hex two zero zero plus 2 times 4 is hex two one eight, and the value there is hex four four. Eight: hex one f eight plus 2 times 8 is hex two zero eight, and the value there is hex two two.
+
+And a load effective address with the operand of question seven, writing into r b x, puts the address hex two one eight into r b x without touching memory.
+
+You should be able to: name all sixteen registers and their 32-, 16- and 8-bit views; give the System V role and saving rule of each; state the zero-extension rule and predict r a x after any partial write; list the operand forms; compute any effective address by hand; and say what load effective address does with the same operand.

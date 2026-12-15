@@ -1,0 +1,125 @@
+Class 10. Exceptions, the Kernel and Virtual Memory. File 3 of 6: Part five, the Linux view: areas, faults and mappings.
+
+Math is spoken, code and assembly are described as the order of operations and never read, and hexadecimal values are spelled in words after the word hex. Observed numbers come from this course's Windows x86-64 machine with MSYS2 GCC 15.2 at optimisation level two; Linux-only programs are described, not run here.
+
+Part five. The Linux view: areas, faults, mappings.
+
+This part covers CS APP sections 9.7.2 to 9.8.4: the virtual memory of a Linux process, areas, the page-fault handler's three questions, memory mapping, copy-on-write fork, execve as mapping, the mmap interface and a newline counter built on it, the rest of the interface with its Windows equivalents, an observed fault that is handled and restarted, and what you will build in WeensyOS.
+
+The virtual memory of a Linux process, CS APP figure 9.26. Read the picture from the top down. At the top, process-specific kernel data. Below it, kernel code and data, and physical memory; a brace marks these two as the kernel part. Then the user stack, growing down. A gap. The memory-mapped region, where shared libraries live. Another gap. The run-time heap, growing up, managed with brk. Then dot bss, dot data, and at the bottom dot text, which starts at hex four zero zero zero zero zero.
+
+Five facts. The user part, at the bottom, holds code and data from the executable, the heap, shared libraries and the stack: the same picture as in classes 05 to 09. The kernel part, at the top, is identical in every process: kernel code, global data, and a map of all physical memory, so the kernel can reach any frame, for example page tables. Then there is per-process kernel data: page tables, the kernel stack, and the task struct and mm struct records. The kernel part has the U S bit at 0: it is present in every address space, and unreachable from user mode. And the gaps cost nothing: no area, and no PTEs below the top level.
+
+Areas: how Linux describes an address space, CS APP section 9.7.2. The diagram shows a chain. The task struct, the kernel's record of a process, has a field mm pointing to an mm struct. The mm struct holds pgd, the page global directory, and mmap, the head of a list of vm area struct records. Each area record holds a start, an end, protection and flags, and the records are linked one to the next. The three shown are the shared libraries, the data, and the text. A dashed arrow shows pgd going to C R 3.
+
+Four facts. An area, also called a segment, is a contiguous range of existing virtual memory whose pages are related: code, data, heap, a library, the stack, each mmap. The vm start and vm end fields give the range. The vm prot field gives read and write permissions for all its pages. The vm flags field says shared or private, among other things. The pgd field points to the top-level page table; when the process runs, the kernel loads it into C R 3. And a page outside every area does not exist; the kernel keeps nothing for it.
+
+The key idea: two descriptions of one address space. The areas say what is legal; the page tables say what is resident now. A fault is the moment the kernel reconciles them.
+
+The Linux page-fault handler: three questions, CS APP figure 9.28. A page fault arrives at virtual address A.
+
+Question one: is A inside some area? If no, it is a segmentation fault, and the process gets SIGSEGV.
+
+Question two: is the access allowed by the area? If no, it is a protection exception, and again SIGSEGV.
+
+If yes to both, it is a normal fault: pick a victim, page in, fix the PTE, restart the instruction.
+
+Three details. Question one searches the areas by vm start and vm end; in practice that is a tree, not the list. Question two catches a write to a read-only area, a user-mode read of kernel memory, and so on. And copy-on-write adds a case: a write to a read-only PTE in a private, writable area is legal. The kernel copies the page, makes the PTE writable, and restarts.
+
+Memory mapping: every area is backed by an object, CS APP sections 9.8 and 9.8.1. Five points.
+
+A regular file: a page-sized piece of the file is the page's initial content, and nothing is read until the first touch.
+
+An anonymous file: all zeros. The first touch gets a zeroed frame, with no disk input or output. These are demand-zero pages: the heap, the stack, and dot bss.
+
+Once initialised, a page moves between DRAM and the swap area; swap space bounds the total of allocated virtual pages.
+
+A shared object: writes are seen by every process that maps it, and they reach the file.
+
+A private object: writes stay in the writer's copy. That is copy-on-write.
+
+The picture: above, processes 1 and 2 both point at one shared object, a single copy. Below, processes 1 and 2 start out pointing at one private object; after process 2 writes, process 2 points at its own copy.
+
+Copy-on-write fork, CS APP section 9.8.2. The figure has a before and an after. Before: the parent's page table and the child's page table both map virtual page 7, read-only, to frame A. Then the child writes. After: the parent still maps virtual page 7 read-only to frame A, while the child maps virtual page 7 read-write to frame B, the copy.
+
+Three facts. Fork copies the mm struct, the area records and the page tables, not the pages. It flags every page read-only and every area private copy-on-write, in both processes.
+
+The first write by either side is a protection fault. The kernel sees a copy-on-write area, copies the frame, points the writer's PTE at the copy and makes it writable. The parent's PTE stays read-only until it writes; then, with a reference count of 1, no copy is needed. That is list L10, question 11, worked example 5 below.
+
+So fork followed immediately by exec copies almost nothing; class 11 picks this up. WeensyOS Pset 3b makes you write the eager version first: copy every user page.
+
+Execve revisited: loading is mapping, CS APP section 9.8.3. Calling execve on a program file, with no arguments and no environment, takes four steps.
+
+One: delete the existing user areas.
+
+Two: map private areas for code, data, bss and stack. The text and data areas are backed by the program file; bss, stack and heap are demand-zero; all are private copy-on-write.
+
+Three: map shared areas, the shared libraries such as the C library's shared object.
+
+Four: set the program counter to the entry point.
+
+No byte of the program file is read by execve itself: code and data pages arrive by page faults as they are first used.
+
+The deck's table, from figure 9.31, gives each area's mapping. The user stack: private, demand-zero. Shared libraries: shared, file-backed. The heap: private, demand-zero. Dot bss: private, demand-zero. Dot data: private, file-backed. Dot text: private, file-backed.
+
+Mmap: create an area yourself, CS APP section 9.8.4. The function takes six arguments: a start address, a length, a protection, flags, a file descriptor and an offset; it returns a pointer.
+
+It asks the kernel for a new area of length bytes, mapping the object behind the file descriptor from the given offset. The start is only a hint, usually null. It returns the area's address, or MAP FAILED, which is minus 1 cast to a pointer, not null. Munmap, given a start and a length, deletes the area; later references fault, with SIGSEGV.
+
+The protection values say what the pages may do. PROT EXEC: executed. PROT READ: read. PROT WRITE: written. PROT NONE: not accessed at all.
+
+The flags say what the object is. MAP ANON: anonymous, demand-zero. MAP PRIVATE: private, copy-on-write. MAP SHARED: shared.
+
+Mmap in code: counting newlines. Linux only, not run here. The routine takes a path and returns a count. In order: open the file read-only, and on failure print the error and exit. Ask fstat for the file's size, and on failure print and exit. If the size is zero, close the file and return zero, because an mmap of length zero fails. Map the whole file, read-only and private, from offset zero. If the result is MAP FAILED, print and exit. Close the file descriptor; the mapping stays valid. Loop over every byte of the mapping, adding one for each newline character. Unmap the area with the same length. Return the count.
+
+No read calls, and no copy into a user buffer: each first touch of a page faults it in from the page cache. Class 12 compares this with read. MinGW has no memory-mapping header, so build this on Linux or WSL2.
+
+A note on the rules file. Its version of the same routine differs slightly: it returns minus 1 on failure instead of printing and exiting, returns zero when fstat fails or the file is empty, and closes the descriptor before checking for MAP FAILED. The deck's version is the one narrated here; both keep the two essentials, the zero-length check and the MAP FAILED test.
+
+The rest of the interface, and the Windows equivalents, from the Linux Programming Interface, chapters 49 and 50. Eight pairs, each with its purpose.
+
+An anonymous mmap corresponds to VirtualAlloc with reserve and commit: demand-zero memory.
+
+Munmap corresponds to VirtualFree with release: delete the area.
+
+Mprotect corresponds to VirtualProtect: change permissions.
+
+A shared mmap of a file descriptor corresponds to CreateFileMapping followed by MapViewOfFile: map a file.
+
+Msync corresponds to FlushViewOfFile: write dirty pages back.
+
+Mlock corresponds to VirtualLock: keep pages resident.
+
+Madvise and mincore correspond to PrefetchVirtualMemory and QueryWorkingSetEx: hints, and residency.
+
+And the proc self maps file corresponds to VirtualQuery: list the areas.
+
+Two notes. Windows splits reserve, which claims an address range, the equivalent of an area, from commit, which charges it against memory plus the page file. The frame still comes on first touch, as faults dot c showed. And observed here: the allocation granularity is 65536, so reservations start on 64 kibibyte boundaries, while protection works per 4 kibibyte page.
+
+Observed: a fault that is handled and restarted, on Windows. The program is restart dot c. Its include lines are elided on the slide.
+
+The order of operations. Two globals: a pointer to the page, and a counter of handled faults, declared volatile because it is changed behind the compiler's back.
+
+The fault handler takes the exception record. If the exception is not an access violation, it passes the exception on. It reads the faulting address from the record; if that address is outside the page, it passes the exception on. Otherwise it prints whether the access was a write or a read-or-execute, the address, and the offset from the start of the page. Then it calls VirtualProtect to make the page read-write again, which fixes the PTE. It increments the counter, and asks Windows to continue execution, which re-runs the same store.
+
+Main does this. Allocate one 4096-byte page, read-write. Store the character A at offset 100. Change the page to read-only. Install the handler as a vectored exception handler, first in line. Read offset 100 and print it; reads are allowed. Store B at offset 100, through a volatile pointer: this faults once, then succeeds. Store C at offset 101: the page is writable now, so no fault. Print the two bytes and the handled count. Return zero.
+
+The output, from one run, compiled as C 17 at optimisation level two with all and extra warnings on; the address changes per run. Line one: read ok, A. Line two: fault, write, at hex one c eight, a zero four four, zero zero six four, offset 100. Line three: after, B C, faults handled, 1.
+
+Four readings. The kernel took the hardware fault, a write to a read-only page, found no fix in its own records, and passed it to the process as an access violation, the Windows counterpart of SIGSEGV. The handler changed the protection and asked to continue: the same store ran again and succeeded, and the second store did not fault. This is copy-on-write in miniature, done by user code: fault on write, fix the mapping, restart. Linux's kernel does the same for copy-on-write pages without telling the process. And garbage collectors, distributed shared memory and user-level checkpointing use this trick; on Linux, it is mprotect plus a SIGSEGV handler.
+
+WeensyOS: what you will build, CS 61 Pset 3. Five phases.
+
+Kernel isolation: kernel memory is mapped without PTE U, so user processes fault on it.
+
+Isolated address spaces: each process gets its own page table. You allocate the L4 to L1 pages and copy the kernel mappings.
+
+Virtual page allocation: the sys page alloc call picks any free physical page and maps it at the requested virtual address.
+
+Overlapping address spaces: every process uses the same virtual layout; only the page tables differ.
+
+Fork, in Pset 3b: copy the parent's page table, allocating and copying each writable user page.
+
+Fork in pseudocode, which is not the WeensyOS interface. For each user virtual page in the parent: if it is not present, skip it. If it is writable, allocate a fresh physical page, copy 4096 bytes into it, and map it in the child at the same virtual address with present, writable and user. Otherwise, it is read-only: map the same physical page in the child with present and user, and increment that page's reference count, because read-only pages may be shared. On any allocation failure, free everything the child got and return minus 1.
+
+You should be able to draw the Linux process layout from the kernel part down to dot text; say what an area is and which fields describe it; state the handler's three questions and where copy-on-write fits; distinguish file-backed from demand-zero, and shared from private; walk copy-on-write fork and say which PTEs change in both processes; list the four steps of execve; describe mmap's arguments, its failure value and its protection and flag values; pair each Linux call with its Windows equivalent; explain the restart dot c output; and list the five WeensyOS phases and the eager fork algorithm, including cleanup on failure.

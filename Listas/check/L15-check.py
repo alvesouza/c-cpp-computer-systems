@@ -39,21 +39,27 @@ assert misses_interleaved // misses_blocked == 4
 # measured (false_sharing.exe, 2026-12-11): orig 26.96, (b) 23.51, (c) 11.30, local 5.83 ms
 assert math.isclose(23.51 / 11.30, 2.08, abs_tol=0.01) and math.isclose(26.96 / 5.83, 4.62, abs_tol=0.01)
 
-# Q11 work/span (original): T1 = 1e9, Tinf = 1e6
-T1, Tinf = 1e9, 1e6
-par = T1 / Tinf
-assert par == 1000
-P = 64
-TP_upper = T1 / P + Tinf
-assert TP_upper == 16.625e6
-assert math.isclose(T1 / TP_upper, 60.150, abs_tol=1e-3)   # guaranteed speedup of a greedy scheduler
-assert min(P, par) == 64                                    # best possible speedup
-# largest P with guaranteed efficiency >= 90 %: T1 / (P (T1/P + Tinf)) >= 0.9  <=>  P <= T1 / (9 Tinf)
-assert math.floor(T1 / (9 * Tinf)) == 111
-eff = lambda p: T1 / (p * (T1 / p + Tinf))
-assert eff(111) >= 0.9 > eff(112)
-# divide-and-conquer sum of n = 2^20 numbers, unit-cost additions
-n = 2 ** 20
-work, span = n - 1, 20
-assert (work, span) == (1048575, 20) and math.isclose(work / span, 52428.75)
+# Q11 Herlihy et al. 2e, Exercise 16.3: T_P = T1/P + Tinf
+TP = lambda T1, Tinf, P: T1 / P + Tinf
+assert TP(2048, 1, 32) == 65 and TP(1024, 8, 32) == 40          # the statement's 32-processor runs
+assert TP(2048, 1, 512) == 5 and TP(1024, 8, 512) == 10           # simple program scales better
+assert (2048 / 1, 1024 / 8) == (2048, 128)
+assert math.isclose(1024 / 7, 146.29, abs_tol=0.01)               # break-even P
+
+# Q11 Herlihy et al. 2e, Exercise 16.5: T4 = 80, T64 = 10, greedy; minimise max(T1/10, Tinf)
+from fractions import Fraction as F
+best = None
+for t1 in range(1, 321 * 4):                                      # T1 on a grid of 1/4 s
+    T1 = F(t1, 4)
+    if T1 > 320:                                                  # (16.7.1) at P = 4
+        break
+    lo = max(F(0), (640 - T1) / 63, (320 - T1) / 3)               # (16.7.3) at P = 64 and P = 4
+    if lo > 10:                                                   # (16.7.2) at P = 64: Tinf <= 10
+        continue
+    Tinf = lo                                                     # smallest feasible span minimises the max
+    val = max(T1 / 10, Tinf)
+    if best is None or val < best[0]:
+        best = (val, T1, Tinf)
+assert best == (29, 290, 10), best                                # 29 s at T1 = 290, Tinf = 10
+assert 290 + 3 * 10 == 320 and 290 + 63 * 10 >= 640 and (290 - 10) / 10 + 10 == 38
 print("L15-check: all assertions passed")

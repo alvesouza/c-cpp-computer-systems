@@ -1,0 +1,95 @@
+Class 09. Dynamic Memory Allocation: Writing a malloc. File 5 of 13: Part five, Better free-block organizations.
+
+Math is spoken, code and assembly are described as the order of operations and never read, and hexadecimal values are spelled in words. Observed numbers come from this course's Windows machine with the MSYS2 mingw64 toolchain and GCC 15.2.
+
+Part five. Better free-block organizations.
+
+Five point one, explicit free lists: link only the free blocks. The deck draws a row of six blocks alternating used and free. Each free block holds a header, then a pred pointer, then a succ pointer, short for predecessor and successor. A root called free list points to the middle free block; that one points back to the first free block; and the first points forward to the last. The list order does not follow the address order.
+
+Three points. First, pred and succ live in the payload of free blocks, so they cost no space for live data; but they raise the minimum block size. Second, the search is order of the number of free blocks, not of all blocks, which is a big win when the heap is mostly full. Third, since list order no longer matches address order, the neighbours for coalescing still come from the boundary tags.
+
+Five point two, insertion policy: LIFO or address order. LIFO means last in, first out: a freed block is pushed at the front. Compare the two in three dimensions.
+
+First, the cost of free. With LIFO, constant time. With address order, order of the number of free blocks, to find the slot.
+
+Second, placement with first fit. With LIFO, recently freed blocks are tried first, which gives temporal locality. With address order, the lowest addresses are tried first.
+
+Third, fragmentation. LIFO is worse, in studies cited by CS APP section 9.9.13. Address order approaches best fit.
+
+During coalescing, a merged neighbour must first be removed from the list, and then the merged block inserted. With a doubly linked list those are two constant-time splices.
+
+A proposition: the minimum block of an explicit list. The minimum block is the maximum of m alloc and m free, where m free is header plus pred plus succ plus footer, rounded up to the alignment. On x86-64, 8 plus 8 plus 8 plus 8 is 32, rounded up to a multiple of 16 is 32 bytes.
+
+Five point three, explicit list code: insert and remove in constant time. The free block's payload is viewed as a small structure holding two pointers, pred and succ. A global root, the free list, starts null; this is a LIFO list.
+
+The routine list insert pushes a block at the front, in four steps. Set the block's pred to null. Set its succ to the current root. If the root was not null, set the old root's pred to the new block. Make the block the root.
+
+The routine list remove splices a block out, in two steps. If the block has a pred, set that pred's succ to the block's succ; otherwise the block was the root, so the root becomes the block's succ. Then, if the block has a succ, set that succ's pred to the block's pred.
+
+Verified on this machine with a small assert test: insert a, then b, then c; remove b, and the list reads c then a; remove c, and the list is just a, with its pred null. It builds clean with all warnings on, and all asserts pass.
+
+The trap: a use-after-free write into a freed block lands exactly on pred and succ. The next list remove then writes through garbage.
+
+Five point four, segregated free lists: one list per size class. The deck draws five size classes, each a head pointing to a short chain of free blocks. The class for 32 bytes has three blocks. The class from 48 to 64 has two. The class from 65 to 128 has one. The class from 129 to 256 has two. And the class from 257 to infinity has one.
+
+The allocator keeps an array of free lists indexed by size class, often powers of two; that is CS APP section 9.9.14. Malloc computes the class of the adjusted size and searches that list; if nothing fits, it tries the next class up. There are two families, simple segregated storage and segregated fits. Production allocators, glibc, jemalloc and tcmalloc, are variants of this, plus per-thread caches, as MIT 6.172 lecture 12 describes.
+
+Five point five, simple segregated storage. Each class holds blocks of one size only: the largest size of the class. For example, in the class from 17 to 32, all blocks are 32 bytes.
+
+Malloc pops the first block of the class list. If the list is empty, it gets a chunk of pages from the kernel, cuts it into equal blocks, and links them.
+
+Free pushes the block on its class list. No splitting, and no coalescing.
+
+Since a block's size follows from its address range, one size per chunk, blocks need no header and no footer, and the list is singly linked.
+
+The gains: constant-time malloc and free, and a minimum block of one pointer. The costs: internal fragmentation, because nothing is split; and external fragmentation that never heals, because nothing is coalesced. That is list L09, question 6, and worked example 5 below.
+
+Five point six, segregated fits. Four steps.
+
+Step one: each class's list holds free blocks of any size within the class.
+
+Step two: malloc of n finds the class of the adjusted size and runs first fit within it; if nothing fits, it searches the next larger class; if all fail, it extends the heap.
+
+Step three: split the chosen block, and insert the remainder into the list of its own class.
+
+Step four: free coalesces with the neighbours, using boundary tags, and inserts the result into its class.
+
+Key idea: first fit inside a size class approximates best fit over the whole heap, while a search touches only one short list. That is why CS APP calls segregated fits the choice of production allocators such as GNU malloc.
+
+Five point seven, buddy systems. The deck draws a block of 2 to the 6, which is 64. Below it, two halves of 32; the right one is labelled the buddy of the left one. Below the left 32, two halves of 16: one allocated, the other its buddy.
+
+Every block size is a power of two. To allocate 2 to the k, take the first free block of 2 to the j with j at least k, and halve it repeatedly; each unused half, its buddy, goes on the list for its size.
+
+To free, merge with the buddy while the buddy is free.
+
+A block's buddy address is one bit flip away. For a block at offset x with size 2 to the k, the buddy is at x exclusive-or 2 to the k. In words: flip bit k of the offset.
+
+Buddy systems give fast search and fast coalescing, but internal fragmentation of up to almost half the block. That is list L09, question 7, group 1, statement a.
+
+Five point eight, a cost model: what each design pays. The deck compares six designs in four dimensions: the cost of the malloc search, the cost of free, the overhead per block, and fragmentation. Walk them one design at a time.
+
+Implicit list with first fit: search order of all blocks; free constant; overhead a header plus a footer; fragmentation moderate.
+
+Implicit list with best fit: search order of all blocks, as a full scan; free constant; header plus footer; fragmentation lower.
+
+Explicit list with LIFO: search order of the free blocks; free constant; header plus footer, with a minimum block of 32 bytes; fragmentation moderate.
+
+Segregated fits: search roughly order of one class; free constant; a header, plus a footer where needed; fragmentation close to best fit.
+
+Simple segregated storage: search constant; free constant; overhead can be none; fragmentation high.
+
+Buddy: search and free both order of the logarithm of the heap size; overhead small; internal fragmentation up to 50 per cent.
+
+Two warnings go with the table. The asymptotic count hides the machine cost: each list step is a dependent load, so a cold walk pays one cache miss per node, as in class 08. And do not trust a table like this for numbers: measure your allocator on the lab traces.
+
+Five point nine, real allocators, described, not measured here.
+
+K and R section 8.7: a circular, address-ordered free list; first fit; coalescing with both neighbours on free; and a routine called more core that calls sbrk for at least a fixed number of units.
+
+glibc, as the rules file and TLPI chapter 7 describe: bins, which are segregated lists, plus per-thread caches; requests above the mmap threshold get their own mmap.
+
+Parallel allocators, MIT 6.172 lecture 12: per-thread heaps avoid a global lock. The trade-off is memory blowup when one thread frees what another allocated.
+
+This machine: MinGW programs call the C runtime's malloc on the Windows heap. Observed: four calls to malloc of 1 returned addresses congruent to zero modulo 16, 32 bytes apart; and the alignment of max align t is 16. Its internal format is not documented here, so do not infer it from the gap.
+
+Checklist for part five. You should be able to explain where an explicit list keeps its links and why the search becomes order of the free blocks. You should be able to compare LIFO and address-ordered insertion on the cost of free, placement and fragmentation. You should be able to derive the 32-byte minimum block of an explicit list on x86-64. You should be able to describe list insert and list remove step by step, and the use-after-free trap. You should be able to contrast simple segregated storage with segregated fits, and say why segregated fits approximate best fit. You should be able to compute a buddy's address with one bit flip. And you should be able to recite the cost model, with its two warnings.

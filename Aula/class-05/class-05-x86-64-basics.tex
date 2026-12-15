@@ -5,9 +5,52 @@
 \author{Self-study course}
 \date{}
 
+% captions for real tool output in this deck
+\newcommand{\realasm}{{\footnotesize gcc 15.2 \texttt{-O2 -mabi=sysv} (MSYS2), directives removed.}}
+\newcommand{\realasmo}[1]{{\footnotesize gcc 15.2 \texttt{#1 -mabi=sysv} (MSYS2), directives removed.}}
+\newcommand{\realrun}{{\footnotesize Real output, MSYS2 gcc 15.2 (MinGW-w64), Intel Core i7-9750H.}}
+\newcommand{\typlinux}{{\footnotesize Typical Linux output, not generated here.}}
+% register and stack cells for figures
+\tikzset{slot/.style={draw, minimum width=22mm, minimum height=5.5mm, inner sep=1pt, font=\ttfamily\scriptsize},
+         lbl/.style={font=\scriptsize}}
+% listings at 7pt: two-column frames hold ~44 characters per code line
+\lstset{basicstyle=\ttfamily\fontsize{7}{8.2}\selectfont}
+\lstdefinestyle{tiny}{basicstyle=\ttfamily\fontsize{6}{7}\selectfont}
+
 \begin{document}
 
 \frame{\titlepage}
+
+% ==================================================================
+% 1. OPENING
+% ==================================================================
+\begin{frame}{Agenda}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{enumerate}
+  \item Motivation: two programs from one function, types hidden in instructions, a branch
+        that costs 3--9$\times$
+  \item The ISA view: history, program encodings, data formats
+  \item Registers and sub-registers; operand forms and address arithmetic
+  \item Data movement: \texttt{mov}, zero/sign extension, \texttt{push}/\texttt{pop}
+  \item Arithmetic: \texttt{lea}, unary/binary, shifts, 128-bit multiply and divide
+  \item Control: condition codes, \texttt{set}, jumps, \texttt{cmov} (legality vs
+        profitability)
+\end{enumerate}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{enumerate}\setcounter{enumi}{6}
+  \item Loops: do-while, jump-to-middle, guarded do-while, \texttt{for}
+  \item \texttt{switch}: jump tables and compare trees
+  \item Worked examples from list L05 (CS:APP practice and homework problems)
+  \item AT\&T vs Intel syntax; System V vs Windows x64
+  \item Empirical side: \texttt{objdump}, gdb, asm-vs-C tests, branch vs \texttt{cmov}
+        benchmark, \texttt{perf}
+  \item Pitfalls, in-class exercises, lab, readings
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
 
 \begin{frame}{Where this sits}
 \begin{itemize}
@@ -19,31 +62,56 @@
   \item \textbf{Model course:} Harvard CS 61, Unit 2 \emph{Assembly \& machine programming}
         (CS:APP3e \S1.4, \S3.0--3.7); Pset 2 BinaryBomb; Assembly exercises.
   \item \textbf{Also mirrors:} CMU 15-213 ``Machine-Level Programming I--II'' and Bomb Lab.
-  \item \textbf{Syntax used here:} AT\&T (\texttt{gcc}, \texttt{objdump}, CS:APP), with one
-        slide on Intel syntax. All listings are gcc 15.2 output for the x86-64 System V ABI
-        unless labelled otherwise.
+  \item \textbf{Syntax used here:} AT\&T (\texttt{gcc}, \texttt{objdump}, gdb, CS:APP), with
+        one section on Intel syntax.
 \end{itemize}
 \end{frame}
 
 \begin{frame}{Learning goals}
 \begin{enumerate}
-  \item Name the 16 general-purpose registers and their 32/16/8-bit parts, and their ABI roles.
-  \item Evaluate any memory operand \texttt{D(Rb,Ri,S)} by hand.
-  \item Read \texttt{mov}, \texttt{movz}/\texttt{movs}, \texttt{lea}, arithmetic, logic and
-        shift instructions, including the implicit zero-extension of 32-bit writes.
-  \item Explain the condition codes and map \texttt{cmp}/\texttt{test} + \texttt{set}/\texttt{j}/\texttt{cmov}
-        back to C comparisons, signed and unsigned.
-  \item Recognise how gcc translates \texttt{if}, loops and \texttt{switch} (jump tables).
-  \item Reverse-engineer a short function from its \texttt{-O2} assembly.
+  \item Name the 16 general-purpose registers, their 32/16/8-bit views and ABI roles, and the
+        zero-extension rule for 32-bit writes.
+  \item Evaluate any memory operand \texttt{D(Rb,Ri,S)} by hand; translate AT\&T to Intel.
+  \item Read \texttt{mov}, \texttt{movz}/\texttt{movs}, \texttt{push}/\texttt{pop}, \texttt{lea},
+        arithmetic, logic, shift and 128-bit multiply/divide instructions.
+  \item Derive the condition codes of \texttt{cmp}/\texttt{test}, and map \texttt{set}/\texttt{j}/\texttt{cmov}
+        back to signed or unsigned C comparisons.
+  \item State when a conditional move is \emph{legal} and when it is \emph{profitable}.
+  \item Recognise compiled \texttt{if}, loops and \texttt{switch} (jump tables) at
+        \texttt{-Og}/\texttt{-O1}/\texttt{-O2}, and reverse-engineer a function from its assembly.
+  \item Check a reading with tools: \texttt{objdump}, gdb, asm-vs-C tests, benchmarks.
 \end{enumerate}
 \end{frame}
 
-\begin{frame}[fragile]{Motivation: one C function, two programs}
+\begin{frame}{The toolchain behind every listing in these slides}
+\small
+\begin{itemize}
+  \item Compiler: \textbf{gcc 15.2} from MSYS2, target \textbf{MinGW-w64} (Windows x64).
+        Every assembly listing and program output was produced on that machine unless it carries
+        the label \emph{simplified}, \emph{typical Linux output}, or a CS:APP citation.
+  \item Data model \textbf{LLP64}: \texttt{sizeof(long) == 4}. CS:APP's 64-bit \texttt{long} is
+        written \texttt{long long} (or \texttt{i64}) in the C sources compiled here.
+  \item Assembly: \texttt{gcc -O2 -S -mabi=sysv -fno-asynchronous-unwind-tables -masm=att};
+        \texttt{-mabi=sysv} switches only the calling convention (arguments in \texttt{\%rdi},
+        \texttt{\%rsi}, \texttt{\%rdx}, \texttt{\%rcx}, \texttt{\%r8}, \texttt{\%r9}, as in CS:APP).
+        \texttt{.def/.scl/.endef/.p2align/.globl/.seh\_*} directives removed; \texttt{\#}
+        comments added by hand.
+  \item Objects are PE/COFF, not ELF: jump tables live in \texttt{.rdata} (Linux: \texttt{.rodata}).
+  \item \texttt{perf} is Linux-only: its use is shown as typical Linux usage, with no numbers.
+  \item All programs, listings and measurements are kept with the course build files
+        (\texttt{c05/src/}).
+\end{itemize}
+\end{frame}
+
+% ==================================================================
+% 2. MOTIVATION
+% ==================================================================
+\begin{frame}[fragile]{Motivation (1): one C function, two programs}
 \begin{columns}[T]
 \begin{column}{0.32\textwidth}
 \begin{lstlisting}[language=C]
-long scale(long x,
-           long y) {
+typedef long long i64;
+i64 scale(i64 x, i64 y) {
     return x + 4 * y;
 }
 \end{lstlisting}
@@ -79,9 +147,116 @@ scale:              # -O2
 (Class 03), and --- in the Bomb lab --- what a program does when you have no source.
 \end{column}
 \end{columns}
+\vspace{0.2em}
+\realasmo{-O0 / -O2}
 \end{frame}
 
-\begin{frame}{The programmer-visible state}
+\begin{frame}[fragile]{Motivation (2): the type lives in the instruction}
+\begin{columns}[T]
+\begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+int lt_s(long long a, long long b)
+{ return a < b; }
+int lt_u(unsigned long long a,
+         unsigned long long b)
+{ return a < b; }
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item Same bits in \texttt{\%rdi}, \texttt{\%rsi}; same \texttt{cmpq}.
+  \item Only the condition differs: \texttt{setl} (signed: ``less'') versus \texttt{setb}
+        (unsigned: ``below'').
+  \item A register holds bits. Whether they are an \texttt{int}, a pointer or an
+        \texttt{unsigned} is decided by each instruction that uses them.
+\end{itemize}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+lt_s:
+    xorl  %eax, %eax
+    cmpq  %rsi, %rdi      # flags of a - b
+    setl  %al             # SF ^ OF
+    ret
+lt_u:
+    xorl  %eax, %eax
+    cmpq  %rsi, %rdi
+    setb  %al             # CF
+    ret
+\end{lstlisting}
+\realasm
+\keyidea{Reverse engineering a binary means recovering types from the instructions that
+touch the data.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Motivation (3): the same work, 3 to 9 times slower}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+Kernel: \texttt{for (i...) if (a[i] >= 128) s += a[i];} over $2^{20}$ \texttt{int}s in
+$0..255$, compiled twice: with a conditional jump, and with a conditional move.
+\vspace{0.4em}
+
+\begin{tabular}{@{}lrr@{}}
+\toprule
+ns per element & random & sorted\\
+\midrule
+branch (\texttt{jle}) & 5.0--7.4 & 0.95--1.47\\
+\texttt{cmovge} & 0.74--1.60 & 0.80--1.17\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3em}
+\footnotesize Ranges over three runs; measured here (Core i7-9750H). Method and threats in
+the empirical section.
+\end{column}
+\begin{column}{0.46\textwidth}
+\small
+\begin{itemize}
+  \item Same instructions executed, same data, only the \emph{order} differs.
+  \item On random data the branch is mispredicted about half the time; the pipeline
+        throws away work each time.
+  \item The \texttt{cmov} version has no branch to predict: flat cost.
+  \item To understand and control this you must read the instructions gcc chose.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 3. FORMAL SETUP: the ISA view
+% ==================================================================
+\begin{frame}{A historical perspective (CS:APP \S3.1)}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, x=0.33cm]
+  \draw[thick, ->] (0,0) -- (37,0) node[right] {year};
+  \foreach \y/\l in {0/1978, 4/1982, 7/1985, 17/1995, 21/1999, 26/2004, 35/2013} {
+    \draw (\y,0.12) -- (\y,-0.12); \node[below] at (\y,-0.12) {\l};
+  }
+  \draw (22,0.12) -- (22,-0.12); \draw (22,-0.12) -- (22.6,-0.55) node[below] {2000};
+  \node[above, align=center] at (0,0.2) {8086\\16-bit\\29\,K};
+  \node[above, align=center] at (4,0.2) {80286};
+  \node[above, align=center] at (7,0.2) {i386\\32-bit, flat\\275\,K};
+  \node[above, align=center] at (17,0.2) {PentiumPro\\adds \texttt{cmov}};
+  \node[above, align=center] at (21,1.2) {Pentium III\\SSE};
+  \node[above, align=center] at (23.2,0.2) {Pentium 4\\SSE2};
+  \node[above, align=center, accent] at (27.5,1.2) {Pentium 4E: EM64T,\\Intel's x86-64\\(designed by AMD)};
+  \node[above, align=center] at (35,0.2) {Haswell\\AVX2, 1.4\,G};
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item Every processor is backward compatible: x86-64 still carries 8- and 16-bit names
+        (\texttt{\%al}, \texttt{\%ax}), the ``word = 16 bits'' convention, and odd encodings.
+  \item AMD introduced the 64-bit extension; Intel adopted it as EM64T/Intel64. We call it
+        x86-64. Transistor counts and years: CS:APP3e pp.\ 203--204.
+  \item 32-bit machines address about 4\,GB; current x86-64 machines use up to 256\,TB
+        ($2^{48}$ bytes) and the ISA allows $2^{64}$ (CS:APP p.\ 202).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{The ISA: the programmer-visible state}
 \begin{center}
 \begin{tikzpicture}[font=\footnotesize, >=Stealth,
   b/.style={draw, thick, align=center, minimum height=8mm}]
@@ -104,34 +279,158 @@ scale:              # -O2
 \begin{itemize}
   \item The ISA hides caches, pipelines, register renaming and out-of-order execution:
         you see a sequential machine (CS:APP \S3.2.1).
-  \item Memory is a byte-addressed array; C types, arrays and structs do not exist at this
-        level --- only sizes and addresses.
-  \item CS:APP size suffixes: \texttt{b} = 1 byte, \texttt{w} = 2 (``word'', for historical
-        reasons), \texttt{l} = 4, \texttt{q} = 8.
+  \item Memory is a byte-addressed array of virtual addresses; C types, arrays and structs do
+        not exist at this level --- only sizes and addresses.
 \end{itemize}
 \end{frame}
 
-\begin{frame}{Integer registers}
-\begin{columns}[T]
-\begin{column}{0.4\textwidth}
-\centering
-\begin{tikzpicture}[font=\scriptsize, x=0.85cm]
-  \draw[fill=accent!8] (0,0) rectangle (6,0.6); \node at (0.8,0.3) {\texttt{\%rax}};
-  \draw[fill=accent!18] (3,0) rectangle (6,0.6); \node at (3.5,0.3) {\texttt{\%eax}};
-  \draw[fill=accent!30] (4.5,0) rectangle (6,0.6); \node at (4.85,0.3) {\texttt{\%ax}};
-  \draw[fill=accent!45] (5.25,0) rectangle (6,0.6); \node at (5.62,0.3) {\texttt{\%al}};
-  \node at (0,-0.25) {63}; \node at (3,-0.25) {31}; \node at (4.5,-0.25) {15};
-  \node at (5.25,-0.25) {7}; \node at (6,-0.25) {0};
+\begin{frame}{Program encodings: from \texttt{.c} to bytes (CS:APP \S3.2)}
+\begin{center}
+\begin{tikzpicture}[font=\footnotesize, >=Stealth, node distance=7mm,
+  f/.style={draw, thick, rounded corners, align=center, minimum width=19mm, minimum height=9mm},
+  t/.style={font=\scriptsize, above, align=center}]
+  \node[f] (c) {\texttt{mstore.c}\\C text};
+  \node[f, right=of c] (i) {\texttt{mstore.i}\\preprocessed};
+  \node[f, right=of i, fill=accent!10] (s) {\texttt{mstore.s}\\assembly text};
+  \node[f, right=of s] (o) {\texttt{mstore.o}\\machine code};
+  \node[f, right=of o] (e) {\texttt{prog.exe}\\executable};
+  \draw[->, thick] (c) -- node[t] {\texttt{cpp}} (i);
+  \draw[->, thick] (i) -- node[t] {\texttt{cc1}\\\texttt{-S}} (s);
+  \draw[->, thick] (s) -- node[t] {\texttt{as}\\\texttt{-c}} (o);
+  \draw[->, thick] (o) -- node[t] {\texttt{ld}} (e);
+  \node[below=3mm of s, font=\scriptsize, align=center] {this class reads here};
+  \node[below=3mm of o, font=\scriptsize, align=center] {\texttt{objdump -d}\\reads here};
 \end{tikzpicture}
-
-\vspace{0.6em}
-\footnotesize
+\end{center}
+\small
 \begin{itemize}
-  \item Writing a 32-bit register \textbf{zeroes} bits 63--32
-        (\texttt{movl \$1, \%eax}). Writing 8 or 16 bits leaves the rest unchanged.
-  \item Hence \texttt{xorl \%eax, \%eax} is the idiomatic ``\texttt{\%rax = 0}''.
+  \item \texttt{gcc -Og -S mstore.c} stops after compilation; \texttt{-c} after assembly.
+  \item The assembler turns each line into bytes; addresses of other functions and globals are
+        left as \emph{relocations} for the linker (Class 07).
+  \item \texttt{-Og} (``optimise for debugging'') is CS:APP's choice for readable output;
+        \texttt{-O1}/\texttt{-O2} restructure more.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Machine-level code: assembly and bytes side by side}
+\begin{columns}[T]
+\begin{column}{0.36\textwidth}
+\begin{lstlisting}[language=C]
+typedef long long i64;
+i64 mult2(i64, i64);
+void multstore(i64 x, i64 y,
+               i64 *dest) {
+    i64 t = mult2(x, y);
+    *dest = t;
+}
+\end{lstlisting}
+\begin{lstlisting}
+multstore:             # -Og -S
+    pushq %rbx
+    movq  %rdx, %rbx
+    call  mult2
+    movq  %rax, (%rbx)
+    popq  %rbx
+    ret
+\end{lstlisting}
+\realasmo{-Og}
+\end{column}
+\begin{column}{0.6\textwidth}
+\begin{lstlisting}
+$ gcc -Og -mabi=sysv -c mstore.c && objdump -d mstore.o
+0000000000000000 <multstore>:
+   0:  53                   push   %rbx
+   1:  48 89 d3             mov    %rdx,%rbx
+   4:  e8 00 00 00 00       call   9 <multstore+0x9>
+   9:  48 89 03             mov    %rax,(%rbx)
+   c:  5b                   pop    %rbx
+   d:  c3                   ret
+\end{lstlisting}
+{\footnotesize Real \texttt{objdump} output (PE/COFF object); trailing padding \texttt{nop}s cut.}
+\small
+\begin{itemize}
+  \item Instructions are 1 to 15 bytes long; \texttt{push \%rbx} is one byte.
+  \item \texttt{e8 00 00 00 00}: the call target is a 4-byte hole the linker fills.
+  \item Same instruction sequence as CS:APP's \S3.2.2 example: the ISA is the same on
+        Windows and Linux.
 \end{itemize}
 \end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Data formats (CS:APP \S3.3, Figure 3.1)}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\small
+\begin{tabular}{@{}llcc@{}}
+\toprule
+C declaration & Intel name & suffix & bytes\\
+\midrule
+\texttt{char} & byte & \texttt{b} & 1\\
+\texttt{short} & word & \texttt{w} & 2\\
+\texttt{int} & double word & \texttt{l} & 4\\
+\texttt{long} (LP64) & quad word & \texttt{q} & 8\\
+\texttt{char *} & quad word & \texttt{q} & 8\\
+\texttt{float} & single precision & \texttt{s} & 4\\
+\texttt{double} & double precision & \texttt{l} & 8\\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.45\textwidth}
+\small
+\begin{itemize}
+  \item ``Word'' means 16 bits because the line started as a 16-bit machine.
+  \item The suffix is part of the mnemonic: \texttt{movb}, \texttt{movw}, \texttt{movl},
+        \texttt{movq}.
+  \item \texttt{l} means 4-byte integer \emph{and} 8-byte double: no ambiguity, because
+        floating point uses different instructions and registers.
+  \item On this machine (LLP64) \texttt{long} is 4 bytes, suffix \texttt{l}; use
+        \texttt{long long}/\texttt{int64\_t} for \texttt{q}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ registers
+\begin{frame}{The 16 integer registers and their views}
+\begin{center}
+\begin{tikzpicture}[font=\ttfamily\scriptsize, x=0.78cm, y=0.42cm]
+  \foreach \sx in {0, 8.2} {
+    \foreach \x/\l in {0/63, 3.6/31, 5.2/15, 6.3/7} { \node[font=\tiny, anchor=south west, inner sep=0pt] at (\sx+\x,0.1) {\l}; }
+    \node[font=\tiny, anchor=south east, inner sep=0pt] at (\sx+7.4,0.1) {0};
+  }
+  \foreach \i/\q/\d/\w/\b in {0/rax/eax/ax/al, 1/rbx/ebx/bx/bl, 2/rcx/ecx/cx/cl, 3/rdx/edx/dx/dl,
+                              4/rsi/esi/si/sil, 5/rdi/edi/di/dil, 6/rbp/ebp/bp/bpl, 7/rsp/esp/sp/spl} {
+    \draw[fill=accent!6]  (0,-\i) rectangle (7.4,-\i-0.9);
+    \draw[fill=accent!16] (3.6,-\i) rectangle (7.4,-\i-0.9);
+    \draw[fill=accent!28] (5.2,-\i) rectangle (7.4,-\i-0.9);
+    \draw[fill=accent!45] (6.3,-\i) rectangle (7.4,-\i-0.9);
+    \node at (1.8,-\i-0.45) {\%\q}; \node at (4.4,-\i-0.45) {\%\d};
+    \node at (5.75,-\i-0.45) {\%\w}; \node at (6.85,-\i-0.45) {\%\b};
+  }
+  \begin{scope}[xshift=8.2*0.78cm]
+  \foreach \i/\n in {0/8, 1/9, 2/10, 3/11, 4/12, 5/13, 6/14, 7/15} {
+    \draw[fill=accent!6]  (0,-\i) rectangle (7.4,-\i-0.9);
+    \draw[fill=accent!16] (3.6,-\i) rectangle (7.4,-\i-0.9);
+    \draw[fill=accent!28] (5.2,-\i) rectangle (7.4,-\i-0.9);
+    \draw[fill=accent!45] (6.3,-\i) rectangle (7.4,-\i-0.9);
+    \node at (1.8,-\i-0.45) {\%r\n}; \node at (4.4,-\i-0.45) {\%r\n d};
+    \node at (5.75,-\i-0.45) {\%r\n w}; \node at (6.85,-\i-0.45) {\%r\n b};
+  }
+  \end{scope}
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item Each 64-bit register has a 32-bit (low half), a 16-bit and an 8-bit view
+        (CS:APP Figure 3.2; field widths not to scale). \texttt{\%r8}--\texttt{\%r15} were added by x86-64.
+  \item The 8086 also named bits 15--8 (\texttt{\%ah}, \texttt{\%bh}, \texttt{\%ch},
+        \texttt{\%dh}); compilers rarely use them.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Register roles in the System V ABI}
+\begin{columns}[T]
 \begin{column}{0.57\textwidth}
 \scriptsize\setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}llll@{}}
@@ -152,10 +451,61 @@ scale:              # -O2
 \bottomrule
 \end{tabular}
 \end{column}
+\begin{column}{0.4\textwidth}
+\small
+\begin{itemize}
+  \item The roles are a \emph{convention} (the ABI), not hardware --- except \texttt{\%rsp},
+        which \texttt{push}, \texttt{pop}, \texttt{call}, \texttt{ret} use implicitly.
+  \item Reading a function: start by labelling \texttt{\%rdi}, \texttt{\%rsi}, \texttt{\%rdx}
+        with the parameter names and \texttt{\%rax} with the result.
+  \item Saving rules and stack frames: Class 06.
+  \item Windows x64 uses \texttt{\%rcx}, \texttt{\%rdx}, \texttt{\%r8}, \texttt{\%r9}
+        (end of the class).
+\end{itemize}
+\end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Operand forms}
+\begin{frame}[fragile]{Writing part of a register: the zero-extension rule}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+Each line starts from \texttt{movq \$-1, \%rax}, then runs one instruction:
+\vspace{0.3em}
+
+\footnotesize
+\begin{tabular}{@{}ll@{}}
+\toprule
+instruction & \texttt{\%rax} afterwards\\
+\midrule
+\texttt{movb \$5, \%al} & \texttt{0xffffffffffffff05}\\
+\texttt{movb \$5, \%ah} & \texttt{0xffffffffffff05ff}\\
+\texttt{movw \$5, \%ax} & \texttt{0xffffffffffff0005}\\
+\texttt{movl \$5, \%eax} & \texttt{0x0000000000000005}\\
+\texttt{movl \$-1, \%eax} & \texttt{0x00000000ffffffff}\\
+\texttt{movq \$5, \%rax} & \texttt{0x0000000000000005}\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.2em}
+{\footnotesize Real run: inline asm in \texttt{partial.c}, MSYS2 gcc 15.2, Core i7-9750H.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\keyidea{A write to a 32-bit register zeroes bits 63--32. A write to an 8- or 16-bit
+register leaves the other bits unchanged.}
+\small
+\begin{itemize}
+  \item So \texttt{movl \%edi, \%eax} \emph{is} the conversion
+        \texttt{unsigned} $\to$ \texttt{uint64\_t}: there is no \texttt{movzlq}.
+  \item \texttt{xorl \%eax, \%eax} clears all 64 bits in 2 bytes.
+  \item \texttt{movl \$-1, \%eax} gives \texttt{0xffffffff}, not $-1$ in 64 bits.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ operands
+\begin{frame}{Operand forms (CS:APP \S3.4.1, Figure 3.3)}
 \small
 \begin{tabular}{@{}llll@{}}
 \toprule
@@ -178,6 +528,37 @@ RIP-relative & $Imm(\%rip)$ & $M[Imm + \text{next } \%rip]$ & \texttt{lt\_cnt(\%
   \item At most one operand of an instruction may be in memory: no memory-to-memory
         \texttt{mov}.
   \item RIP-relative addressing is how position-independent code reaches globals (Class 07).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Address arithmetic: the general form $D(r_b, r_i, s)$}
+\begin{center}
+\begin{tikzpicture}[font=\footnotesize, >=Stealth,
+  r/.style={draw, thick, minimum width=20mm, minimum height=7mm, align=center},
+  op/.style={circle, draw, thick, inner sep=1pt, minimum size=6mm}]
+  \node[r] (rb) at (0,1.6) {$R[r_b]$\\{\scriptsize base}};
+  \node[r] (ri) at (0,0) {$R[r_i]$\\{\scriptsize index}};
+  \node[r] (d) at (0,-1.6) {$D$\\{\scriptsize displacement}};
+  \node[op] (mul) at (2.6,0) {$\times$};
+  \node[r, minimum width=10mm] (s) at (2.6,-1.3) {$s$};
+  \node[op] (add) at (5,0) {$+$};
+  \node[r, fill=accent!10] (ea) at (7.4,0) {effective\\address};
+  \node[r] (mem) at (10.6,0.9) {\texttt{mov}: $M[\cdot]$\\{\scriptsize load/store}};
+  \node[r] (lea) at (10.6,-0.9) {\texttt{lea}: the\\address itself};
+  \draw[->, thick] (ri) -- (mul); \draw[->, thick] (s) -- (mul);
+  \draw[->, thick] (mul) -- (add); \draw[->, thick] (rb.east) -| (add);
+  \draw[->, thick] (d.east) -| (add);
+  \draw[->, thick] (add) -- (ea); \draw[->, thick] (ea) -- (mem.west); \draw[->, thick] (ea) -- (lea.west);
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item Every memory form is a special case: omit $r_b$, $r_i$ or $D$ (they become 0), $s$ defaults
+        to 1. \texttt{(,\%rcx,8)} has no base.
+  \item C mapping: \texttt{a[i]} with \texttt{long long *a} in \texttt{\%rdi}, \texttt{i} in
+        \texttt{\%rsi} is \texttt{(\%rdi,\%rsi,8)}; field at offset 16 of \texttt{*p} is
+        \texttt{16(\%rdi)}; \texttt{a[i+1]} is \texttt{8(\%rdi,\%rsi,8)}.
+  \item The same adder serves \texttt{lea}, which stops before memory.
 \end{itemize}
 \end{frame}
 
@@ -220,105 +601,541 @@ $M[\texttt{0x210}] = \texttt{0x33}$, $M[\texttt{0x218}] = \texttt{0x44}$.
 without touching memory.
 \end{frame}
 
-\begin{frame}[fragile]{Data movement}
+% ------------------------------------------------------------------ data movement
+\begin{frame}[fragile]{Data movement: the \texttt{mov} class (CS:APP \S3.4.2)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{mov}\emph{S} \emph{src, dst}: AT\&T puts the source first.
+  \item Source: immediate, register or memory. Destination: register or memory.
+        Never both memory; never an immediate destination.
+  \item The suffix must match register sizes: \texttt{movl \%rax, (\%rsp)} is rejected.
+  \item \texttt{movq \$imm} takes a 32-bit immediate, sign-extended to 64 bits;
+        \texttt{movabsq} takes a full 64-bit immediate (register destination only).
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+i64 neg1(void) { return -1; }
+i64 big(void)  { return 0x1122334455667788LL; }
+\end{lstlisting}
+\begin{lstlisting}
+neg1:
+ 48 c7 c0 ff ff ff ff  mov    $0xffffffffffffffff,%rax
+ c3                    ret
+big:
+ 48 b8 88 77 66 55 44  movabs $0x1122334455667788,%rax
+ 33 22 11
+ c3                    ret
+\end{lstlisting}
+{\footnotesize Real \texttt{objdump -d} of the \texttt{-O2} object (addresses dropped).}
+\small
+\begin{itemize}
+  \item 4 immediate bytes \texttt{ff ff ff ff} become 64 ones; 8 bytes stored little-endian
+        for \texttt{movabs}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Data movement example: pointers are addresses in registers}
 \begin{columns}[T]
 \begin{column}{0.5\textwidth}
 \begin{lstlisting}[language=C]
-void swap(long *xp, long *yp) {
-    long t = *xp; *xp = *yp; *yp = t;
+i64 exchange(i64 *xp, i64 y) {
+    i64 x = *xp;
+    *xp = y;
+    return x;
 }
-int  zx(unsigned char c) { return c; }
-long sx(int x)           { return x; }
+void swap(i64 *xp, i64 *yp) {
+    i64 t = *xp; *xp = *yp; *yp = t;
+}
 \end{lstlisting}
 \begin{lstlisting}
+exchange:
+    movq  (%rdi), %rax    # x = *xp (result)
+    movq  %rsi, (%rdi)    # *xp = y
+    ret
 swap:
     movq  (%rdi), %rax    # t = *xp
     movq  (%rsi), %rdx    # u = *yp
     movq  %rdx, (%rdi)    # *xp = u
     movq  %rax, (%rsi)    # *yp = t
     ret
-zx: movzbl %dil, %eax     # zero-extend byte
-    ret
-sx: movslq %edi, %rax     # sign-extend 32->64
-    ret
 \end{lstlisting}
+\realasm
 \end{column}
 \begin{column}{0.47\textwidth}
 \small
 \begin{itemize}
-  \item \texttt{mov}\emph{S} \emph{src, dst} (AT\&T: source first). Pointers are just
-        addresses in registers; dereferencing is a memory operand.
-  \item Memory-to-memory needs two instructions via a register.
-  \item \texttt{movz}\emph{SD} / \texttt{movs}\emph{SD}: widen with zeros / sign copies
-        (Class 02). There is no \texttt{movzlq}: \texttt{movl} already zeroes the top.
-  \item \texttt{movq \$imm} takes a sign-extended 32-bit immediate;
-        \texttt{movabsq} takes a full 64-bit one.
-  \item \texttt{pushq}/\texttt{popq}: \texttt{\%rsp -= 8} then store / load then
-        \texttt{\%rsp += 8}.
+  \item A C pointer is just an address in a register; dereferencing is a memory operand
+        \texttt{(\%rdi)}.
+  \item Local variables like \texttt{x} live in registers, not memory (at \texttt{-O1} and up).
+  \item \texttt{*xp = *yp} is memory-to-memory: it needs two instructions via
+        \texttt{\%rdx}.
+  \item \texttt{exchange} is CS:APP Figure 3.7 (\S3.4.3), the same instructions.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Arithmetic, logic and \texttt{lea}}
+\begin{frame}[fragile]{Zero and sign extension: \texttt{movz} and \texttt{movs}}
 \begin{columns}[T]
-\begin{column}{0.5\textwidth}
-\scriptsize
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C]
+int  zx8(unsigned char c)  { return c; }
+int  sx8(signed char c)    { return c; }
+i64  sx16(short s)         { return s; }
+i64  sx32(int x)           { return x; }
+u64  zx32(unsigned x)      { return x; }
+void st_c2i(signed char *sp, int *dp)
+{ *dp = *sp; }
+void st_l2c(i64 *sp, char *dp)
+{ *dp = (char)*sp; }
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \texttt{movz}\emph{SD}: fill with zeros; \texttt{movs}\emph{SD}: copy the sign bit
+        (Class 02). Two suffixes: source size, destination size.
+  \item Truncation needs no instruction: store the low byte \texttt{\%al}.
+\end{itemize}
+\end{column}
+\begin{column}{0.49\textwidth}
+\begin{lstlisting}
+zx8:    movzbl  %dil, %eax
+        ret
+sx8:    movsbl  %dil, %eax
+        ret
+sx16:   movswq  %di, %rax
+        ret
+sx32:   movslq  %edi, %rax
+        ret
+zx32:   movl    %edi, %eax   # no movzlq
+        ret
+st_c2i: movsbl  (%rdi), %eax
+        movl    %eax, (%rsi)
+        ret
+st_l2c: movq    (%rdi), %rax
+        movb    %al, (%rsi)  # truncate
+        ret
+\end{lstlisting}
+\realasm
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Pushing and popping stack data (CS:APP \S3.4.4, Figure 3.9)}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, >=Stealth]
+  \foreach \x/\t/\rsp/\rdx/\top in {0/Initially/0x108/0/0, 4.6/{pushq \%rax}/0x100/0/1, 9.2/{popq \%rdx}/0x108/0x123/2} {
+    \node[font=\footnotesize\bfseries] at (\x+1.1,2.2) {\texttt{\t}};
+    \node[anchor=west] at (\x,1.7) {\texttt{\%rax} = \texttt{0x123}};
+    \node[anchor=west] at (\x,1.35) {\texttt{\%rdx} = \texttt{\rdx}};
+    \node[anchor=west] at (\x,1.0) {\texttt{\%rsp} = \texttt{\rsp}};
+    \node[slot, fill=gray!10] (a\top) at (\x+1.1,0.3) {earlier data};
+    \node[slot] (b\top) at (\x+1.1,-0.25) {};
+    \node[anchor=east, font=\ttfamily\tiny] at (\x-0.05,-0.25) {0x100};
+    \node[anchor=east, font=\ttfamily\tiny] at (\x-0.05,0.3) {0x108};
+  }
+  \node[slot, fill=accent!15] at (5.7,-0.25) {0x123};
+  \node[slot, fill=gray!5] at (10.3,-0.25) {\color{gray}0x123};
+  \draw[->, thick, accent] (2.6,0.3) -- (2.25,0.3) node[pos=0, right, font=\tiny] {\%rsp};
+  \draw[->, thick, accent] (7.2,-0.25) -- (6.85,-0.25) node[pos=0, right, font=\tiny] {\%rsp};
+  \draw[->, thick, accent] (11.8,0.3) -- (11.45,0.3) node[pos=0, right, font=\tiny] {\%rsp};
+  \draw[->] (-0.9,-0.6) -- (-0.9,0.6) node[above, font=\tiny, align=center] {higher\\address};
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item \texttt{pushq S}: $R[\%rsp] \leftarrow R[\%rsp]-8$; then $M[R[\%rsp]] \leftarrow S$.
+        Equivalent to \texttt{subq \$8,\%rsp; movq S,(\%rsp)} but 1 byte for a register.
+  \item \texttt{popq D}: $D \leftarrow M[R[\%rsp]]$; then $R[\%rsp] \leftarrow R[\%rsp]+8$.
+        The popped value stays in memory until overwritten (grey).
+  \item The stack grows toward lower addresses; \texttt{\%rsp} points at the top element.
+        Values from CS:APP Figure 3.9.
+\end{itemize}
+\end{frame}
+
+% ------------------------------------------------------------------ arithmetic
+\begin{frame}[fragile]{Load effective address: \texttt{leaq} (CS:APP \S3.5.1)}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C]
+i64 scale3(i64 x, i64 y, i64 z)
+{ return x + 4 * y + 12 * z; }
+i64 m12(i64 x) { return x * 12; }
+\end{lstlisting}
+\begin{lstlisting}
+scale3:
+    leaq  (%rdi,%rsi,4), %rax   # x + 4y
+    leaq  (%rdx,%rdx,2), %rdx   # 3z
+    leaq  (%rax,%rdx,4), %rax   # x+4y + 12z
+    ret
+m12:
+    leaq  (%rdi,%rdi,2), %rax   # 3x
+    salq  $2, %rax              # 12x
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.49\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{leaq} $S, D$: $D \leftarrow \&S$. The operand is \emph{not} read from memory;
+        only its address is computed.
+  \item So it is a three-operand add-with-scale: $D \leftarrow a + b\cdot s + d$, any
+        destination, and it sets \textbf{no} condition codes.
+  \item Multiplying by small constants becomes \texttt{lea}/shift sequences: $12z = 4\cdot(z
+        + 2z)$.
+  \item Destination must be a register.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Unary and binary operations (CS:APP \S3.5.2, Figure 3.10)}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\small
 \begin{tabular}{@{}ll@{}}
 \toprule
 Instruction & Effect\\
 \midrule
-\texttt{leaq} $S, D$ & $D \leftarrow \&S$ (no memory access)\\
-\texttt{inc}, \texttt{dec}, \texttt{neg}, \texttt{not} $D$ & $D{+}1$, $D{-}1$, $-D$, $\sim D$\\
-\texttt{add}, \texttt{sub} $S, D$ & $D \leftarrow D \pm S$\\
-\texttt{imul} $S, D$ & $D \leftarrow D \cdot S$ (low 64 bits)\\
-\texttt{and}, \texttt{or}, \texttt{xor} $S, D$ & bitwise\\
-\texttt{sal} / \texttt{shl} $k, D$ & $D \leftarrow D \ll k$\\
-\texttt{sar} $k, D$ & arithmetic $\gg$ (sign fill)\\
-\texttt{shr} $k, D$ & logical $\gg$ (zero fill)\\
-\texttt{cqto}; \texttt{idivq} $S$ & divide \texttt{\%rdx:\%rax} by $S$\\
-& quotient \texttt{\%rax}, remainder \texttt{\%rdx}\\
+\texttt{inc} $D$ / \texttt{dec} $D$ & $D \leftarrow D+1$ / $D-1$\\
+\texttt{neg} $D$ & $D \leftarrow -D$\\
+\texttt{not} $D$ & $D \leftarrow \mathord{\sim} D$\\
+\texttt{add} $S, D$ & $D \leftarrow D + S$\\
+\texttt{sub} $S, D$ & $D \leftarrow D - S$\\
+\texttt{imul} $S, D$ & $D \leftarrow D \cdot S$ (low bits)\\
+\texttt{xor}, \texttt{or}, \texttt{and} $S, D$ & $D \leftarrow D \mathbin{op} S$\\
 \bottomrule
 \end{tabular}
-
-\vspace{0.3em}
-Note \texttt{sub} $S, D$ computes $D - S$: the operand order is reversed from the math.
 \end{column}
-\begin{column}{0.47\textwidth}
-\begin{lstlisting}[language=C]
-long m12(long x) { return x * 12; }
-\end{lstlisting}
-\begin{lstlisting}
-m12:
-    leaq  (%rdi,%rdi,2), %rax  # 3x
-    salq  $2, %rax             # 12x
-    ret
-\end{lstlisting}
+\begin{column}{0.45\textwidth}
 \small
 \begin{itemize}
-  \item \texttt{lea} computes $a + b\cdot s + d$ in one instruction without touching
-        flags: compilers use it for arithmetic, not only addresses.
-  \item The shift count is an immediate or \texttt{\%cl}, taken modulo 64 (or 32).
-  \item Signed and unsigned \texttt{add} are the same instruction (Class 02 wheel).
+  \item Two-operand form: the destination is also the first source.
+  \item \texttt{sub} $S, D$ computes $D - S$: the operand order is reversed from the math
+        (\texttt{subq \%rsi, \%rdi} is \texttt{rdi -= rsi}).
+  \item $D$ may be memory: \texttt{addq \%rcx,(\%rax)} reads, adds, writes back.
+  \item Signed and unsigned \texttt{add}, \texttt{sub}, low-half \texttt{imul} are the same
+        instruction (two's complement, Class 02).
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}{Condition codes, \texttt{cmp}/\texttt{test}, \texttt{set} and jumps}
+\begin{frame}[fragile]{Shift operations (CS:APP \S3.5.3)}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C]
+i64 shift_left4_rightn(i64 x, i64 n)
+{ x <<= 4; x >>= n; return x; }
+u64 ushr(u64 x, i64 n) { return x >> n; }
+\end{lstlisting}
+\begin{lstlisting}
+shift_left4_rightn:
+    movq  %rdi, %rax
+    movl  %esi, %ecx    # count must be in %cl
+    salq  $4, %rax      # x <<= 4
+    sarq  %cl, %rax     # x >>= n (arithmetic)
+    ret
+ushr:
+    movq  %rdi, %rax
+    movl  %esi, %ecx
+    shrq  %cl, %rax     # logical
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.49\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{sal}/\texttt{shl} $k, D$: $D \ll k$ (same instruction, two names).
+  \item \texttt{sar}: arithmetic right shift, copies the sign bit (signed types).
+  \item \texttt{shr}: logical right shift, fills with zeros (unsigned types).
+  \item The count is an immediate or the byte register \texttt{\%cl}; only its low 6 bits
+        (64-bit operand) or 5 bits (32-bit) are used --- C leaves counts $\ge$ width
+        undefined.
+  \item Flags: CF = last bit shifted out, OF = 0.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Putting it together: CS:APP's \texttt{arith} (Figure 3.11)}
+\begin{columns}[T]
+\begin{column}{0.46\textwidth}
+\begin{lstlisting}[language=C]
+i64 arith(i64 x, i64 y, i64 z) {
+    i64 t1 = x ^ y;
+    i64 t2 = z * 48;
+    i64 t3 = t1 & 0x0F0F0F0F;
+    i64 t4 = t2 - t3;
+    return t4;
+}
+\end{lstlisting}
+\begin{lstlisting}
+arith:
+    leaq  (%rdx,%rdx,2), %rax   # 3z
+    xorq  %rsi, %rdi            # t1 = x ^ y
+    salq  $4, %rax              # t2 = 48z
+    andl  $252645135, %edi      # t3
+    subq  %rdi, %rax            # t4 = t2 - t3
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.51\textwidth}
+\small
+\begin{itemize}
+  \item $48z = 16 \cdot 3z$: one \texttt{lea}, one shift; no \texttt{imul}.
+  \item \texttt{andl \$252645135, \%edi}: $252645135 = \texttt{0x0F0F0F0F}$. Since the mask has
+        zero upper bits, a 32-bit \texttt{and} suffices --- and it zeroes bits 63--32 of
+        \texttt{\%rdi} as a side effect, exactly what the 64-bit \texttt{and} would leave.
+        Shorter encoding, same result.
+  \item Statement order is not instruction order: independent chains are interleaved.
+  \item Each temporary lives only in a register.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Special arithmetic: full 128-bit products (CS:APP \S3.5.5)}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C]
+#include <stdint.h>
+typedef unsigned __int128 uint128_t;
+void store_uprod(uint128_t *dest,
+                 uint64_t x, uint64_t y)
+{ *dest = x * (uint128_t)y; }
+\end{lstlisting}
+\begin{lstlisting}
+store_uprod:
+    movq  %rsi, %rax    # x
+    mulq  %rdx          # rdx:rax = x * y
+    movq  %rax, (%rdi)  # low 8 bytes
+    movq  %rdx, 8(%rdi) # high 8 bytes
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.49\textwidth}
+\begin{center}
+\begin{tikzpicture}[font=\ttfamily\scriptsize]
+  \draw[fill=accent!20] (0,0) rectangle (2.6,0.6) node[midway] {\%rdx (high)};
+  \draw[fill=accent!8] (2.6,0) rectangle (5.2,0.6) node[midway] {\%rax (low)};
+  \node[font=\scriptsize\rmfamily] at (2.6,-0.3) {128-bit product of \texttt{mulq}/\texttt{imulq} $S$};
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item One-operand \texttt{mulq} $S$ (unsigned) / \texttt{imulq} $S$ (signed):
+        \texttt{\%rdx:\%rax} $\leftarrow S \cdot$ \texttt{\%rax}, full 128 bits.
+  \item Two-operand \texttt{imulq} $S, D$ keeps the low 64 bits only --- correct for both
+        signednesses.
+  \item Little-endian: the low half goes to the lower address.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Special arithmetic: division (\texttt{cqto}, \texttt{idivq}, \texttt{divq})}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+void remdiv(i64 x, i64 y, i64 *qp, i64 *rp)
+{ *qp = x / y; *rp = x % y; }
+void uremdiv(u64 x, u64 y, u64 *qp, u64 *rp)
+{ *qp = x / y; *rp = x % y; }
+\end{lstlisting}
+\begin{lstlisting}
+remdiv:
+    movq  %rdi, %rax   # dividend low
+    movq  %rdx, %r8    # save qp: rdx is clobbered
+    cqto               # rdx = sign of rax
+    idivq %rsi         # q -> rax, r -> rdx
+    movq  %rax, (%r8)
+    movq  %rdx, (%rcx)
+    ret
+uremdiv:
+    movq  %rdx, %r8
+    movq  %rdi, %rax
+    xorl  %edx, %edx   # high half = 0
+    divq  %rsi
+    movq  %rax, (%r8)
+    movq  %rdx, (%rcx)
+    ret
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{idivq} $S$ divides the 128-bit \texttt{\%rdx:\%rax} by $S$: quotient in
+        \texttt{\%rax}, remainder in \texttt{\%rdx}.
+  \item Signed: \texttt{cqto} (Intel \texttt{cqo}) sign-extends \texttt{\%rax} into
+        \texttt{\%rdx}. Unsigned: zero \texttt{\%rdx}.
+  \item One division yields both \texttt{/} and \texttt{\%}.
+  \item The instruction \emph{faults} when $S = 0$ or the quotient overflows
+        ($-2^{63} / -1$): remember this for \texttt{cmov}.
+  \item Third argument arrives in \texttt{\%rdx}, which division needs: gcc moves it out first.
+\end{itemize}
+\realasm
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Division by a power of two: no \texttt{idiv} at all}
+\begin{columns}[T]
+\begin{column}{0.46\textwidth}
+\begin{lstlisting}[language=C]
+i64 div8(i64 x) { return x / 8; }
+\end{lstlisting}
+\begin{lstlisting}
+div8:
+    testq  %rdi, %rdi      # sign of x
+    leaq   7(%rdi), %rax   # x + 7 (bias)
+    cmovns %rdi, %rax      # x >= 0: no bias
+    sarq   $3, %rax        # >> 3
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.51\textwidth}
+\small
+\begin{itemize}
+  \item C division truncates toward zero; \texttt{sar} rounds toward $-\infty$.
+  \item Fix for negative $x$: add the bias $2^k - 1$ before shifting
+        (CS:APP \S2.3.7, Class 02): $\lfloor (x + 7)/8 \rfloor = \lceil x / 8 \rceil$ for $x < 0$.
+  \item The choice ``bias or not'' is a conditional move: both inputs (\texttt{x},
+        \texttt{x+7}) are cheap and safe to compute.
+  \item CS:APP Practice Problem 3.20 is exactly this pattern with 16.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 4. CONTROL: condition codes, set, jumps
+% ==================================================================
+\begin{frame}{Condition codes: definitions (CS:APP \S3.6.1)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+Single-bit registers describing the \emph{most recent} arithmetic or logical operation.
+For \texttt{t = a + b} on $w$-bit integers:
+\vspace{0.3em}
+
+\footnotesize
+\begin{tabular}{@{}ll@{}}
+\toprule
+flag & set when\\
+\midrule
+CF (carry) & \texttt{(unsigned) t < (unsigned) a}\\
+ZF (zero) & \texttt{t == 0}\\
+SF (sign) & \texttt{t < 0}\\
+OF (overflow) & \texttt{(a<0 == b<0) \&\& (t<0 != a<0)}\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3em}
+\footnotesize CF = unsigned overflow; OF = two's-complement overflow.
+\end{column}
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item All of \texttt{add}, \texttt{sub}, \texttt{imul}, logic, shifts set flags;
+        \texttt{lea} sets \textbf{none}; \texttt{mov} sets none.
+  \item Logical ops (\texttt{and}, \texttt{or}, \texttt{xor}): CF $=$ OF $= 0$.
+  \item Shifts: CF $=$ last bit shifted out, OF $= 0$.
+  \item \texttt{inc}/\texttt{dec}: set OF and ZF, leave CF unchanged.
+  \item Flags are overwritten constantly: the test must come right before its use.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{\texttt{cmp} and \texttt{test}: flags without a result}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{cmp}$\,b, a$ sets the flags of $a - b$ (like \texttt{sub}) and discards the
+        difference. Note the AT\&T order: \texttt{cmpq \%rsi, \%rdi} compares \texttt{rdi}
+        with \texttt{rsi}.
+  \item \texttt{test}$\,b, a$ sets the flags of $a \mathbin{\&} b$ (like \texttt{and}).
+  \item \texttt{testq \%rax, \%rax}: ZF $=$ [\texttt{rax} $= 0$], SF $=$ sign bit: the
+        idiomatic ``compare with 0''.
+  \item \texttt{testb \$1, \%dil}: is bit 0 set?
+\end{itemize}
+\end{column}
+\begin{column}{0.5\textwidth}
+\footnotesize
+\texttt{cmpb b, a} executed on this CPU (8-bit operands), flags read back with
+\texttt{pushfq}:
+\vspace{0.2em}
+
+\begin{tabular}{@{}cccccccc@{}}
+\toprule
+\texttt{a} & \texttt{b} & \texttt{a-b} & CF & ZF & SF & OF\\
+\midrule
+\texttt{0x05} & \texttt{0x03} & \texttt{0x02} & 0 & 0 & 0 & 0\\
+\texttt{0x03} & \texttt{0x05} & \texttt{0xFE} & 1 & 0 & 1 & 0\\
+\texttt{0x07} & \texttt{0x07} & \texttt{0x00} & 0 & 1 & 0 & 0\\
+\texttt{0x80} & \texttt{0x01} & \texttt{0x7F} & 0 & 0 & 0 & 1\\
+\texttt{0x01} & \texttt{0xFF} & \texttt{0x02} & 1 & 0 & 0 & 0\\
+\texttt{0x7F} & \texttt{0xFF} & \texttt{0x80} & 1 & 0 & 1 & 1\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.2em}
+Row 4: signed $-128 < 1$, yet SF $= 0$ --- the overflow flag repairs it.
+Row 5: signed $1 > -1$, but unsigned $1 < 255$: CF $= 1$.
+
+{\footnotesize Real run: \texttt{flags.c}, inline asm, Core i7-9750H.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Why ``signed less'' is SF $\oplus$ OF}
+\small
+\textbf{Claim.} After \texttt{cmp b, a} on $w$-bit operands, with $t = a - b$ computed modulo $2^w$:
+signed $a < b \iff \text{SF} \oplus \text{OF} = 1$, and unsigned $a < b \iff \text{CF} = 1$.
+\vspace{0.4em}
+
+\textbf{Proof (signed).} Let $d = a - b$ be the true difference, $-2^w < d < 2^w$.
+\begin{enumerate}
+  \item OF $= 0$: $d$ fits in $w$ bits, so $t = d$ and $a < b \iff t < 0 \iff$ SF $= 1$.
+  \item OF $= 1$, positive overflow: $d \ge 2^{w-1}$ so $a > b$; the wrapped $t = d - 2^w < 0$,
+        SF $= 1$, and SF $\oplus$ OF $= 0$. Correct.
+  \item OF $= 1$, negative overflow: $d < -2^{w-1}$ so $a < b$; $t = d + 2^w \ge 0$, SF $= 0$,
+        and SF $\oplus$ OF $= 1$. Correct.
+\end{enumerate}
+\textbf{Unsigned.} \texttt{sub} sets CF to the borrow out of the top bit, which occurs exactly
+when $a < b$ as unsigned numbers. $\square$
+\vspace{0.3em}
+
+Then: \texttt{le} $=$ (SF $\oplus$ OF) $|$ ZF, \texttt{g} $= \lnot$\texttt{le}, \texttt{ge} $= \lnot$\texttt{l};
+\texttt{be} $=$ CF $|$ ZF, \texttt{a} $= \lnot$\texttt{be}, \texttt{ae} $= \lnot$CF. Row 4 of the
+previous table is case 3 with $w = 8$: $d = -129$.
+\end{frame}
+
+\begin{frame}{Reading the condition codes: \texttt{set}, \texttt{j}, \texttt{cmov} suffixes}
 \begin{columns}[T]
 \begin{column}{0.42\textwidth}
 \small
 \begin{itemize}
-  \item Arithmetic and logic set four flags: \textbf{CF} carry (unsigned overflow),
-        \textbf{ZF} zero, \textbf{SF} sign, \textbf{OF} signed overflow.
-        \texttt{lea} sets none.
-  \item \texttt{cmpq} $b, a$ sets flags for $a - b$; \texttt{testq} $b, a$ for
-        $a \mathbin{\&} b$; neither stores a result.
-  \item \texttt{test \%rax, \%rax} = ``compare with 0''.
-  \item \texttt{set}\emph{cc} writes 0/1 to a byte; \texttt{j}\emph{cc} jumps;
-        \texttt{cmov}\emph{cc} moves.
+  \item \texttt{set}\emph{cc} $D$: writes 0 or 1 to a \emph{byte} register or memory byte
+        (CS:APP Figure 3.14).
+  \item \texttt{j}\emph{cc} \emph{label}: jumps if the condition holds.
+  \item \texttt{cmov}\emph{cc} $S, R$: copies $S$ to register $R$ if it holds.
+  \item The same 12+ suffixes serve all three.
 \end{itemize}
+\footnotesize \texttt{l/g} = less/greater (signed); \texttt{b/a} = below/above (unsigned):
+the instruction tells you the C type the compiler saw. Synonyms exist (\texttt{setnge}
+= \texttt{setl}, \texttt{cmovnb} = \texttt{cmovae}).
 \end{column}
 \begin{column}{0.55\textwidth}
 \scriptsize
@@ -338,149 +1155,1279 @@ suffix & condition & after \texttt{cmp b,a}\\
 \texttt{ae} & $\sim$CF & $a \ge b$ \hfill unsigned\\
 \bottomrule
 \end{tabular}
-
-\vspace{0.3em}
-\footnotesize \texttt{l/g} = less/greater (signed); \texttt{b/a} = below/above (unsigned):
-the instruction tells you the C type the compiler saw.
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Branches versus conditional moves}
+\begin{frame}[fragile]{\texttt{set} in compiled code: comparisons as values}
+\begin{columns}[T]
+\begin{column}{0.46\textwidth}
+\begin{lstlisting}[language=C]
+int gt_s(i64 a, i64 b) { return a > b; }
+int gt_u(u64 a, u64 b) { return a > b; }
+int eq0(i64 a)         { return a == 0; }
+\end{lstlisting}
+\begin{lstlisting}
+gt_s:
+    xorl  %eax, %eax     # before cmp!
+    cmpq  %rsi, %rdi
+    setg  %al
+    ret
+gt_u:
+    xorl  %eax, %eax
+    cmpq  %rdi, %rsi     # operands swapped
+    setb  %al            # b < a  <=>  a > b
+    ret
+eq0:
+    xorl  %eax, %eax
+    testq %rdi, %rdi
+    sete  %al
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.51\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{set} writes one byte; the \texttt{int} result needs the upper bits zero.
+        gcc zeroes \texttt{\%eax} \emph{first}, because \texttt{xorl} clobbers the flags.
+        (CS:APP shows the alternative \texttt{movzbl \%al, \%eax} after the \texttt{set}.)
+  \item \texttt{gt\_u} tests \texttt{b < a} with \texttt{setb} instead of \texttt{a > b} with
+        \texttt{seta}: equivalent. Read the \emph{operand order} together with the suffix.
+  \item \texttt{test}+\texttt{sete} is the shape of \texttt{x == 0} and of \texttt{!x}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Jump instructions and their encodings (CS:APP \S3.6.3--3.6.4)}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{jmp} \emph{label}: direct. \texttt{jmp *\%rax}, \texttt{jmp *(\%rax)}:
+        indirect, target from a register or memory (jump tables).
+  \item \texttt{j}\emph{cc} \emph{label}: conditional, always direct.
+  \item Targets are encoded \textbf{PC-relative}: offset from the address of the
+        \emph{next} instruction, 1 or 4 bytes. Code can be moved without patching.
+\end{itemize}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+  7b:  7e 23        jle  a0 <sumarr+0x28>
+  7d:  48 89 f8     mov  %rdi,%rax
+  ...
+  90:  48 03 10     add  (%rax),%rdx
+  93:  48 83 c0 08  add  $0x8,%rax
+  97:  48 39 c8     cmp  %rcx,%rax
+  9a:  75 f4        jne  90 <sumarr+0x18>
+  9c:  48 89 d0     mov  %rdx,%rax
+\end{lstlisting}
+{\footnotesize Real \texttt{objdump -d}, \texttt{sumarr} at \texttt{-O1} (excerpt).}
+\end{column}
+\end{columns}
+\vspace{0.2em}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, >=Stealth]
+  \draw[->, thick] (0,0) -- (12,0);
+  \foreach \x/\l in {1/0x7b, 2/0x7d, 6/0x90, 8.5/0x9a, 9.5/0x9c, 11/0xa0} { \draw (\x,0.1) -- (\x,-0.1); \node[below] at (\x,-0.1) {\texttt{\l}}; }
+  \draw[->, accent, thick] (2,0.15) to[bend left=20] node[above] {$\texttt{0x7d} + \texttt{0x23} = \texttt{0xa0}$} (11,0.15);
+  \draw[->, warn, thick] (9.5,-0.45) to[bend left=25] node[below] {$\texttt{0x9c} + \texttt{0xf4}\,(=-12) = \texttt{0x90}$} (6,-0.45);
+\end{tikzpicture}
+\end{center}
+\end{frame}
+
+\begin{frame}[fragile]{Conditional branches: the \texttt{goto} form (CS:APP \S3.6.5)}
 \begin{columns}[T]
 \begin{column}{0.48\textwidth}
 \begin{lstlisting}[language=C]
-long absdiff(long x, long y)
-{ return x < y ? y - x : x - y; }
-\end{lstlisting}
-\begin{lstlisting}
-absdiff:                  # -O1 and -O2
-    movq  %rsi, %rdx
-    subq  %rdi, %rdx      # y - x
-    movq  %rdi, %rax
-    subq  %rsi, %rax      # x - y
-    cmpq  %rsi, %rdi
-    cmovl %rdx, %rax      # if x < y
-    ret
-\end{lstlisting}
-\footnotesize \texttt{cmov} computes both sides and selects: no misprediction, but legal
-only when both sides are cheap, side-effect free and cannot fault (\texttt{p ? *p : 0}
-must branch).
-\end{column}
-\begin{column}{0.49\textwidth}
-\begin{lstlisting}[language=C]
-long lt_cnt, ge_cnt;    // side effects
-long absdiff_se(long x, long y) {
+i64 lt_cnt, ge_cnt;    // side effects
+i64 absdiff_se(i64 x, i64 y) {
   if (x < y) { lt_cnt++; return y - x; }
   else       { ge_cnt++; return x - y; }
 }
+// goto form: test the NEGATED condition
+//   if (x >= y) goto x_ge_y;
+//   lt_cnt++; return y - x;
+// x_ge_y:
+//   ge_cnt++; return x - y;
 \end{lstlisting}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, node distance=4mm,
+  b/.style={draw, thick, rounded corners, align=center, inner sep=2pt}]
+  \node[b] (t) {\texttt{cmpq; jge}};
+  \node[b, below left=4mm and 1mm of t] (th) {then: \texttt{lt\_cnt++}};
+  \node[b, below right=4mm and 1mm of t] (el) {else: \texttt{ge\_cnt++}};
+  \draw[->] (t) -- node[left] {fall} (th); \draw[->] (t) -- node[right] {taken} (el);
+\end{tikzpicture}
+\end{center}
+\end{column}
+\begin{column}{0.49\textwidth}
 \begin{lstlisting}
 absdiff_se:
-    cmpq  %rsi, %rdi
-    jge   .L2
+    cmpq  %rsi, %rdi        # x : y
+    jge   .L11              # x >= y -> else
     movq  %rsi, %rax
-    addq  $1, lt_cnt(%rip)
-    subq  %rdi, %rax
+    addq  $1, lt_cnt(%rip)  # global, RIP-rel.
+    subq  %rdi, %rax        # y - x
     ret
-.L2:
+.L11:
     movq  %rdi, %rax
     addq  $1, ge_cnt(%rip)
-    subq  %rsi, %rax
+    subq  %rsi, %rax        # x - y
     ret
 \end{lstlisting}
+\realasm
+\small
+\begin{itemize}
+  \item gcc duplicated the \texttt{ret} instead of a jump to a common exit.
+\end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Loops}
+% ------------------------------------------------------------------ cmov
+\begin{frame}[fragile]{Conditional moves: compute both, then select (CS:APP \S3.6.6)}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C]
+i64 absdiff(i64 x, i64 y)
+{ return x < y ? y - x : x - y; }
+\end{lstlisting}
+\begin{lstlisting}
+absdiff:
+    movq  %rsi, %rdx
+    movq  %rdi, %rax
+    subq  %rdi, %rdx      # rval = y - x
+    subq  %rsi, %rax      # eval = x - y
+    cmpq  %rsi, %rdi      # x : y
+    cmovl %rdx, %rax      # if x < y: rax = y - x
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\begin{column}{0.49\textwidth}
+\small
+For \texttt{v = test ? then\_expr : else\_expr;} the conditional-move translation is
+\begin{lstlisting}[language=C]
+v  = then_expr;
+ve = else_expr;
+t  = test;
+if (!t) v = ve;   // one cmov
+\end{lstlisting}
+\begin{itemize}
+  \item No jump: nothing for the branch predictor to get wrong, the pipeline stays full.
+  \item The price: \emph{both} expressions are evaluated on every call.
+  \item That price raises two separate questions --- next two frames.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{cmov} question 1 --- legality: may both sides be evaluated?}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\small
+\textbf{Legality condition.} The rewrite is \emph{legal} only if evaluating
+\texttt{then\_expr} and \texttt{else\_expr} unconditionally cannot change the program's
+behaviour:
+\begin{itemize}
+  \item no side effects (stores, global updates, I/O, calls), and
+  \item no possible fault or UB: no load through a pointer that may be null or invalid, no
+        division that may trap.
+\end{itemize}
+If either side fails this, the compiler \textbf{must} branch, however cheap the side is.
+\vspace{0.2em}
+
+\footnotesize CS:APP p.\ 254: ``If one of those two expressions could possibly generate an
+error condition or a side effect, this could lead to invalid behavior.''
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C,style=tiny]
+i64 cread(i64 *xp) { return xp ? *xp : 0; }
+i64 safediv(i64 a, i64 b) { return b != 0 ? a / b : 0; }
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+cread:
+    xorl  %eax, %eax
+    testq %rdi, %rdi
+    je    .L13          # NULL: skip the load
+    movq  (%rdi), %rax  # would fault on NULL
+.L13:
+    ret
+safediv:
+    testq %rsi, %rsi
+    je    .L2           # b == 0: skip idivq
+    movq  %rdi, %rax
+    cqto
+    idivq %rsi          # traps when b == 0
+    movq  %rax, %rsi
+.L2:
+    movq  %rsi, %rax
+    ret
+\end{lstlisting}
+\realasm
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{cmov} question 2 --- profitability: is it worth it?}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+i64 cheap(i64 x, i64 y)
+{ return x > 0 ? x + y : y; }
+i64 heavy(i64 x, i64 y)   // legal: no stores,
+{ return x > 0            // no loads, no div
+    ? ((x*y + 3)*x + 5)*y*x*y + 7*x : y; }
+\end{lstlisting}
+\begin{lstlisting}
+cheap:
+    leaq   (%rdi,%rsi), %rax
+    testq  %rdi, %rdi
+    cmovle %rsi, %rax
+    ret
+heavy:
+    movq   %rsi, %rax
+    testq  %rdi, %rdi
+    jle    .L7          # legal cmov NOT used
+    ...                 # 5 imulq, adds, lea
+.L7:
+    ret
+\end{lstlisting}
+\realasm{} {\footnotesize (\texttt{heavy} body elided.)}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\textbf{Profitability condition.} Given legality, \texttt{cmov} pays off when
+\begin{itemize}
+  \item both sides are \emph{cheap} (the work done for the losing side is wasted), and
+  \item the branch would be \emph{poorly predictable} (a mispredict discards pipeline work).
+\end{itemize}
+CS:APP's Haswell measurement (p.\ 251): about 8 cycles per call when predictable, 17.5 when
+random, so a misprediction penalty of about 19 cycles.
+\vspace{0.2em}
+
+The compiler cannot see the data, so it guesses: CS:APP reports that gcc uses \texttt{cmov}
+only when both sides are very cheap (p.\ 254). \texttt{heavy} is legal yet compiled to a branch.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Legality versus profitability: the decision}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, node distance=3mm and 10mm,
+  q/.style={draw, thick, diamond, aspect=2.6, align=center, inner sep=1pt},
+  r/.style={draw, thick, rounded corners, align=center, minimum height=7mm}]
+  \node[q] (l) {both sides free of side\\effects and faults?};
+  \node[r, right=of l, fill=warn!15] (br1) {\textbf{must branch}\\\texttt{absdiff\_se}, \texttt{cread},\\\texttt{safediv}};
+  \node[q, below=of l] (p) {both sides cheap and\\branch hard to predict?};
+  \node[r, right=of p, fill=ok!15] (cm) {\textbf{\texttt{cmov} pays}\\\texttt{absdiff}, \texttt{cheap},\\\texttt{div8}};
+  \node[r, below=of p, fill=gray!10] (br2) {\textbf{branch is the better bet}\\\texttt{heavy}; or well-predicted data};
+  \draw[->, thick] (l) -- node[above] {no} (br1);
+  \draw[->, thick] (l) -- node[left] {yes: \emph{legal}} (p);
+  \draw[->, thick] (p) -- node[above] {yes} (cm);
+  \draw[->, thick] (p) -- node[left] {no: \emph{not profitable}} (br2);
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item Cheapness is never a legality condition: an expensive but pure side may legally be
+        computed unconditionally.
+  \item A legal \texttt{cmov} can still be the slower choice: on sorted data the branch
+        predicts well (measured later in this class).
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 1: making \texttt{cread} \texttt{cmov}-legal --- problem}
+\footnotesize\textbf{Source:} CS:APP3e, ch.\ 3, Homework Problem 3.61, printed p.\ 349; no answer
+in the book --- list L05, Q9 (refers to \S3.6.6, p.\ 254).
+\vspace{0.3em}
+
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\small
+``In Section 3.6.6, we examined the following code as a candidate for the use of conditional data
+transfer: \dots{} Write a C function \texttt{cread\_alt} that has the same behavior as
+\texttt{cread}, except that it can be compiled to use conditional data transfer. When compiled,
+the generated code should use a conditional move instruction rather than one of the jump
+instructions.''
+\begin{lstlisting}[language=C]
+long cread(long *xp) {
+    return (xp ? *xp : 0);
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+  long cread(long *xp)
+  Invalid implementation of function cread
+  xp in register %rdi
+1 cread:
+2   movq   (%rdi), %rax    v = *xp
+3   testq  %rdi, %rdi      Test x
+4   movl   $0, %edx        Set ve = 0
+5   cmove  %rdx, %rax      If x==0, v = ve
+6   ret                    Return v
+\end{lstlisting}
+{\footnotesize CS:APP's invalid trial implementation (p.\ 254), quoted.}
+\small
+\textbf{Method.} The illegal part is the \emph{load}, not the selection. Move the condition
+so that the selection happens \emph{before} a load that is always safe.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 1: \texttt{cread\_alt} --- answer and interpretation}
+\begin{columns}[T]
+\begin{column}{0.46\textwidth}
+\begin{lstlisting}[language=C]
+long cread_alt(long *xp) {
+    long zero = 0;
+    long *p = xp ? xp : &zero;  // select pointer
+    return *p;                  // always valid
+}
+\end{lstlisting}
+\begin{lstlisting}
+cread_alt:                      # -O1
+    movq  $0, -8(%rsp)    # zero in the red zone
+    leaq  -8(%rsp), %rax  # &zero
+    testq %rdi, %rdi
+    cmove %rax, %rdi      # xp == NULL -> &zero
+    movq  (%rdi), %rax
+    ret
+\end{lstlisting}
+\realasmo{-O1} {\footnotesize (\texttt{long long} for \texttt{long}).}
+\end{column}
+\begin{column}{0.51\textwidth}
+\small
+\begin{itemize}
+  \item Both selection inputs (\texttt{xp}, \texttt{\&zero}) are plain values: the
+        \texttt{cmove} is legal. The single load reads a valid address on every path.
+  \item Same results as \texttt{cread}, including \texttt{NULL} $\to 0$ (list L05, Q9).
+  \item At \texttt{-O2} the same gcc turns it back into \texttt{xorl; testq; je}: it proves
+        the null path returns 0 and judges a branch cheaper. Legality makes \texttt{cmov}
+        \emph{possible}; profitability (the compiler's estimate) decides whether it is used.
+  \item \texttt{-8(\%rsp)} below the stack pointer: the System V red zone (Class 06).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 5. LOOPS
+% ==================================================================
+\begin{frame}[fragile]{Do-while loops (CS:APP \S3.6.7)}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+i64 fact_do(i64 n) {
+    i64 result = 1;
+    do {
+        result *= n;
+        n = n - 1;
+    } while (n > 1);
+    return result;
+}
+// goto form:
+// loop:  body; if (test) goto loop;
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+fact_do:                   # -Og
+    movl  $1, %eax         # result = 1
+.L2:                       # loop:
+    imulq %rdi, %rax       #   result *= n
+    subq  $1, %rdi         #   n = n - 1
+    cmpq  $1, %rdi
+    jg    .L2              #   if (n > 1) goto loop
+    ret
+\end{lstlisting}
+\realasmo{-Og}
+\small
+\begin{itemize}
+  \item Body first, then the test: one conditional backward jump per iteration.
+  \item \texttt{movl \$1, \%eax} sets all of \texttt{\%rax} to 1 (zero-extension rule).
+  \item \texttt{jg}: \texttt{n} is signed.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{While loops: two translations of the same source}
+\begin{columns}[T]
+\begin{column}{0.32\textwidth}
+\begin{lstlisting}[language=C]
+i64 fact_while(i64 n) {
+    i64 result = 1;
+    while (n > 1) {
+        result *= n;
+        n = n - 1;
+    }
+    return result;
+}
+\end{lstlisting}
+\small
+\textbf{Jump to middle} (\texttt{-Og}): jump to the test first.
+\textbf{Guarded do-while} (\texttt{-O1}): test once, then a do-while.
+\end{column}
+\begin{column}{0.32\textwidth}
+\begin{lstlisting}
+fact_while:          # -Og
+    movl  $1, %eax
+    jmp   .L4        # to the test
+.L5:
+    imulq %rdi, %rax
+    subq  $1, %rdi
+.L4:
+    cmpq  $1, %rdi
+    jg    .L5
+    ret
+\end{lstlisting}
+\end{column}
+\begin{column}{0.32\textwidth}
+\begin{lstlisting}
+fact_while:          # -O1
+    cmpq  $1, %rdi   # guard
+    jle   .L7
+    movl  $1, %eax
+.L6:
+    imulq %rdi, %rax
+    subq  $1, %rdi
+    cmpq  $1, %rdi
+    jne   .L6        # != : n > 1 known
+    ret
+.L7:
+    movl  $1, %eax
+    ret
+\end{lstlisting}
+\end{column}
+\end{columns}
+\realasmo{-Og / -O1}
+\small At \texttt{-O1} the bottom test became \texttt{jne}: once inside with $n > 1$ and
+decrementing by 1, $n > 1$ and $n \ne 1$ are equivalent --- the compiler used the guard.
+\end{frame}
+
+\begin{frame}{The two loop shapes as control-flow graphs}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, node distance=5mm,
+  b/.style={draw, thick, rounded corners, align=center, minimum width=22mm, minimum height=6mm}]
+  \node[b] (i1) {init};
+  \node[b, below=of i1] (bd1) {body};
+  \node[b, below=of bd1, fill=accent!10] (t1) {test};
+  \node[b, below=of t1] (x1) {exit};
+  \draw[->, thick] (i1.east) -- ++(0.5,0) |- node[pos=0.25, right] {\texttt{jmp}} (t1.east);
+  \draw[->, thick] (bd1) -- (t1);
+  \draw[->, thick] (t1.west) -- ++(-0.5,0) |- node[pos=0.25, left] {true} (bd1.west);
+  \draw[->, thick] (t1) -- node[right] {false} (x1);
+  \node[above=2mm of i1, font=\footnotesize\bfseries] {jump to middle};
+  \begin{scope}[xshift=6cm]
+  \node[b, fill=accent!10] (g) {guard: test};
+  \node[b, below=of g] (bd2) {body};
+  \node[b, below=of bd2, fill=accent!10] (t2) {test};
+  \node[b, below=of t2] (x2) {exit};
+  \draw[->, thick] (g) -- node[right] {true} (bd2);
+  \draw[->, thick] (bd2) -- (t2);
+  \draw[->, thick] (t2.west) -- ++(-0.5,0) |- node[pos=0.25, left] {true} (bd2.west);
+  \draw[->, thick] (t2) -- node[right] {false} (x2);
+  \draw[->, thick] (g.east) -- ++(0.6,0) |- node[pos=0.25, right] {false} (x2.east);
+  \node[above=2mm of g, font=\footnotesize\bfseries] {guarded do-while};
+  \end{scope}
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item Both run the test $k+1$ times for $k$ iterations. Guarded do-while duplicates the test
+        but lets the compiler optimise the loop knowing the condition held on entry.
+  \item In a disassembly: a backward conditional jump is a loop; its target is the body.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{For loops: rewrite as \texttt{init; while (test) \{ body; update; \}}}
+\begin{columns}[T]
+\begin{column}{0.44\textwidth}
+\begin{lstlisting}[language=C]
+i64 fact_for(i64 n) {
+    i64 i;
+    i64 result = 1;
+    for (i = 2; i <= n; i++)
+        result *= i;
+    return result;
+}
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \texttt{for (init; test; update) body} $\equiv$ \texttt{init; while (test) \{ body;
+        update; \}} (except for \texttt{continue}).
+  \item gcc rewrote \texttt{i <= n} as \texttt{i != n+1}, legal because \texttt{i} counts up by
+        1 from 2 and the guard ensured $n \ge 2$.
+\end{itemize}
+\end{column}
+\begin{column}{0.53\textwidth}
+\begin{lstlisting}
+fact_for:                # -O1
+    cmpq  $1, %rdi       # guard: n <= 1?
+    jle   .L12
+    addq  $1, %rdi       # limit = n + 1
+    movl  $1, %edx       # result = 1
+    movl  $2, %eax       # i = 2
+.L11:
+    imulq %rax, %rdx     # result *= i
+    addq  $1, %rax       # i++
+    cmpq  %rdi, %rax
+    jne   .L11           # i != n + 1
+.L9:
+    movq  %rdx, %rax
+    ret
+.L12:
+    movl  $1, %edx
+    jmp   .L9
+\end{lstlisting}
+\realasmo{-O1}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Loops over arrays at \texttt{-O2}: the index disappears}
 \begin{columns}[T]
 \begin{column}{0.47\textwidth}
 \begin{lstlisting}
 sumarr:                   # -O2
     testq %rsi, %rsi
-    jle   .L8             # n <= 0: skip
+    jle   .L36            # n <= 0: skip
     leaq  (%rdi,%rsi,8), %rdx  # end = a + n
     xorl  %eax, %eax      # s = 0
-.L7:
+.L35:
     addq  (%rdi), %rax    # s += *a
     addq  $8, %rdi        # a++
     cmpq  %rdx, %rdi
-    jne   .L7
+    jne   .L35
     ret
-.L8:
+.L36:
     xorl  %eax, %eax
     ret
 \end{lstlisting}
+\realasm
 \end{column}
 \begin{column}{0.5\textwidth}
 \begin{lstlisting}[language=C]
-long sumarr(long *a, long n) {
-    long s = 0;
-    for (long i = 0; i < n; i++)
+i64 sumarr(i64 *a, i64 n) {
+    i64 s = 0;
+    for (i64 i = 0; i < n; i++)
         s += a[i];
     return s;
 }
 \end{lstlisting}
-\footnotesize
+\small
 \begin{itemize}
-  \item \emph{Guarded do-while}: test once before entering, then test at the bottom so each
-        iteration has one taken branch (CS:APP \S3.6.7).
-  \item Induction-variable rewrite: the index \texttt{i} disappeared; the loop walks a
-        pointer to a precomputed end.
+  \item Guarded do-while again.
+  \item Induction-variable rewrite: \texttt{i} is gone; the loop walks a pointer to a
+        precomputed end, \texttt{(\%rdi,\%rsi,8)} $= a + 8n$.
   \item \texttt{addq (\%rdi), \%rax} loads and adds in one instruction.
-  \item \texttt{-O1} may keep a jump-to-middle form instead.
+  \item At \texttt{-O2}, \texttt{fact\_while} is also unrolled by 2 (two \texttt{imulq} per
+        iteration plus a peeled odd step): expect bigger, less literal code.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{\texttt{switch} and jump tables}
+% ==================================================================
+% 6. SWITCH
+% ==================================================================
+\begin{frame}{\texttt{switch} and jump tables (CS:APP \S3.6.8)}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  e/.style={draw, minimum width=20mm, minimum height=5mm, font=\ttfamily\scriptsize},
+  c/.style={draw, thick, rounded corners, minimum width=24mm, minimum height=5.5mm, align=center}]
+  \node[c, fill=accent!10] (d) at (0,1.3) {\texttt{idx = n - 100}};
+  \node[c] (chk) at (0,0.3) {\texttt{idx >u 6} ?};
+  \node[c, fill=gray!10] (def) at (0,-1.2) {default};
+  \draw[->, thick] (d) -- (chk); \draw[->, thick] (chk) -- node[right] {yes (\texttt{ja})} (def);
+  \foreach \i/\l in {0/.L7, 1/.L8, 2/.L6, 3/.L5, 4/.L3, 5/.L8, 6/.L3} {
+    \node[e] (t\i) at (4.2,1.5-0.5*\i) {\l-.L4};
+    \node[anchor=east, font=\ttfamily\tiny] at (3.18,1.5-0.5*\i) {[\i]};
+  }
+  \node[above=1mm of t0] {\texttt{.L4}: table in \texttt{.rdata}};
+  \draw[->, thick] (chk.east) -- node[above] {no} (2.7,0.3);
+  \node[c] (b7) at (8.6,1.6) {\texttt{.L7}: \texttt{val *= 13}};
+  \node[c] (b6) at (8.6,0.8) {\texttt{.L6}: \texttt{val += 10}};
+  \node[c] (b5) at (8.6,-0.05) {\texttt{.L5}: \texttt{val += 11}};
+  \node[c] (b3) at (8.6,-0.9) {\texttt{.L3}: \texttt{val *= val}};
+  \node[c, fill=gray!10] (b8) at (8.6,-1.7) {\texttt{.L8}: \texttt{val = 0}};
+  \draw[->] (t0.east) -- (b7.west); \draw[->] (t2.east) -- (b6.west); \draw[->] (t3.east) -- (b5.west);
+  \draw[->] (t4.east) -- (b3.west); \draw[->] (t6.east) -- (b3.west);
+  \draw[->] (t1.east) -- (b8.west); \draw[->] (t5.east) -- (b8.west);
+  \draw[->, dashed] (b6.east) to[bend left=50] node[right] {falls through} (b5.east);
+\end{tikzpicture}
+\end{center}
+\small
+\begin{itemize}
+  \item Dense case labels: an array of code addresses indexed by the (shifted) value --- one
+        bounds check and one indirect jump, independent of the number of cases.
+  \item Holes (101, 105) and the default share a target; labels 104 and 106 share one.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{switch\_eg}: the real listing}
 \begin{columns}[T]
 \begin{column}{0.4\textwidth}
+\begin{lstlisting}[language=C,style=tiny]
+void switch_eg(i64 x, i64 n,
+               i64 *dest) {
+    i64 val = x;
+    switch (n) {
+    case 100: val *= 13; break;
+    case 102: val += 10;
+              /* fall through */
+    case 103: val += 11; break;
+    case 104:
+    case 106: val *= val; break;
+    default:  val = 0;
+    }
+    *dest = val;
+}
+\end{lstlisting}
+{\footnotesize CS:APP Figure 3.22(a), with \texttt{i64}.}
+\vspace{0.4em}
+
+{\footnotesize Right:} \realasm{} {\footnotesize Table entries regrouped onto two lines.}
+\end{column}
+\begin{column}{0.57\textwidth}
+\begin{lstlisting}[style=tiny]
+switch_eg:
+    subq   $100, %rsi           # idx = n - 100
+    movq   %rdx, %rcx           # free %rdx
+    cmpq   $6, %rsi
+    ja     .L8                  # unsigned: idx > 6 or n < 100
+    leaq   .L4(%rip), %rdx      # table base
+    movslq (%rdx,%rsi,4), %rax  # 32-bit relative entry
+    addq   %rdx, %rax           # absolute target
+    jmp    *%rax
+    .section .rdata,"dr"
+.L4: .long .L7-.L4, .L8-.L4, .L6-.L4, .L5-.L4    # (one per line
+     .long .L3-.L4, .L8-.L4, .L3-.L4             #  in the real file)
+.L3: imulq  %rdi, %rdi          # 104, 106
+     movq   %rdi, (%rcx)
+     ret
+.L6: addq   $10, %rdi           # 102, falls into 103
+.L5: addq   $11, %rdi           # 103
+     movq   %rdi, (%rcx)
+     ret
+.L7: leaq   (%rdi,%rdi,2), %rax # 3x
+     leaq   (%rdi,%rax,4), %rdi # x + 12x = 13x
+     movq   %rdi, (%rcx)
+     ret
+.L8: xorl   %edi, %edi          # default
+     movq   %rdi, (%rcx)
+     ret
+\end{lstlisting}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Reading a jump table: the checklist}
+\small
+\begin{enumerate}
+  \item \textbf{Offset}: \texttt{subq \$100} $\Rightarrow$ the smallest label is 100
+        (index 0).
+  \item \textbf{Bound}: \texttt{cmpq \$6; ja} $\Rightarrow$ the largest label is $100 + 6 = 106$;
+        \texttt{ja} goes to the default.
+  \item \textbf{Unsigned trick}: \texttt{ja} treats $n - 100$ as unsigned, so $n < 100$ wraps
+        to a huge index and also lands in the default --- one test for both ends.
+  \item \textbf{Entries}: entry $k$ serves label $100 + k$; entries equal to the default's
+        target are holes (101, 105).
+  \item \textbf{Shared entries}: several labels on one case (104, 106 $\to$ \texttt{.L3}).
+  \item \textbf{Fall-through}: a block with no \texttt{ret}/\texttt{jmp} at its end runs
+        into the next (\texttt{.L6} into \texttt{.L5}).
+  \item \textbf{Form}: here relative 32-bit entries (\texttt{.long .L7-.L4}) added to the base
+        (position-independent); non-PIE Linux code may use absolute 8-byte entries,
+        \texttt{jmp *.L4(,\%rsi,8)}, as printed in CS:APP Figure 3.23.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Sparse labels: a tree of compares instead}
+\begin{columns}[T]
+\begin{column}{0.42\textwidth}
 \begin{lstlisting}[language=C]
-void disp(unsigned long op) {
-    switch (op) {
-    case 0: a0(); break;
-    case 1: a1(); break;
-    /* ... cases 2 to 5 ... */
-    case 6: a6(); break;
+i64 sparse(i64 x) {
+    switch (x) {
+    case 10:     return 1;
+    case 1000:   return 2;
+    case 100000: return 3;
+    case 7:      return 4;
+    default:     return 0;
     }
 }
 \end{lstlisting}
 \small
 \begin{itemize}
-  \item Dense case values $\Rightarrow$ an array of targets indexed by the value: $O(1)$
-        dispatch.
-  \item Sparse values $\Rightarrow$ a tree of compares (gcc chose compares for a 5-case
-        switch over 100--106).
+  \item A table spanning 7..100000 would be mostly holes: gcc emits a binary decision tree
+        around 1000.
+  \item Two returns were turned into \texttt{sete} arithmetic: \texttt{(x==100000)*3}
+        via \texttt{lea}.
 \end{itemize}
 \end{column}
-\begin{column}{0.57\textwidth}
+\begin{column}{0.55\textwidth}
 \begin{lstlisting}
-disp:                        # gcc 15.2 -O2
-    cmpq   $6, %rdi
-    ja     .L30              # unsigned: also
-                             # catches "negative"
-    leaq   .L33(%rip), %rdx  # table base
-    movslq (%rdx,%rdi,4), %rax  # 32-bit offset
-    addq   %rdx, %rax
-    jmp    *%rax             # indirect jump
-    .section .rodata
-.L33:
-    .long  .L39-.L33         # case 0
-    .long  .L38-.L33         # case 1
-    ...                      # cases 2-6
-.L39:  jmp a0                # tail calls
-.L38:  jmp a1
-.L30:  ret
+sparse:
+    cmpq  $1000, %rdi
+    je    .L23            # == 1000
+    jg    .L22            # > 1000
+    movl  $4, %eax
+    cmpq  $7, %rdi
+    je    .L20            # == 7 -> 4
+    xorl  %eax, %eax
+    cmpq  $10, %rdi
+    sete  %al             # == 10 -> 1, else 0
+    ret
+.L22:
+    xorl  %eax, %eax
+    cmpq  $100000, %rdi
+    sete  %al
+    leaq  (%rax,%rax,2), %rax   # 3 or 0
+    ret
+.L23:
+    movl  $2, %eax
+.L20:
+    ret
 \end{lstlisting}
-\footnotesize Position-independent form with relative offsets; non-PIE code may use
-\texttt{jmp *.L4(,\%rdi,8)} with absolute addresses, as printed in CS:APP \S3.6.8.
+\realasm
 \end{column}
 \end{columns}
 \end{frame}
 
+% ==================================================================
+% 7. WORKED EXAMPLES FROM LIST L05
+% ==================================================================
+\begin{frame}{Worked example 2: effects of arithmetic instructions --- problem}
+\footnotesize\textbf{Source:} CS:APP3e, ch.\ 3, \S3.5.2, Practice Problem 3.8, printed p.\ 230;
+answer in the book (p.\ 364) --- list L05, Q3.
+\vspace{0.3em}
+
+\small ``Assume the following values are stored at the indicated memory addresses and registers:''
+\vspace{0.3em}
+
+\begin{columns}[T]
+\begin{column}{0.42\textwidth}
+\centering\footnotesize
+\begin{tabular}{@{}ll@{\quad}ll@{}}
+\toprule
+Address & Value & Register & Value\\
+\midrule
+\texttt{0x100} & \texttt{0xFF} & \texttt{\%rax} & \texttt{0x100}\\
+\texttt{0x108} & \texttt{0xAB} & \texttt{\%rcx} & \texttt{0x1}\\
+\texttt{0x110} & \texttt{0x13} & \texttt{\%rdx} & \texttt{0x3}\\
+\texttt{0x118} & \texttt{0x11} & & \\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.55\textwidth}\footnotesize
+``Fill in the following table showing the effects of the following instructions, in terms of
+both the register or memory location that will be updated and the resulting value:''
+\vspace{0.2em}
+
+\centering
+\begin{tabular}{lll}
+\toprule
+Instruction & Destination & Value\\
+\midrule
+\texttt{addq \%rcx,(\%rax)} & & \\
+\texttt{subq \%rdx,8(\%rax)} & & \\
+\texttt{imulq \$16,(\%rax,\%rdx,8)} & & \\
+\texttt{incq 16(\%rax)} & & \\
+\texttt{decq \%rcx} & & \\
+\texttt{subq \%rdx,\%rax} & & \\
+\bottomrule
+\end{tabular}
+\end{column}
+\end{columns}
+\vspace{0.4em}
+\textbf{Method.} Each row starts from the initial state. Compute the destination's address with
+$D + R[r_b] + s\cdot R[r_i]$, read the old value, apply the operation (second operand is the
+destination).
+\end{frame}
+
+\begin{frame}{Worked example 2: effects of arithmetic instructions --- steps and answer}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\begin{enumerate}
+  \item \texttt{addq \%rcx,(\%rax)}: address \texttt{0x100}; $\texttt{0xFF} + 1 = \texttt{0x100}$.
+  \item \texttt{subq \%rdx,8(\%rax)}: address \texttt{0x108}; $\texttt{0xAB} - 3 = \texttt{0xA8}$.
+  \item \texttt{imulq \$16,(\%rax,\%rdx,8)}: address $\texttt{0x100} + 8\cdot 3 = \texttt{0x118}$;
+        $\texttt{0x11}\cdot 16 = \texttt{0x110}$.
+  \item \texttt{incq 16(\%rax)}: address \texttt{0x110}; $\texttt{0x13}+1 = \texttt{0x14}$.
+  \item \texttt{decq \%rcx}: \texttt{\%rcx} $= 0$.
+  \item \texttt{subq \%rdx,\%rax}: $\texttt{0x100} - 3 = \texttt{0xFD}$.
+\end{enumerate}
+\end{column}
+\begin{column}{0.46\textwidth}
+\small
+\begin{tabular}{lll}
+\toprule
+Instruction & Dest. & Value\\
+\midrule
+\texttt{addq \%rcx,(\%rax)} & \texttt{0x100} & \texttt{0x100}\\
+\texttt{subq \%rdx,8(\%rax)} & \texttt{0x108} & \texttt{0xA8}\\
+\texttt{imulq \$16,(...)} & \texttt{0x118} & \texttt{0x110}\\
+\texttt{incq 16(\%rax)} & \texttt{0x110} & \texttt{0x14}\\
+\texttt{decq \%rcx} & \texttt{\%rcx} & \texttt{0x0}\\
+\texttt{subq \%rdx,\%rax} & \texttt{\%rax} & \texttt{0xFD}\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.4em}
+\footnotesize Agrees with the book (p.\ 364) and the list's check script.
+\end{column}
+\end{columns}
+\vspace{0.4em}
+\small\textbf{Interpretation.} A memory destination is a read-modify-write: one instruction,
+two memory accesses. The three-operand form \texttt{imulq \$16, S, D} also exists; this two-operand
+form multiplies the memory operand in place.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 3: decode a function with shifts and \texttt{xor} --- problem}
+\footnotesize\textbf{Source:} CS:APP3e, ch.\ 3, Homework Problem 3.58, printed p.\ 347; no
+answer in the book --- list L05, Q7.
+\vspace{0.3em}
+
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\small ``For a function with prototype
+\begin{lstlisting}[language=C]
+long decode2(long x, long y, long z);
+\end{lstlisting}
+gcc generates the following assembly code: [right] Parameters \texttt{x}, \texttt{y}, and
+\texttt{z} are passed in registers \texttt{\%rdi}, \texttt{\%rsi}, and \texttt{\%rdx}. The code
+stores the return value in register \texttt{\%rax}. Write C code for \texttt{decode2} that will
+have an effect equivalent to the assembly code shown.''
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}
+1    decode2:
+2      subq      %rdx, %rsi
+3      imulq     %rsi, %rdi
+4      movq      %rsi, %rax
+5      salq      $63, %rax
+6      sarq      $63, %rax
+7      xorq      %rdi, %rax
+8      ret
+\end{lstlisting}
+\small
+\textbf{Method.} Name the registers after the parameters, then follow each register's
+value line by line; recognise idioms (\texttt{sal} then \texttt{sar} by the same count).
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 3: \texttt{decode2} --- steps and answer}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\begin{enumerate}
+  \item Line 2: \texttt{\%rsi} $= t = y - z$. Line 3: \texttt{\%rdi} $= x \cdot t$.
+  \item Lines 4--6: shift $t$ left by 63 (only bit 0 survives, now the sign bit), then
+        arithmetic right by 63: all ones if $t$ is odd, 0 if even. That is $-(t \mathbin{\&} 1)$.
+  \item Line 7: result $= (x\cdot t) \oplus$ mask.
+\end{enumerate}
+\begin{lstlisting}[language=C]
+long decode2(long x, long y, long z)
+{
+    long t = y - z;
+    return (x * t) ^ -(t & 1);
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.46\textwidth}
+\small
+\textbf{Interpretation.}
+\begin{itemize}
+  \item If $y - z$ is odd the result is $\lnot\big(x(y-z)\big)$, otherwise $x(y-z)$.
+  \item Writing \texttt{(t << 63) >> 63} in C would be UB for odd $t$ (left shift into the
+        sign bit of a signed value): the C must express the \emph{effect}, not copy the
+        instructions.
+  \item Check (list L05): the book's listing, assembled, agrees with this C on 100\,000
+        random triples --- see the empirical section.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 4: reverse-engineer a \texttt{for} loop --- problem}
+\footnotesize\textbf{Source:} CS:APP3e, ch.\ 3, Homework Problem 3.60, printed pp.\ 348--349; no
+answer in the book --- list L05, Q8.
+
+\begin{columns}[T]
+\begin{column}{0.33\textwidth}
+\begin{lstlisting}[style=tiny]
+      long loop(long x, int n)
+      x in %rdi, n in %esi
+ 1    loop:
+ 2      movl     %esi, %ecx
+ 3      movl     $1, %edx
+ 4      movl     $0, %eax
+ 5      jmp      .L2
+ 6    .L3:
+ 7      movq     %rdi, %r8
+ 8      andq     %rdx, %r8
+ 9      orq      %r8, %rax
+10      salq     %cl, %rdx
+11    .L2:
+12      testq    %rdx, %rdx
+13      jne      .L3
+14      rep; ret
+\end{lstlisting}
+\end{column}
+\begin{column}{0.64\textwidth}
+\scriptsize ``The preceding code was generated by compiling C code that had the following
+overall form:''
+\begin{lstlisting}[style=tiny]
+ 1      long loop(long x, long n)
+ 2      {
+ 3          long result =           ;
+ 4          long mask;
+ 5          for (mask =      ; mask         ; mask =        ) {
+ 6              result |=            ;
+ 7          }
+ 8          return result;
+ 9      }
+\end{lstlisting}
+\scriptsize ``Your task is to fill in the missing parts of the C code to get a program equivalent
+to the generated assembly code. Recall that the result of the function is returned in register
+\texttt{\%rax}. You will find it helpful to examine the assembly code before, during, and after
+the loop to form a consistent mapping between the registers and the program variables.
+A.\ Which registers hold program values \texttt{x}, \texttt{n}, \texttt{result}, and
+\texttt{mask}? B.\ What are the initial values of \texttt{result} and \texttt{mask}? C.\ What is the
+test condition for \texttt{mask}? D.\ How does \texttt{mask} get updated? E.\ How does
+\texttt{result} get updated? F.\ Fill in all the missing parts of the C code.''
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 4: \texttt{loop} --- steps}
+\small
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{enumerate}
+  \item[A.] \texttt{x}: \texttt{\%rdi}; \texttt{n}: \texttt{\%esi}, copied to \texttt{\%ecx}
+        so that \texttt{\%cl} can be the shift count; \texttt{result}: \texttt{\%rax}
+        (returned); \texttt{mask}: \texttt{\%rdx}.
+  \item[B.] Lines 3--4: \texttt{mask = 1}, \texttt{result = 0}.
+  \item[C.] Lines 12--13 loop while \texttt{mask != 0}.
+  \item[D.] Line 10: \texttt{mask <<= n} (hardware uses $n \bmod 64$).
+  \item[E.] Lines 7--9: \texttt{result |= x \& mask}.
+\end{enumerate}
+\end{column}
+\begin{column}{0.46\textwidth}
+\begin{itemize}
+  \item Shape: \texttt{jmp .L2} on line 5 goes to the test at the bottom ---
+        \textbf{jump to middle}, the \texttt{-Og} translation of a \texttt{while}/\texttt{for}.
+  \item Backward \texttt{jne .L3}: the loop body is lines 7--10.
+  \item \texttt{rep; ret}: an old AMD branch-predictor workaround; read it as \texttt{ret}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 4: \texttt{loop} --- answer and interpretation}
+\begin{columns}[T]
+\begin{column}{0.46\textwidth}
+\begin{lstlisting}[language=C]
+long loop(long x, long n)
+{
+    long result = 0;
+    long mask;
+    for (mask = 1; mask != 0; mask = mask << n) {
+        result |= (x & mask);
+    }
+    return result;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item The function keeps the bits of \texttt{x} at positions $0, n, 2n, \dots$ below 64:
+        \texttt{loop(-1, 4)} $=$ \texttt{0x1111111111111111}, \texttt{loop(0x5555, 2)}
+        $=$ \texttt{0x5555} (run of the book's listing).
+  \item Edge cases the C hides: for $n \bmod 64 = 0$ the assembly never terminates
+        (\texttt{mask} stays 1); in C a shift by $n \ge 64$, or of a bit into the sign
+        position, is UB.
+  \item Check (list L05): asm and C agree on 100\,000 random $(x, n)$, $1 \le n \le 63$.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 5: case labels from a jump table --- problem}
+\footnotesize\textbf{Source:} CS:APP3e, ch.\ 3, \S3.6.8, Practice Problem 3.30, printed
+pp.\ 272--273; answer in the book (p.\ 374) --- list L05, Q6.
+
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\scriptsize ``In the C function that follows, we have omitted the body of the switch statement.
+In the C code, the case labels did not span a contiguous range, and some cases had multiple
+labels.''
+\begin{lstlisting}[style=tiny]
+void switch2(short x, short *dest) {
+    short val = 0;
+    switch (x) {
+        .
+        . Body of switch statement omitted
+        .
+    }
+    *dest = val;
+}
+\end{lstlisting}
+\scriptsize ``A.\ What were the values of the case labels in the switch statement?
+B.\ What cases had multiple labels in the C code?''
+\vspace{0.3em}
+
+\small\textbf{Method.} Apply the checklist: offset, bound, holes, shared entries.
+\end{column}
+\begin{column}{0.46\textwidth}
+\scriptsize ``In compiling the function, gcc generates the assembly code that follows for the
+initial part of the procedure, with variable \texttt{x} in \texttt{\%rdi}:''
+\begin{lstlisting}[style=tiny]
+ 1    switch2:
+ 2      addq      $2, %rdi
+ 3      cmpq      $8, %rdi
+ 4      ja        .L2
+ 5      jmp       *.L4(,%rdi,8)
+\end{lstlisting}
+\scriptsize ``It generates the following code for the jump table:''
+\begin{lstlisting}[style=tiny]
+ 1      .L4:
+ 2        .quad    .L9
+ 3        .quad    .L5
+ 4        .quad    .L6
+ 5        .quad    .L7
+ 6        .quad    .L2
+ 7        .quad    .L7
+ 8        .quad    .L8
+ 9        .quad    .L2
+10        .quad    .L5
+\end{lstlisting}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 5: \texttt{switch2} --- steps and answer}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\small
+\begin{enumerate}
+  \item Offset: \texttt{addq \$2} maps the smallest label to index 0, so it is $-2$; index
+        $k$ serves label $x = k - 2$.
+  \item Bound: \texttt{cmpq \$8; ja .L2}: largest label $8 - 2 = 6$; \texttt{.L2} is the
+        default.
+  \item Holes: entries equal to \texttt{.L2} at $k = 4, 7$, i.e.\ $x = 2, 5$ have no label.
+  \item Shared: \texttt{.L5} at $k = 1, 8$ ($x = -1, 6$); \texttt{.L7} at $k = 3, 5$
+        ($x = 1, 3$).
+\end{enumerate}
+\end{column}
+\begin{column}{0.44\textwidth}
+\scriptsize
+\begin{tabular}{@{}cclc@{}}
+\toprule
+$k$ & $x$ & target & label?\\
+\midrule
+0 & $-2$ & \texttt{.L9} & yes\\
+1 & $-1$ & \texttt{.L5} & yes\\
+2 & 0 & \texttt{.L6} & yes\\
+3 & 1 & \texttt{.L7} & yes\\
+4 & 2 & \texttt{.L2} & hole\\
+5 & 3 & \texttt{.L7} & yes\\
+6 & 4 & \texttt{.L8} & yes\\
+7 & 5 & \texttt{.L2} & hole\\
+8 & 6 & \texttt{.L5} & yes\\
+\bottomrule
+\end{tabular}
+\end{column}
+\end{columns}
+\vspace{0.3em}
+\small\textbf{Answer.} (A) $-2, -1, 0, 1, 3, 4, 6$. (B) \texttt{.L5}: labels $-1$ and $6$;
+\texttt{.L7}: labels $1$ and $3$. Agrees with the book (p.\ 374).
+\textbf{Interpretation:} negative labels cost nothing extra --- the offset and the unsigned
+\texttt{ja} handle them.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 6: recover a \texttt{switch} from a binary --- problem}
+\footnotesize\textbf{Source:} CS:APP3e, ch.\ 3, Homework Problem 3.63, printed pp.\ 350--352;
+no answer in the book --- list L05, Q10. Code: CS:APP Figure 3.53.
+
+\begin{columns}[T]
+\begin{column}{0.41\textwidth}
+\begin{lstlisting}[style=tiny]
+1  long switch_prob(long x, long n) {
+2      long result = x;
+3      switch(n) {
+4          /* Fill in code here */
+5
+6      }
+7      return result;
+8  }
+\end{lstlisting}
+\scriptsize ``\dots{} we can examine the six 8-byte words of memory comprising the jump table
+with the command \texttt{x/6gx 0x4006f8}. Gdb prints the following:''
+\begin{lstlisting}[style=tiny]
+(gdb) x/6gx 0x4006f8
+0x4006f8: 0x00000000004005a1 0x00000000004005c3
+0x400708: 0x00000000004005a1 0x00000000004005aa
+0x400718: 0x00000000004005b2 0x00000000004005bf
+\end{lstlisting}
+\scriptsize ``Fill in the body of the switch statement with C code that will have the same
+behavior as the machine code.''
+\end{column}
+\begin{column}{0.57\textwidth}
+\begin{lstlisting}[style=tiny]
+      long switch_prob(long x, long n)
+      x in %rdi, n in %rsi
+ 1    0000000000400590 <switch_prob>:
+ 2      400590: 48 83 ee 3c            sub    $0x3c,%rsi
+ 3      400594: 48 83 fe 05            cmp    $0x5,%rsi
+ 4      400598: 77 29                  ja     4005c3 <switch_prob+0x33>
+ 5      40059a: ff 24 f5 f8 06 40 00   jmpq   *0x4006f8(,%rsi,8)
+ 6      4005a1: 48 8d 04 fd 00 00 00   lea    0x0(,%rdi,8),%rax
+ 7      4005a8: 00
+ 8      4005a9: c3                     retq
+ 9      4005aa: 48 89 f8               mov    %rdi,%rax
+10      4005ad: 48 c1 f8 03            sar    $0x3,%rax
+11      4005b1: c3                     retq
+12      4005b2: 48 89 f8               mov    %rdi,%rax
+13      4005b5: 48 c1 e0 04            shl    $0x4,%rax
+14      4005b9: 48 29 f8               sub    %rdi,%rax
+15      4005bc: 48 89 c7               mov    %rax,%rdi
+16      4005bf: 48 0f af ff            imul   %rdi,%rdi
+17      4005c3: 48 8d 47 4b            lea    0x4b(%rdi),%rax
+18      4005c7: c3                     retq
+\end{lstlisting}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 6: \texttt{switch\_prob} --- decoding the table}
+\small
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{enumerate}
+  \item Offset \texttt{0x3c} $= 60$: index $k = n - 60$.
+  \item Bound: $k >_u 5$ (so $n < 60$ or $n > 65$) jumps to \texttt{0x4005c3}: the default
+        returns \texttt{x + 75} (\texttt{0x4b}).
+  \item Read the gdb dump in order $k = 0..5$ and match each address to a line.
+  \item Follow the blocks: those without \texttt{retq} fall into the next one.
+\end{enumerate}
+\end{column}
+\begin{column}{0.46\textwidth}
+\scriptsize
+\begin{tabular}{@{}ccll@{}}
+\toprule
+$k$ & $n$ & target & computes\\
+\midrule
+0 & 60 & \texttt{4005a1} & \texttt{8*x}\\
+1 & 61 & \texttt{4005c3} & default: \texttt{x+75}\\
+2 & 62 & \texttt{4005a1} & \texttt{8*x}\\
+3 & 63 & \texttt{4005aa} & \texttt{x >> 3}\\
+4 & 64 & \texttt{4005b2} & \texttt{x = 15x}, falls\\
+5 & 65 & \texttt{4005bf} & \texttt{x = x*x}, falls\\
+\bottomrule
+\end{tabular}
+\end{column}
+\end{columns}
+\vspace{0.4em}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  b/.style={draw, thick, rounded corners, align=center, minimum height=6mm}]
+  \node[b] (a) {\texttt{4005b2}: $x \leftarrow 16x - x$};
+  \node[b, right=6mm of a] (b) {\texttt{4005bf}: $x \leftarrow x \cdot x$};
+  \node[b, right=6mm of b, fill=gray!10] (c) {\texttt{4005c3}: return $x + 75$};
+  \draw[->, thick] (a) -- node[above] {falls} (b); \draw[->, thick] (b) -- node[above] {falls} (c);
+\end{tikzpicture}
+\end{center}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 6: \texttt{switch\_prob} --- answer and check}
+\begin{columns}[T]
+\begin{column}{0.44\textwidth}
+\begin{lstlisting}[language=C]
+long switch_prob(long x, long n) {
+    long result = x;
+    switch(n) {
+    case 60:
+    case 62:
+        result = x * 8;
+        break;
+    case 63:
+        result = x >> 3;
+        break;
+    case 64:
+        x = x * 15;       /* fall through */
+    case 65:
+        x = x * x;        /* fall through */
+    default:              /* also n == 61 */
+        result = x + 75;
+    }
+    return result;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.52\textwidth}
+\small
+\begin{itemize}
+  \item Case 61 has no label of its own: its entry equals the default's target.
+  \item Two fall-throughs chain cases 64 $\to$ 65 $\to$ default.
+  \item \texttt{x * 15} may be written \texttt{(x << 4) - x}, as the machine did.
+  \item Check (list L05): Figure 3.53 re-assembled with the table as data and run against
+        this C for 100\,000 random \texttt{x} and every $n$ in 50--70: no mismatch.
+        For $x = 10$, $n = 59..66$ both give
+        85, 80, 85, 80, 1, 22575, 175, 85.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 7: reverse-engineer \texttt{-O2} output}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}
+# i64 mystery(i64 x, i64 y, i64 z)
+mystery:
+    xorq  %rsi, %rdi
+    leaq  (%rsi,%rsi,4), %rax
+    sarq  $3, %rdi
+    andq  %rdx, %rdi
+    addq  %rdi, %rax
+    ret
+\end{lstlisting}
+\realasm
+\small Write C code for \texttt{mystery}. Which operations are signed?
+\end{column}
+\begin{column}{0.5\textwidth}
+\pause
+\small
+\begin{itemize}
+  \item \texttt{\%rdi} = \texttt{x}, \texttt{\%rsi} = \texttt{y}, \texttt{\%rdx} = \texttt{z}.
+  \item \texttt{x \^{}= y}; \; \texttt{\%rax} $= y + 4y = 5y$; \; \texttt{x >>= 3}
+        (\texttt{sar}: signed shift); \; \texttt{x \&= z}; \; return \texttt{x + 5y}.
+\end{itemize}
+\begin{lstlisting}[language=C]
+i64 mystery(i64 x, i64 y, i64 z) {
+    i64 t = x ^ y;
+    i64 u = t >> 3;      // arithmetic: signed
+    return (u & z) + (y * 5);
+}
+\end{lstlisting}
+\small The compiler interleaved the independent \texttt{lea} with the \texttt{xor} chain:
+instruction order in the output need not follow statement order. (Original example; the C
+above compiles back to exactly this listing.)
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 8. SYNTAX AND ABI
+% ==================================================================
 \begin{frame}[fragile]{AT\&T versus Intel syntax}
 \begin{columns}[T]
 \begin{column}{0.44\textwidth}
@@ -488,10 +2435,10 @@ disp:                        # gcc 15.2 -O2
 # AT&T (gcc -S, objdump, gdb)
 sumarr:
     testq %rsi, %rsi
-    jle   .L8
+    jle   .L36
     leaq  (%rdi,%rsi,8), %rdx
     xorl  %eax, %eax
-.L7:
+.L35:
     addq  (%rdi), %rax
     addq  $8, %rdi
 \end{lstlisting}
@@ -501,15 +2448,18 @@ sumarr:
 ; Intel (gcc -masm=intel, MSVC, Intel manuals)
 sumarr:
     test  rsi, rsi
-    jle   .L8
+    jle   .L36
     lea   rdx, [rdi+rsi*8]
     xor   eax, eax
-.L7:
+.L35:
     add   rax, QWORD PTR [rdi]
     add   rdi, 8
 \end{lstlisting}
 \end{column}
 \end{columns}
+{\footnotesize Both real: gcc 15.2 \texttt{-O2 -mabi=sysv}, with \texttt{-masm=att} / \texttt{-masm=intel}.}
+\vspace{0.2em}
+
 \small
 \begin{tabular}{@{}lll@{}}
 \toprule
@@ -527,85 +2477,632 @@ memory & \texttt{D(base,index,scale)} & \texttt{[base+index*scale+D]}\\
 Kusswurm's book uses Intel syntax with MASM and the Windows ABI.
 \end{frame}
 
-\begin{frame}[fragile]{Worked exercise: reverse-engineer a function}
+\begin{frame}[fragile]{System V versus Windows x64: same ISA, different conventions}
 \begin{columns}[T]
-\begin{column}{0.47\textwidth}
+\begin{column}{0.45\textwidth}
 \begin{lstlisting}
-# long mystery(long x, long y, long z)
-mystery:                    # gcc 15.2 -O2
-    xorq  %rsi, %rdi
-    leaq  (%rsi,%rsi,4), %rax
-    sarq  $3, %rdi
-    andq  %rdx, %rdi
-    addq  %rdi, %rax
+scale3:         # -mabi=sysv (Linux ABI)
+    leaq  (%rdi,%rsi,4), %rax
+    leaq  (%rdx,%rdx,2), %rdx
+    leaq  (%rax,%rdx,4), %rax
+    ret
+scale3:         # native Windows x64 ABI
+    leaq  (%rcx,%rdx,4), %rax
+    leaq  (%r8,%r8,2), %rdx
+    leaq  (%rax,%rdx,4), %rax
     ret
 \end{lstlisting}
-\small Write C code for \texttt{mystery}. Which operations are signed?
+{\footnotesize Both real, gcc 15.2 \texttt{-O2}; list L05, Q11 (original exercise).}
 \end{column}
-\begin{column}{0.5\textwidth}
-\pause
+\begin{column}{0.52\textwidth}
 \small
 \begin{itemize}
-  \item \texttt{\%rdi} = \texttt{x}, \texttt{\%rsi} = \texttt{y}, \texttt{\%rdx} = \texttt{z}.
-  \item \texttt{x \^{}= y}; \; \texttt{\%rax} $= y + 4y = 5y$; \; \texttt{x >>= 3}
-        (\texttt{sar}: signed shift); \; \texttt{x \&= z}; \; return \texttt{x + 5y}.
+  \item Arguments: System V \texttt{rdi, rsi, rdx, rcx, r8, r9}; Windows
+        \texttt{rcx, rdx, r8, r9}, then the stack.
+  \item Windows: caller reserves 32 bytes of ``shadow space''; no red zone.
+  \item \texttt{\%rdi}, \texttt{\%rsi} are callee-saved on Windows, caller-saved on System V.
+  \item Data model: LP64 (Linux) vs LLP64 (Windows) --- \texttt{long} is 8 vs 4 bytes.
+  \item The instructions are identical; only which register means what changes. Always
+        check which ABI a listing uses before naming registers.
 \end{itemize}
-\begin{lstlisting}[language=C]
-long mystery(long x, long y, long z) {
-    long t = x ^ y;
-    long u = t >> 3;      // arithmetic: signed
-    return (u & z) + (y * 5);
-}
-\end{lstlisting}
-\small The compiler interleaved the independent \texttt{lea} with the \texttt{xor} chain:
-instruction order in the output need not follow statement order.
 \end{column}
 \end{columns}
 \end{frame}
 
+% ==================================================================
+% 9. EMPIRICAL SIDE
+% ==================================================================
 \begin{frame}[fragile]{Tools for reading machine code}
 \begin{lstlisting}[language=bash]
-gcc -O2 -S -fno-asynchronous-unwind-tables f.c   # f.s without .cfi noise
-gcc -O2 -c f.c && objdump -d f.o                  # bytes + disassembly
-objdump -d -S prog                                # interleave source (needs -g)
-gdb ./bomb  ->  disas phase_1 ; break *0x401234 ; stepi ; x/s $rdi ; info reg
+gcc -O2 -S -fno-asynchronous-unwind-tables f.c   # f.s without .cfi/.seh noise
+gcc -O2 -S -masm=intel f.c                       # Intel syntax
+gcc -O2 -c f.c && objdump -d f.o                 # bytes + disassembly
+gcc -g -O1 -c f.c && objdump -d -S f.o           # interleave source lines
+gdb ./bomb  ->  break explode_bomb ; disas phase_1 ; stepi ; x/s $rdi ; info registers
 \end{lstlisting}
 \small
 \begin{itemize}
   \item Compiler Explorer (\url{https://godbolt.org}): live C/C++ $\to$ asm for many compilers,
-        colour-matched lines; try \texttt{-O0}/\texttt{-O1}/\texttt{-O2} side by side.
-  \item Instruction encodings are variable-length (1 to 15 bytes); \texttt{objdump} shows them,
-        and jump targets are PC-relative (CS:APP \S3.6.4).
+        colour-matched source lines; put \texttt{-O0}, \texttt{-Og}, \texttt{-O2} side by side,
+        or gcc next to clang.
+  \item Strip the noise first: CFI/SEH directives, alignment padding (\texttt{nop},
+        \texttt{data16 cs nopw}) between functions.
+  \item For a binary without source: \texttt{strings}, \texttt{objdump -d}, then gdb on the
+        interesting functions.
   \item In the Bomb lab, break \emph{before} the explosion function and inspect registers
         rather than guessing: \texttt{break explode\_bomb} first.
 \end{itemize}
 \end{frame}
 
-\begin{frame}{Pitfalls}
+\begin{frame}[fragile]{gdb at the instruction level: \texttt{x/i}, \texttt{stepi}, \texttt{info registers}}
+\begin{columns}[T]
+\begin{column}{0.4\textwidth}
+\begin{lstlisting}
+set pagination off
+break sumarr
+run
+x/5i $pc
+info registers rdi rsi
+x/4gd $rdi
+stepi 4
+x/i $pc
+info registers rax rcx rdx
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \texttt{x/5i \$pc}: next 5 instructions; \texttt{x/4gd}: 4 giant (8-byte) words in
+        decimal.
+  \item \texttt{\%rcx} $=$ \texttt{0x5ffdd0} $= a + 32$: the end pointer of 4 elements.
+\end{itemize}
+\end{column}
+\begin{column}{0.57\textwidth}
+\begin{lstlisting}[style=tiny]
+Thread 1 hit Breakpoint 1, sumarr (a=a@entry=0x5ffdb0, n=n@entry=4)
+=> 0x7ff62c9415c8 <sumarr>:     test   %rsi,%rsi
+   0x7ff62c9415cb <sumarr+3>:   jle    0x7ff62c9415f0 <sumarr+40>
+   0x7ff62c9415cd <sumarr+5>:   mov    %rdi,%rax
+   0x7ff62c9415d0 <sumarr+8>:   lea    (%rdi,%rsi,8),%rcx
+   0x7ff62c9415d4 <sumarr+12>:  mov    $0x0,%edx
+rdi            0x5ffdb0            6290864
+rsi            0x4                 4
+0x5ffdb0:       10      20
+0x5ffdc0:       30      40
+=> 0x7ff62c9415d4 <sumarr+12>:  mov    $0x0,%edx
+rax            0x5ffdb0            6290864
+rcx            0x5ffdd0            6290896
+rdx            0xc02630            12592688
+\end{lstlisting}
+{\footnotesize Real gdb
+batch session (MSYS2), \texttt{sumarr} at \texttt{-O1 -g} called with
+\texttt{\{10,20,30,40\}}; source-line echoes cut.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Checking a reading: run the assembly against your C}
+\begin{columns}[T]
+\begin{column}{0.44\textwidth}
+\footnotesize
+\begin{enumerate}
+  \item Type the book's listing into \texttt{book\_asm.s} unchanged, one global label per
+        function (\texttt{decode2\_asm}, \dots).
+  \item Declare it in C with \texttt{\_\_attribute\_\_((sysv\_abi))}: the listing expects
+        System V registers.
+  \item Write your reconstructed C next to it; call both on edge values and
+        100\,000 pseudo-random inputs from a fixed seed; stop at the first mismatch.
+  \item Model the hardware where C differs: compute wrapping products in \texttt{unsigned},
+        mask shift counts.
+\end{enumerate}
+\end{column}
+\begin{column}{0.54\textwidth}
+\begin{lstlisting}[style=tiny]
+$ gcc -O1 -Wall -Wextra -Wl,--image-base=0x400000 \
+      -Wl,--disable-dynamicbase asm_vs_c.c book_asm.s -o asm_vs_c
+$ ./asm_vs_c
+3.5  decode1: asm == C on 100000 random triples
+3.58 decode2: asm == C on 100000 random triples
+3.60 loop:    asm == C on 100000 random (x, n), n in 1..63
+3.63 switch_prob: asm == C on 100000 random x, every n in 50..70
+3.60 loop(0x5555, 2) = 0x5555, loop(-1, 4) = 0x1111111111111111
+3.63 switch_prob(10, n), n = 59..66: 85 80 85 80 1 22575 175 85
+3.14 A testq/setge  matches: int64 >= 0;
+3.14 B testw/sete   matches: int16 == 0; uint16 <= 0; uint16 == 0;
+3.14 C testb/seta   matches: int8 != 0; uint8 != 0; uint8 > 0;
+3.14 D testl/setle  matches: int32 <= 0;
+\end{lstlisting}
+{\footnotesize Real run of the list's checker (\texttt{Listas/check/L05/}); the image-base
+flags keep the book's absolute 32-bit jump-table address valid.}
+\end{column}
+\end{columns}
+\vspace{0.2em}
+\small A test finds disagreements; it does not prove equivalence. Pick edge values deliberately
+(0, $-1$, sign boundaries).
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{-O0} versus \texttt{-O2}: what you are actually reading}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[style=tiny]
+sumarr:                       # -O0
+    pushq  %rbp
+    movq   %rsp, %rbp
+    movq   %rdi, -24(%rbp)    # a  -> stack
+    movq   %rsi, -32(%rbp)    # n  -> stack
+    movq   $0, -8(%rbp)       # s  = 0
+    movq   $0, -16(%rbp)      # i  = 0
+    jmp    .L13
+.L14:
+    movq   -16(%rbp), %rax
+    leaq   0(,%rax,8), %rdx
+    movq   -24(%rbp), %rax
+    addq   %rdx, %rax         # &a[i]
+    movq   (%rax), %rax
+    addq   %rax, -8(%rbp)     # s += a[i]
+    addq   $1, -16(%rbp)      # i++
+.L13:
+    movq   -16(%rbp), %rax
+    cmpq   -32(%rbp), %rax
+    jl     .L14
+    movq   -8(%rbp), %rax
+    popq   %rbp
+    ret
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item \texttt{-O0}: every variable in a stack slot, reloaded each statement; jump to
+        middle; index arithmetic spelled out. 10 instructions per iteration, 7 of them memory
+        accesses.
+  \item \texttt{-O2} (earlier frame): 4 instructions in the loop, one load, no stack
+        traffic.
+  \item \texttt{-O0} exists so that the debugger can show and change every variable. It is
+        not what ships: never benchmark or reverse-engineer conclusions from it.
+  \item \texttt{-Og} is the readable middle ground CS:APP uses.
+\end{itemize}
+\realasmo{-O0}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Measuring branch versus \texttt{cmov}: the method}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+// kern.c, compiled twice
+i64 NAME(const int *a, i64 n) {
+    i64 s = 0;
+    for (i64 i = 0; i < n; i++)
+        if (a[i] >= 128) s += a[i];
+    return s;
+}
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+gcc -O2 -fno-tree-vectorize -fno-if-conversion \
+    -fno-if-conversion2 -DNAME=sum_branch -c kern.c
+gcc -O2 -fno-tree-vectorize -DNAME=sum_cmov -c kern.c
+\end{lstlisting}
+\begin{lstlisting}[style=tiny]
+.L4: movslq (%rdi),%rax      .L4: movslq (%rdi),%rax
+     cmpl   $127,%eax             movq   %rax,%rcx
+     jle    .L3                   addq   %rdx,%rax
+     addq   %rax,%rdx             cmpl   $128,%ecx
+.L3: addq   $4,%rdi               cmovge %rax,%rdx
+     ...                          ...
+\end{lstlisting}
+{\footnotesize Real loop bodies (\texttt{-mabi=sysv} build of the same flags).}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item Kernels in their own object files, called through a pointer, results stored in a
+        \texttt{volatile} sink: the optimiser cannot delete or hoist the work.
+  \item \emph{Check the asm} for each build: the flags really produced a \texttt{jle} and a
+        \texttt{cmovge}. Plain \texttt{-O2} already picks \texttt{cmovge} here;
+        \texttt{-O3} vectorises the loop and removes both.
+  \item Data: $2^{20}$ \texttt{int}s uniform in $0..255$ from a fixed seed; a sorted copy
+        has the same values.
+  \item Timer: \texttt{QueryPerformanceCounter}; 5 warm-up calls; 11 trials of 50 calls;
+        report the median ns per element. All four sums are checked equal first.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Measuring branch versus \texttt{cmov}: results and threats}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+& \multicolumn{2}{c}{branch} & \multicolumn{2}{c}{\texttt{cmov}}\\
+run & random & sorted & random & sorted\\
+\midrule
+1 & 7.39 & 1.12 & 0.94 & 0.86\\
+2 & 6.22 & 0.95 & 0.74 & 0.80\\
+3 & 5.02 & 1.47 & 1.60 & 1.17\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.2em}
+{\footnotesize ns per element, median of 11 trials. Real, Core i7-9750H laptop, Windows 11,
+no frequency pinning (\texttt{c05/src/bench.out}).}
+\vspace{0.3em}
+
+\small
+\textbf{Reading.} Branch on random data: 3--9$\times$ the other three cells in every run.
+Sorted data makes the branch predictable and it matches \texttt{cmov}.
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\textbf{Threats to validity}
+\begin{itemize}
+  \item Run-to-run spread up to 2$\times$ in one cell: turbo/frequency scaling and
+        background load. Report spread, not one number; pin frequency on Linux.
+  \item Timer resolution: time many calls per sample, never one.
+  \item Dead-code elimination or vectorisation silently changing what is measured: read
+        the asm of the measured build.
+  \item One CPU, one data size: the misprediction penalty differs across
+        microarchitectures. Re-measure on your machine.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Counting mispredictions directly: \texttt{perf stat}}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=bash]
+# Linux only; run each variant separately
+perf stat -e branches,branch-misses,cycles,instructions \
+    ./bench_branch random
+perf stat -e branches,branch-misses,cycles,instructions \
+    ./bench_branch sorted
+perf stat -e branch-misses ./bench_cmov random
+\end{lstlisting}
+\typlinux{} {\footnotesize No numbers are shown: \texttt{perf} was not run here.}
+\end{column}
+\begin{column}{0.47\textwidth}
+\footnotesize
+\begin{itemize}
+  \item Hardware performance counters count events, not time: \texttt{branch-misses /
+        branches} is the misprediction rate.
+  \item Expected pattern to test: the random branch build shows far more misses than the
+        sorted one; the \texttt{cmov} build has only the loop-exit misses in both cases.
+  \item Compare \texttt{cycles} and \texttt{instructions}: IPC collapses when mispredictions
+        dominate.
+  \item Threats: counter multiplexing when too many events are requested; virtual machines
+        and WSL may not expose counters.
+  \item Windows equivalents: Intel VTune, AMD uProf.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 10. PITFALLS
+% ==================================================================
+\begin{frame}{Pitfalls (1): operand order}
 \begin{itemize}
   \item Reading AT\&T operands in Intel order (or the reverse): \texttt{subq \%rsi, \%rdi} is
-        \texttt{rdi -= rsi}.
-  \item Forgetting that \texttt{movl}/any 32-bit write clears the upper half, while 8/16-bit
-        writes do not.
-  \item Confusing \texttt{lea} (address arithmetic) with \texttt{mov} (memory load).
-  \item Mixing signed and unsigned conditions: \texttt{jl} vs \texttt{jb}, \texttt{sar} vs
-        \texttt{shr} reveal the C types.
-  \item Studying \texttt{-O0} code: it is a debugging aid, not what ships.
-  \item Assuming instruction count predicts speed: latency, dependencies and cache misses
-        dominate (Classes 08 and 16).
+        \texttt{rdi -= rsi}; Intel \texttt{sub rdi, rsi} is the same instruction.
+  \item \texttt{cmpq \%rsi, \%rdi; jl} jumps when \texttt{rdi < rsi}: the \emph{second}
+        operand is the left-hand side of the comparison.
+  \item gcc freely swaps compare operands and the condition (\texttt{gt\_u} used
+        \texttt{cmpq \%rdi, \%rsi; setb}): always read the pair together.
+  \item Mixing syntaxes inside one set of notes. Pick one dialect per file and say which
+        (gdb and \texttt{objdump} default to AT\&T; Intel manuals and MSVC to Intel).
+\end{itemize}
+\pitfall{Before decoding a single line, write down the syntax and the ABI of the listing.}
+\end{frame}
+
+\begin{frame}{Pitfalls (2): registers, addresses and values}
+\begin{itemize}
+  \item Forgetting that \texttt{movl} (any 32-bit write) clears the upper half, while 8- and
+        16-bit writes do not: \texttt{movl \$-1, \%eax} gives \texttt{0x00000000ffffffff}.
+  \item Treating \texttt{lea} as a memory access: \texttt{leaq 8(\%rdi), \%rax} is
+        \texttt{rax = rdi + 8}, nothing is read.
+  \item Treating \texttt{movq (\%rax), \%rbx} as copying the pointer: it copies the 8 bytes
+        \emph{at} the pointer.
+  \item Assuming CS:APP's \texttt{long} is 8 bytes on Windows: on MinGW/MSVC it is 4, and the
+        compiled code uses \texttt{l}-suffixed instructions.
+  \item Assuming a register keeps a value across a \texttt{call}: caller-saved registers may
+        change (Class 06).
 \end{itemize}
 \end{frame}
 
+\begin{frame}{Pitfalls (3): signedness and flags}
+\begin{itemize}
+  \item Mixing signed and unsigned conditions: \texttt{jl} vs \texttt{jb}, \texttt{sar} vs
+        \texttt{shr}, \texttt{movs} vs \texttt{movz}, \texttt{idiv} vs \texttt{div} reveal the C
+        types --- and a wrong guess changes the meaning for negative values.
+  \item Forgetting that almost every arithmetic instruction overwrites the flags:
+        that is why gcc puts \texttt{xorl \%eax,\%eax} \emph{before} \texttt{cmp}/\texttt{set}.
+  \item Expecting \texttt{lea} or \texttt{mov} to set flags: they do not; and \texttt{inc}/\texttt{dec}
+        leave CF unchanged.
+  \item Missing the unsigned \texttt{ja} bounds check of a jump table and misreading the
+        default: indices below the smallest label wrap around and also take \texttt{ja}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (4): conditional-move myths}
+\begin{itemize}
+  \item ``Cheap sides make \texttt{cmov} legal.'' No: \texttt{p ? *p : 0} has a one-instruction
+        side and is still \emph{illegal} to convert, because the load may fault. Legality is about
+        side effects and faults; cheapness is about profit.
+  \item ``Expensive sides make \texttt{cmov} illegal.'' No: \texttt{heavy} could legally use one;
+        gcc branches because it judges it unprofitable.
+  \item ``\texttt{cmov} is always faster.'' No: on predictable (sorted) data the branch matched
+        it in our measurement, and \texttt{cmov} adds a data dependence on both inputs.
+  \item ``If it is legal, the compiler will use it.'' No: \texttt{cread\_alt} gets
+        \texttt{cmove} at \texttt{-O1} and a branch at \texttt{-O2}. Check the asm of the
+        build you ship.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (5): methodology}
+\begin{itemize}
+  \item Studying \texttt{-O0} code: it is a debugging aid, not what ships.
+  \item Assuming instruction count predicts speed: mispredictions, latency, dependencies and
+        cache misses dominate (Classes 08 and 16). The 4-instruction loops in the benchmark
+        differed by up to 9$\times$.
+  \item Copying instructions into C literally: \texttt{(t << 63) >> 63} is UB in C even though
+        \texttt{salq}/\texttt{sarq} are well defined.
+  \item Trusting one benchmark run: three runs of the same binary differed by up to 2$\times$
+        in one cell.
+  \item In the bomb: running past \texttt{explode\_bomb} instead of setting a breakpoint on it
+        first.
+\end{itemize}
+\end{frame}
+
+% ==================================================================
+% 11. IN-CLASS EXERCISES
+% ==================================================================
+\begin{frame}[fragile]{In-class exercise 1: why the assembler rejects these lines}
+\footnotesize\textbf{Source:} CS:APP3e, ch.\ 3, \S3.4.2, Practice Problem 3.3, printed p.\ 222;
+answer in the book (p.\ 362) --- list L05, Q1.
+\vspace{0.3em}
+
+\begin{columns}[T]
+\begin{column}{0.4\textwidth}
+\small ``Each of the following lines of code generates an error message when we invoke the
+assembler. Explain what is wrong with each line.''
+\begin{lstlisting}
+movb $0xF, (%ebx)
+movl %rax, (%rsp)
+movw (%rax),4(%rsp)
+movb %al,%sl
+movq %rax,$0x123
+movl %eax,%rdx
+movb %si, 8(%rbp)
+\end{lstlisting}
+\end{column}
+\begin{column}{0.55\textwidth}
+\small
+\textbf{Rules to apply}
+\begin{itemize}
+  \item suffix and register sizes must agree;
+  \item at most one memory operand;
+  \item the destination cannot be an immediate;
+  \item only the 16 registers and their named views exist;
+  \item addresses in 64-bit code are 64-bit registers.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{In-class exercise 1: answer}
+\scriptsize
+\begin{tabular}{@{}p{3.0cm}p{4.6cm}p{5.6cm}@{}}
+\toprule
+Line & What is wrong & GNU \texttt{as} says\\
+\midrule
+\texttt{movb \$0xF, (\%ebx)} & 32-bit address register in 64-bit code & \emph{accepted}: encodes as \texttt{67 c6 03 0f}\\
+\texttt{movl \%rax, (\%rsp)} & suffix \texttt{l} with an 8-byte register & \texttt{incorrect register `\%rax' used with `l' suffix}\\
+\texttt{movw (\%rax),4(\%rsp)} & both operands are memory & \texttt{operand type mismatch for `mov'}\\
+\texttt{movb \%al,\%sl} & no register \texttt{\%sl} (it is \texttt{\%sil}) & \texttt{bad register name `\%sl'}\\
+\texttt{movq \%rax,\$0x123} & immediate as destination & \texttt{operand type mismatch for `movq'}\\
+\texttt{movl \%eax,\%rdx} & destination 8 bytes, suffix and source 4 & \texttt{operand type mismatch for `mov'}\\
+\texttt{movb \%si, 8(\%rbp)} & suffix \texttt{b} with a 2-byte register & \texttt{`\%si' not allowed with `movb'}\\
+\bottomrule
+\end{tabular}
+
+\vspace{0.4em}
+\small
+\begin{itemize}
+  \item Line 1 is a style error, not an assembler error: the \texttt{0x67} address-size prefix
+        allows 32-bit addressing, which truncates a 64-bit pointer. The book's rule (``Cannot use
+        \texttt{\%ebx} as address register'') is the right rule for code you write.
+  \item Messages: GNU \texttt{as} of MSYS2 gcc 15.2, as recorded in list L05. The Global
+        Edition's printed solution quotes lines 5 and 6 differently from the statement; the
+        explanations still apply.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{In-class exercise 2: type and comparison from \texttt{test}/\texttt{set}}
+\footnotesize\textbf{Source:} CS:APP3e, ch.\ 3, \S3.6.2, Practice Problem 3.14, printed p.\ 241;
+answer in the book (p.\ 366) --- list L05, Q5.
+\vspace{0.2em}
+
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\scriptsize ``The C code
+\begin{lstlisting}[language=C]
+int test(data_t a) {
+    return a TEST 0;
+}
+\end{lstlisting}
+shows a general comparison between argument \texttt{a} and 0, where we can set the data type of
+the argument by declaring \texttt{data\_t} with a \texttt{typedef}, and the nature of the
+comparison by declaring \texttt{TEST} with a \texttt{\#define} declaration. The following
+instruction sequences implement the comparison, where \texttt{a} is held in some portion of
+register \texttt{\%rdi}. For each sequence, determine which data types \texttt{data\_t} and
+which comparisons \texttt{TEST} could cause the compiler to generate this code. (There can be
+multiple correct answers; list all correct ones.)''
+\end{column}
+\begin{column}{0.4\textwidth}
+\begin{lstlisting}
+ A.    testq   %rdi, %rdi
+       setge   %al
+
+ B.    testw   %di, %di
+       sete    %al
+
+ C.    testb   %dil, %dil
+       seta    %al
+
+ D.    testl   %edi, %edi
+       setle   %al
+\end{lstlisting}
+\small Hint: \texttt{test a,a} gives ZF $= [a = 0]$, SF $=$ sign bit, CF $=$ OF $= 0$.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{In-class exercise 2: answer}
+\small
+\begin{itemize}
+  \item Width from suffix/register: A 8 bytes, B 2, C 1, D 4.
+  \item With OF $= 0$: \texttt{setge} $\Rightarrow$ sign bit clear: signed $a \ge 0$.
+        \texttt{sete}: $a = 0$, either signedness. \texttt{seta} with CF $= 0$ reduces to
+        ZF $= 0$: unsigned $a > 0$. \texttt{setle}: sign set or zero: signed $a \le 0$.
+\end{itemize}
+\vspace{0.2em}
+\begin{tabular}{@{}lll@{}}
+\toprule
+& \texttt{data\_t} & \texttt{TEST}\\
+\midrule
+A & \texttt{long} & \texttt{>=}\\
+B & \texttt{short} or \texttt{unsigned short} & \texttt{==} (for unsigned, \texttt{<=} 0 is the same)\\
+C & \texttt{unsigned char} & \texttt{>} (equivalently \texttt{!=}; also \texttt{char} with \texttt{!=})\\
+D & \texttt{int} & \texttt{<=}\\
+\bottomrule
+\end{tabular}
+\vspace{0.4em}
+
+\begin{itemize}
+  \item \textbf{Erratum (list L05):} the Global Edition's printed solution to D says ``for
+        $<$''; \texttt{setle} tests $\le$, and running the sequence shows that only
+        \texttt{int <= 0} matches (checker output in the empirical section).
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{In-class exercise 3: zeroing a register with \texttt{xor}}
+\footnotesize\textbf{Source:} CS:APP3e, ch.\ 3, \S3.5.4, Practice Problem 3.11, printed p.\ 233;
+answer in the book (p.\ 365) --- list L05, Q4.
+\vspace{0.2em}
+
+\small ``It is common to find assembly-code lines of the form \texttt{xorq \%rcx,\%rcx} in code
+that was generated from C where no exclusive-or operations were present.
+A.\ Explain the effect of this particular exclusive-or instruction and what useful operation it
+implements. B.\ What would be the more straightforward way to express this operation in assembly
+code? C.\ Compare the number of bytes to encode any two of these three different implementations
+of the same operation.''
+\pause
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\begin{itemize}
+  \item[A.] $x \oplus x = 0$: sets \texttt{\%rcx} to 0 (and sets ZF, clears CF/OF).
+  \item[B.] \texttt{movq \$0,\%rcx}.
+  \item[C.] \texttt{xorq} 3 bytes, \texttt{movq} 7; the 32-bit forms do the same job in 2 and
+        5 bytes (zero-extension rule) --- hence gcc's \texttt{xorl \%eax,\%eax}.
+\end{itemize}
+\end{column}
+\begin{column}{0.46\textwidth}
+\begin{lstlisting}
+   0:  48 31 c9              xor  %rcx,%rcx
+   3:  48 c7 c1 00 00 00 00  mov  $0x0,%rcx
+   a:  31 c9                 xor  %ecx,%ecx
+   c:  b9 00 00 00 00        mov  $0x0,%ecx
+\end{lstlisting}
+{\footnotesize \texttt{as} + \texttt{objdump -d}, as recorded in list L05.}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{In-class exercise 4: legal? profitable?}
+\small For each conditional, can a \texttt{cmov} translation be \emph{legal}? If legal, is it
+likely \emph{profitable}?
+\begin{enumerate}
+  \item \texttt{return a > b ? a : b;}
+  \item \texttt{return p ? p->next : NULL;}
+  \item \texttt{return n ? total / n : 0;}
+  \item \texttt{if (x < 0) neg\_count++;}
+  \item \texttt{return c ? poly\_deg20(x) : 0;} (a pure, inlined polynomial)
+\end{enumerate}
+\pause
+\begin{enumerate}
+  \item Legal and profitable: \texttt{cmovge} (as in \texttt{max\_s}).
+  \item Illegal: the load \texttt{p->next} faults when \texttt{p} is null --- however cheap.
+  \item Illegal: the division traps when \texttt{n} is 0.
+  \item Illegal as a select of a store (side effect) --- but it can be rewritten branch-free as
+        \texttt{neg\_count += (x < 0);}, which has no condition left to convert.
+  \item Legal (no side effects, no faults) but likely unprofitable: 20 multiply-adds wasted
+        whenever \texttt{c} is 0. Measure if the branch is truly random.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{In-class exercise 5: decode, then check}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\small \textbf{Source:} CS:APP3e, ch.\ 3, \S3.4.3, Practice Problem 3.5, printed p.\ 225;
+answer in the book (p.\ 363) --- list L05, Q2.
+\begin{lstlisting}
+  void decode1(long *xp, long *yp, long *zp)
+  xp in %rdi, yp in %rsi, zp in %rdx
+decode1:
+  movq      (%rdi), %r8
+  movq      (%rsi), %rcx
+  movq      (%rdx), %rax
+  movq      %r8, (%rsi)
+  movq      %rcx, (%rdx)
+  movq      %rax, (%rdi)
+  ret
+\end{lstlisting}
+\small ``Write C code for \texttt{decode1} that will have an effect equivalent to the assembly
+code shown.''
+\end{column}
+\begin{column}{0.5\textwidth}
+\pause
+\begin{lstlisting}[language=C]
+void decode1(long *xp, long *yp, long *zp)
+{
+    long x = *xp;
+    long y = *yp;
+    long z = *zp;
+    *yp = x;
+    *zp = y;
+    *xp = z;
+}
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item All three loads come before any store: the C must load into locals first.
+  \item A rotation $(x, y, z) \to (z, x, y)$. gcc 15.2 \texttt{-O2} compiles this C back to the
+        identical six \texttt{movq}s; the checker agrees on 100\,000 random triples.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ==================================================================
+% 12. LAB, READINGS, SELF-CHECK, SUMMARY
+% ==================================================================
 \begin{frame}{Lab brief}
 \labbox{\textbf{Lab 05} --- \texttt{Labs/lab-05-x86-64-basics/}
 \begin{itemize}
   \item CS 61 \textbf{Pset 2 BinaryBomb} (\url{https://cs61.seas.harvard.edu/site/2026/BinaryBomb/}),
         or the CMU \textbf{Bomb Lab} self-study bomb from
         \url{http://csapp.cs.cmu.edu/3e/labs.html} (no grading server needed).
-  \item Defuse each phase with gdb and \texttt{objdump}; write down the C you reconstructed
-        for every phase.
+  \item Setup: Linux x86-64 (WSL2 or VM) --- the bomb is a Linux ELF executable; \texttt{gdb},
+        \texttt{objdump -d}, \texttt{strings}. First \texttt{break explode\_bomb} in a
+        \texttt{.gdbinit}.
+  \item Defuse each phase; write down the C you reconstructed for every phase. Identify at least
+        one jump table, one loop, one recursive function and one linked-structure walk.
   \item Also: the CS 61 \textbf{Assembly exercises} (solutions public).
-  \item Measurable target and deliverable: see the lab README.
+  \item Target: 6/6 phases with 0 explosions; per-phase C that compiles at \texttt{-O1} to the same
+        control-flow shape. Deliverable: \texttt{solution.txt}, \texttt{RESULTS.md}.
 \end{itemize}}
 \end{frame}
 
@@ -614,39 +3111,113 @@ gdb ./bomb  ->  disas phase_1 ; break *0x401234 ; stepi ; x/s $rdi ; info reg
   \reading{CS:APP3e, ch.\ 3 \emph{Machine-Level Representation of Programs}}{\S3.1--3.6}
   \reading{CS:APP Instructor's Solution Manual (2e)}{ch.\ 3 --- IA32-based, use with care}
   \reading{Zhirkov, \emph{Low-Level Programming}}{ch.\ 1 \emph{Basic Computer Architecture}, ch.\ 2 \emph{Assembly Language}}
-  \reading{Kusswurm, \emph{Modern X86 Assembly Language Programming} (2019)}{ch.\ 1--3 (MASM, Intel syntax, Windows ABI)}
+  \reading{Kusswurm, \emph{Modern X86 Assembly Language Programming}}{ch.\ 1--3 (MASM, Intel syntax, Windows ABI)}
   \reading{Stallings, \emph{Computer Organization and Architecture} 8e}{ch.\ 10--11 \emph{Instruction Sets}}
+  \reading{Van Hoey, \emph{Beginning x64 Assembly Programming} (optional)}{ch.\ 1--10 (NASM)}
+  \reading{Compiler Explorer}{\url{https://godbolt.org}}
 \end{itemize}
+\vspace{0.4em}
+\small Sections of CS:APP3e \S3.1--3.6 used today: 3.1 history; 3.2 program encodings; 3.3 data
+formats; 3.4 accessing information; 3.5 arithmetic and logical operations; 3.6 control
+(3.6.1 condition codes to 3.6.8 switch statements).
 \end{frame}
 
-\begin{frame}{Self-check questions}
+\begin{frame}{Self-check questions (1)}
 \begin{enumerate}
-  \item After \texttt{movq \$-1, \%rax; movl \$5, \%eax}, what is \texttt{\%rax}? And after
-        \texttt{movb \$5, \%al} instead?
+  \item What does \texttt{movl \$-1, \%eax} leave in \texttt{\%rax}? And \texttt{movb \$-1, \%al}?
+  \item Translate \texttt{movq 8(\%rdi,\%rsi,8), \%rax} into C, assuming \texttt{\%rdi} holds
+        \texttt{long *a} and \texttt{\%rsi} holds \texttt{i}.
   \item Which instruction computes \texttt{\%rdx = \%rdi + 8*\%rsi + 16} without touching
         flags?
+  \item Which flags decide \texttt{jl}, \texttt{jb}, \texttt{je}? Why does C signedness pick the
+        instruction?
   \item After \texttt{cmpq \%rsi, \%rdi}, which jump implements \texttt{if (x > y)} for
         \texttt{long}? For \texttt{unsigned long}?
-  \item Why does \texttt{absdiff\_se} use a branch while \texttt{absdiff} uses \texttt{cmov}?
-  \item In \texttt{disp}, why is \texttt{ja} (unsigned) correct even if the C variable were
-        a signed \texttt{long}?
-  \item Translate \texttt{leaq (\%rdi,\%rdi,4), \%rax; leaq (\%rax,\%rax,4), \%rax} into C.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Self-check questions (2)}
+\begin{enumerate}\setcounter{enumi}{5}
+  \item When is gcc \emph{allowed} to use \texttt{cmov} instead of a branch, and when does it
+        \emph{choose} to? Why does \texttt{absdiff\_se} branch while \texttt{absdiff} uses
+        \texttt{cmov}?
+  \item How do you recognise a jump table in \texttt{objdump} output, and how do you dump it in
+        gdb?
+  \item In \texttt{disp}/\texttt{switch\_eg}, why is \texttt{ja} (unsigned) correct even though
+        the C variable is a signed integer?
+  \item Rewrite a \texttt{for} loop in the guarded-do-while form gcc emits at \texttt{-O1}.
+  \item Name two differences between the System V and Windows x64 calling conventions.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Self-check answers (1)}
+\small
+\begin{enumerate}
+  \item \texttt{0x00000000ffffffff} (32-bit write zeroes the top). After \texttt{movb \$-1, \%al}:
+        the low byte is \texttt{0xff}, bits 63--8 unchanged.
+  \item \texttt{\%rax = a[i + 1]} (address $a + 8i + 8$).
+  \item \texttt{leaq 16(\%rdi,\%rsi,8), \%rdx}.
+  \item \texttt{jl}: SF $\oplus$ OF; \texttt{jb}: CF; \texttt{je}: ZF. The bits are the same for
+        both signednesses; only the flag combination that answers ``less'' differs, so the
+        compiler picks the instruction from the C type.
+  \item \texttt{jg} for \texttt{long}; \texttt{ja} for \texttt{unsigned long} (in both, ``greater'' is
+        about \texttt{rdi} relative to \texttt{rsi}).
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Self-check answers (2)}
+\small
+\begin{enumerate}\setcounter{enumi}{5}
+  \item \emph{Allowed} (legality) when both arms can be evaluated unconditionally without
+        changing behaviour: no side effects, no possible fault or UB. \emph{Chosen}
+        (profitability) when, in addition, both arms are cheap and the branch is likely to be
+        mispredicted --- a compiler estimate. \texttt{absdiff\_se} fails \emph{legality}: its arms
+        update \texttt{lt\_cnt}/\texttt{ge\_cnt}. \texttt{absdiff} is legal and profitable: one
+        \texttt{sub} per arm.
+  \item A bounds check (\texttt{cmp}; \texttt{ja} to the default) followed by an indirect jump,
+        \texttt{jmp *TABLE(,\%reg,8)} or \texttt{movslq (base,\%reg,4)}; \texttt{add};
+        \texttt{jmp *\%rax}. Dump with \texttt{x/Ngx TABLE} (8-byte absolute entries) or
+        \texttt{x/Nwd TABLE} (4-byte relative entries, add the base).
+  \item After subtracting the smallest label, values below it become huge unsigned numbers, so
+        one unsigned \texttt{ja} rejects both ends of the range.
+  \item \texttt{init; if (!test) goto done; loop: body; update; if (test) goto loop; done:}
+  \item Argument registers (\texttt{rdi, rsi, rdx, rcx, r8, r9} vs \texttt{rcx, rdx, r8, r9});
+        32-byte shadow space and no red zone on Windows; \texttt{rdi}/\texttt{rsi} callee-saved on
+        Windows; LP64 vs LLP64.
 \end{enumerate}
 \end{frame}
 
 \begin{frame}{Summary}
 \begin{itemize}
-  \item x86-64 state: 16 integer registers, \texttt{\%rip}, flags, \texttt{\%xmm} registers,
-        byte-addressed memory.
+  \item x86-64 state: 16 integer registers with 32/16/8-bit views, \texttt{\%rip}, condition
+        codes, \texttt{\%xmm} registers, byte-addressed memory. 32-bit writes zero-extend.
   \item One general memory operand form, \texttt{D(Rb,Ri,S)}, covers globals, pointers,
-        arrays and struct fields.
-  \item \texttt{mov} moves, \texttt{lea} computes; 32-bit writes zero-extend.
+        arrays and struct fields; \texttt{lea} computes it without touching memory.
+  \item \texttt{mov}/\texttt{movz}/\texttt{movs}/\texttt{push}/\texttt{pop} move data;
+        arithmetic is two-operand, with 128-bit \texttt{mulq}/\texttt{idivq} on
+        \texttt{\%rdx:\%rax}.
   \item Flags + \texttt{set}/\texttt{j}/\texttt{cmov}: signed (\texttt{l}, \texttt{g}) vs
         unsigned (\texttt{b}, \texttt{a}) conditions expose C types.
-  \item Loops become guarded do-whiles over pointers; dense switches become jump tables.
-  \item Read \texttt{-O2} output with Compiler Explorer, \texttt{objdump} and gdb --- it is the
-        program that actually runs.
+  \item \texttt{cmov}: \emph{legal} when both arms are free of side effects and faults;
+        \emph{profitable} when both are cheap and the branch unpredictable.
+  \item Loops become jump-to-middle or guarded do-while; dense switches become jump tables.
+  \item Verify readings with \texttt{objdump}, gdb, asm-vs-C tests and measurements.
 \end{itemize}
+\end{frame}
+
+\begin{frame}{Next class (06): procedures and the stack}
+\begin{itemize}
+  \item \texttt{call} and \texttt{ret}: how \texttt{\%rsp} and the return address implement
+        procedure calls.
+  \item Stack frames: locals, saved registers, arguments 7 and up; the red zone we met in
+        \texttt{cread\_alt}.
+  \item Caller- versus callee-saved registers, from the table of this class.
+  \item Recursion; arrays, structs, C++ objects and vtables in assembly; floating-point code.
+  \item Buffer overflows and the defences against them (stack protector, ASLR, NX).
+\end{itemize}
+\vspace{0.4em}
+\small Before next class: finish Bomb phases 1--2 and re-read CS:APP \S3.6 with the
+legality/profitability distinction in mind.
 \end{frame}
 
 \end{document}

@@ -1,0 +1,213 @@
+Class 03. Objects in Memory, Pointers and Undefined Behaviour. File 1 of 7: Parts zero to two: what you need, orientation, and motivation.
+
+This is one file of the deep listening version of class 03, built from the final class 03 deck, the unit rules file and list L03. Math is spoken; code, assembly, commands and compiler flags are described as the order of operations, never read. Hexadecimal values are spelled digit by digit after the word hex, and memory layouts are spoken as byte offset, then what is there. Every program output and listing comes from this course's machine, gcc 15.2 from MSYS2 targeting MinGW-w64, 64-bit Windows, in C 17 mode, where long is 4 bytes; AddressSanitizer, UBSan, MemorySanitizer and Valgrind reports are typical Linux output or quoted from a book. CS APP is Computer Systems: A Programmer's Perspective, third edition. Examples built for this narration are announced as an illustration, not from the book, and their numbers were computed by a script. When you hear a pause cue, stop the player and answer first.
+
+Part zero. What you need.
+
+This part comes before the deck. Class 03 assumes a handful of ideas from arithmetic, from class 01 on the toolchain and the C abstract machine, and from class 02 on bits, integers and floating point. Each is rebuilt here in words, with small numbers you can check in your head. If you already know a topic, the think-aloud checks at the end of this part tell you whether you can skip it.
+
+Zero point one. Memory as a numbered row of bytes.
+
+Picture memory as one very long row of small boxes. Each box holds one byte, which on every machine in this course is 8 bits, so a box can hold one of 256 patterns. Each box has a number, starting at 0 and counting up. That number is the box's address. Nothing else distinguishes one box from another: there are no labels, no types, no boundaries between "variables". The hardware sees only the row and the numbers.
+
+On x86-64 an address is a 64-bit number, so in principle there are 2 to the 64 possible addresses. In practice a process uses only a few scattered regions of that range, and the operating system decides which regions exist. Touching an address in a region that does not exist makes the processor raise a fault, and the operating system usually kills the process. That is what a "segmentation fault" on Linux, or an "access violation" on Windows, means. Keep this in mind: the hardware checks addresses at the granularity of whole regions, called pages, never at the granularity of a C variable. Part six comes back to this.
+
+An object, in C, is a stretch of consecutive boxes that the program treats as one thing: an int is 4 consecutive boxes, a double is 8. The address of the object is the address of its first box. Everything else in this class is about how C lays typed objects over the untyped row, and what goes wrong when a program steps outside them.
+
+Zero point two. Hexadecimal addresses, and adding offsets to them.
+
+Addresses are written in hexadecimal, base 16, because each hex digit is exactly four bits. Class 02 rebuilt hexadecimal from scratch; here you only need to add small numbers to hex addresses. A few anchors. Hex one zero is 16. Hex one zero zero is 256. Hex one zero zero zero is 4096. The digits a to f stand for 10 to 15.
+
+An illustration, not from the book. Start at hex one zero zero zero and add 12. Twelve is hex c, so the result is hex one zero zero c. Add 24 instead. Twenty-four is one sixteen plus eight, that is hex one eight, so the result is hex one zero one eight. Add 60. Sixty is three sixteens, 48, plus twelve, so it is hex three c, and the result is hex one zero three c, which is 4156 in decimal. The narration's script confirmed all three. You will meet exactly these sums in the deck's last in-class exercise, so it is worth doing them once by hand now.
+
+Zero point three. Divisibility, powers of two, and rounding up to a multiple.
+
+Alignment, the backbone of Part five, is built from one small piece of arithmetic. Say that a divides b when b is a whole multiple of a. Four divides 8, 4 divides 16, 8 divides 16. For powers of two there is a pleasant chain: if a and b are both powers of two and a is at most b, then a divides b. The reason is that b is a times 2 times 2 and so on. So anything that is a multiple of 8 is automatically a multiple of 4, of 2 and of 1. The proof of the reordering theorem in Part five uses exactly this chain, and it fails without it, as you will hear.
+
+Rounding up to a multiple. Write "x rounded up to a multiple of a" for the smallest multiple of a that is at least x. An illustration, not from the book, with four cases, all checked by the script. 13 rounded up to a multiple of 8 is 16. 16 rounded up to a multiple of 8 is 16 itself, because it already is one. 17 rounded up to a multiple of 4 is 20. 43 rounded up to a multiple of 8 is 48. Notice that rounding up never moves a number that is already a multiple. When a is a power of two, compilers compute this with a trick: add a minus 1, then clear the low bits with a mask. For 13 and 8: 13 plus 7 is 20, and clearing the low three bits of 20, which is one zero one zero zero in binary, leaves one zero zero zero zero, which is 16. Same answer.
+
+Zero point four. Reading a C declaration.
+
+C declarations are read from the name outward: first to the right, then to the left, with parentheses grouping. The principle, from Kernighan and Ritchie, is that a declaration mirrors how the name is used in an expression.
+
+Five declarations you must read fluently in this class. "int x" declares an int. "int pointer p", written with a star before p, declares a pointer to int: the expression star p is an int. "int a, bracket 5" declares an array of 5 ints. "int star star pp" declares a pointer to a pointer to int. And the tricky one: "int, open parenthesis, star p, close parenthesis, bracket 5" declares p as a pointer to an array of 5 ints. Read it from p: the parentheses say p is first a pointer; the brackets to the right say what it points to is an array of 5; the int at the left says the elements are ints. Without the parentheses, "int star p bracket 5" is an array of 5 pointers to int, a completely different thing, because the brackets bind tighter than the star.
+
+Two more. "T A, bracket R, bracket C" declares an array of R rows, each row an array of C elements of type T. And a function parameter written as "int a, empty brackets" is, as Part four will show, just a pointer to int in disguise.
+
+Van der Linden's Expert C Programming, chapter 3, Unscrambling Declarations in C, is the reference if you want a full procedure.
+
+Zero point five. The operators that touch memory.
+
+Five operators carry this class. The address-of operator, written with an ampersand before a name, gives a pointer to an object. The dereference operator, a star before a pointer, names the object the pointer points to. The size-of operator gives the number of bytes an object or a type occupies. The subscript, a name followed by an index in brackets, is defined by the C standard as "add the index to the pointer, then dereference", which Part four uses to explain a famous oddity. And the member operators: a dot after a structure, or an arrow after a pointer to a structure, select a member. The arrow is shorthand for "dereference, then dot".
+
+Zero point six. Byte order and three bit patterns from class 02.
+
+x86-64 is little-endian: a multi-byte integer is stored with its least significant byte at the lowest address. An illustration, not from the book, computed by the script. Store the int 1 and then the int 2 in eight consecutive bytes. The bytes, from the lowest address, are: hex zero one, then three zero bytes, then hex zero two, then three zero bytes. Now read those same eight bytes as one 8-byte number, again least significant byte first. The value is hex two, followed by seven zeros, followed by one: in decimal, 8589934593. Hold on to that number. Part four shows a real program that does exactly this by accident and then crashes.
+
+Three float patterns from class 02, which the aliasing examples of Part seven use. The float 1.0 has the bit pattern hex three f eight, followed by five zeros; as an int that is 1065353216. The float 2.0 has the pattern hex four, followed by seven zeros; as an int, 1073741824. The float 0.0 is all zero bits, so as an int it is 0. The script recomputed all three.
+
+And one integer fact from class 02. The largest int is 2147483647, which is 2 to the 31 minus 1. Adding 1 to it in a signed int is undefined behaviour in C. If the hardware simply wrapped, it would produce minus 2147483648, and that is indeed what a plain build printed in this class's worked example 5. But the language promises nothing, and Part eight shows the optimiser exploiting that.
+
+Zero point seven. The abstract machine, and what an optimiser may do.
+
+Class 01 introduced the C abstract machine. The C standard does not describe your processor. It describes an imaginary machine that executes your program statement by statement, and it defines the program's observable behaviour: what it writes to files and the terminal, and its accesses to volatile objects. The compiler may produce any machine code whose observable behaviour matches the abstract machine's. This is called the as-if rule.
+
+The as-if rule has a catch, and it is the heart of this class. The abstract machine's behaviour is defined only for programs that obey the rules. For an execution that breaks a rule the standard marks as undefined, the standard imposes no requirements at all. So the compiler only has to get the defined executions right, and it may assume that undefined ones never happen. At optimisation level zero, gcc translates each statement more or less literally, so a broken program often appears to "work". At optimisation level two, gcc reasons about the program, and the reasoning uses the rules as facts. That is why so many examples in this class show two builds giving two different answers.
+
+Zero point eight. Just enough assembly to follow the deck.
+
+The deck shows short x86-64 listings, and this narration describes them, never reads them. Here is the vocabulary. Registers are a few dozen named storage slots inside the processor. On the Linux calling convention the first integer or pointer argument arrives in the register r d i, the second in r s i, the third in r d x, the fourth in r c x, and the return value leaves in r a x, or its lower half, e a x, for a 4-byte int. A "move" instruction copies data: from memory into a register, which is a load, or from a register into memory, which is a store. "ret" returns.
+
+Memory operands have one general form, which CS APP writes as a displacement, then in parentheses a base, an index and a scale. The address it denotes is the displacement, plus the base register, plus the index register times the scale, and the scale must be 1, 2, 4 or 8. An illustration, not from the book: base hex one zero zero zero, index 3, scale 4, displacement 0. The address is hex one zero zero zero plus 12, that is hex one zero zero c, which is element 3 of an int array starting at hex one zero zero zero. That is pointer arithmetic, done by the address unit for free.
+
+The load-effective-address instruction, said "lea", computes such an address but does not touch memory: it just puts the number in a register. Compilers abuse it as a cheap way to compute small multiplications and additions, such as i plus 4 i, which is 5 i. You will see that in Part four.
+
+Zero point nine. Allocation in one paragraph.
+
+The C library function malloc takes a byte count and returns a pointer to a fresh block of at least that many bytes, or a null pointer if it cannot. The contents are not initialised. calloc takes a count and an element size, checks that their product does not overflow, and returns zero-filled memory. realloc resizes a block and may move it. free gives a block back; after free, the block is no longer yours. Class 09 builds an allocator from scratch. Here you need only the contract, because Part six lays out what happens when a program breaks it.
+
+Zero point ten. Think-aloud checks for Part zero.
+
+First check. An int array starts at hex two zero zero zero. Where does element 5 start? Pause here and answer before you go on.
+
+Each int is 4 bytes, so element 5 starts 20 bytes after the start. Twenty is one sixteen plus four, hex one four. So the answer is hex two zero one four. The reasoning to keep: multiply the index by the element size first, convert that byte count to hex, then add.
+
+Second check. Round 26 up to a multiple of 8, and round 24 up to a multiple of 8. Pause here and answer before you go on.
+
+26 becomes 32, because 24 is too small and 32 is the next multiple of 8. 24 stays 24, because it is already a multiple. If you said 32 for the second, you rounded "to the next multiple" instead of "up to a multiple"; the distinction matters, because a structure that already ends on a multiple of its alignment gets no tail padding.
+
+Third check. What is the difference between "int star p bracket 4" and "int, parenthesis star p, bracket 4"? Pause here and answer before you go on.
+
+The first is an array of 4 pointers to int, 32 bytes on x86-64, because the brackets bind tighter than the star. The second is a single pointer, 8 bytes, that points to an array of 4 ints. Adding 1 to that pointer moves it 16 bytes, one whole array. Part four measures exactly this kind of step.
+
+You should be able to: convert small offsets to hex and add them to an address; round a number up to a multiple of a power of two; read a declaration with pointers, arrays and parentheses; explain the as-if rule and why optimisation level changes what a broken program does; and decode the base, index and scale addressing form into a number.
+
+Part one. Orientation.
+
+This part covers the deck's opening frames: the agenda, where the class sits in the course, the learning goals, and the toolchain behind every listing.
+
+One point one. The agenda.
+
+The deck announces ten items. One, motivation: checks that disappear, and bugs that strike at a distance. Two, definitions: bytes, objects, types, sizes, alignment, pointers, storage duration. Three, pointers and arrays: arithmetic, decay, the size-of operator, nested arrays and strings. Four, structures and unions: layout, padding, and the reordering theorem. Five, the stack and the heap at a glance, lifetime and dangling pointers. Six, effective type, strict aliasing and the restrict qualifier. Seven, the catalogue of memory undefined behaviour and how the optimiser exploits each kind. Eight, worked examples from list L03, which are CS APP practice problems and original exercises. Nine, the empirical side: AddressSanitizer, the undefined-behaviour sanitizer, MemorySanitizer, Valgrind, trap-mode sanitizers, hardening options, warnings, gcc's analyzer and fuzzing, with what each one catches and what each one misses. Ten, pitfalls, in-class exercises, the lab and the readings.
+
+One point two. Where this sits.
+
+The previous class, class 02, was about what bit patterns mean: as unsigned integers, as two's-complement integers, and as floating-point numbers. This class asks where objects live, how big they are, how pointers address them, and what happens when a program breaks the rules. The next class, class 04, moves to C plus plus objects: constructors, destructors, the resource-acquisition-is-initialisation idiom, and move semantics.
+
+The model course is Harvard CS 61, Unit 1, Data representation. That unit covers arrays, structures and unions, which are CS APP third edition sections 3.8 and 3.9, and memory bugs, which are section 9.11. It also assigns the undefined-behaviour readings by John Regehr and Chris Lattner, and the deck says why: because the textbook gets integer overflow wrong. CS APP presents signed overflow as if it simply wrapped around; in C it is undefined, and the optimiser exploits that. The class also mirrors Brown CSCI 0300, Lab 2, Debugging, and Section 3, Working with Sanitizers.
+
+One point three. The learning goals.
+
+There are six. One: place every kind of C object, code, string literals, globals, locals and heap blocks, in the process address space, and state its storage duration. Two: compute sizes, offsets and padding of structures from alignment rules, and reorder fields to the minimum size. Three: compute addresses for pointer arithmetic and multi-dimensional arrays, and read the matching x86-64 addressing modes. Four: explain the difference between arrays and pointers, type punning, strict aliasing and restrict. Five: classify undefined behaviour and explain how optimisers exploit it. Six: use AddressSanitizer, UBSan, MSan and Valgrind, and on this machine the trap-mode sanitizers, the hardening flags and gcc's analyzer; read their reports; and name what each one misses.
+
+The unit rules file states the same goals more tersely: predict size and alignment and padding, do pointer arithmetic in units of the pointed-to type, distinguish arrays from pointers, explain effective type and lifetime, and classify the undefined-behaviour families and catch them with the tools.
+
+One point four. The toolchain behind every listing.
+
+The deck devotes a frame to this, and so does the narration, because every number you will hear depends on it. The compiler is gcc 15.2 from MSYS2, targeting MinGW-w64, which is native 64-bit Windows. Every program output and assembly listing was produced on that machine, unless it carries the label simplified, typical Linux output, or a book citation.
+
+The data model is L L P 64. That name lists which types are 64 bits wide: long long and pointers. So on this machine the size of long is 4. On Linux, the data model is L P 64: long and pointers are 64 bits. Where CS APP uses a 64-bit long, the class code uses long long. Pointers are 8 bytes on both.
+
+The assembly was generated at optimisation level two, with an option that switches only the calling convention to the System V one used on Linux and in CS APP, so arguments arrive in r d i, r s i, r d x, r c x, and so on, as in the book. Unwind tables and assembler directives were removed to keep the listings short.
+
+The sanitizer problem. This MinGW gcc ships no address-sanitizer or undefined-behaviour-sanitizer run-time library. Asking for the address sanitizer fails at link time, with the linker complaining that it cannot find the a-san library. So the runnable demonstrations use what does work without a run-time: the trap mode of the undefined-behaviour sanitizer, the strong stack protector, fortify-source at level 2, warnings, and gcc's static analyzer. The AddressSanitizer, UBSan, MSan and Valgrind reports in the deck are typical Linux output. All programs and their outputs are kept with the course's build files, in a folder for class 03.
+
+One point five. The five foundations of this class, said once in general.
+
+The course's narration rules ask for five foundations to be said explicitly. Here is how they map onto a class about memory.
+
+First, the formal setup. Memory is a sequence of bytes with numeric addresses. C lays typed objects over it; each object has an address, a size, an alignment, a type, a storage duration and a lifetime. A pointer is a typed address. Operations, such as a dereference, an index, a pointer addition or a member access, each come with a precondition.
+
+Second, the conditions. A pointer is dereferenceable only when it points to a live object of the right type; pointer arithmetic is defined only inside one array or one past its end; a member is aligned only when its offset is a multiple of its alignment; an access is allowed only through the object's effective type or a character type. For layouts, the "solution" is the layout algorithm: the smallest legal offset for each member, and a size rounded up to the structure's alignment.
+
+Third, the assumptions and what each one buys. Alignments are powers of two, which buys the reordering theorem. Arrays have no gaps between elements, which buys a one-line address formula and forces tail padding. The program never executes undefined behaviour, which buys the optimiser its freedom: deleted checks, values kept in registers, loops turned into pointer increments. Strict aliasing buys "a store through a float pointer cannot change an int". Restrict buys "these two pointers do not overlap".
+
+Fourth, how results are stated formally. As propositions and theorems with hypotheses: "if k plus i is between 0 and N, then the address of p plus i is the address of p plus L times i". As the standard's own wording, cited by section: C 17 section 6.5.6 for pointer arithmetic, section 6.5 paragraph 7 for aliasing, section 6.2.4 for lifetime. And as layout formulas: the offset of each member, the alignment, the size.
+
+Fifth, how results are measured and tested. Layouts are measured with the size-of, offset-of and Alignof operators, and locked in with static assertions. Optimiser behaviour is observed by reading the assembly at different optimisation levels. Bugs are detected by run-time instrumentation, the sanitizers; by binary instrumentation, Valgrind; by static analysis; by hardening checks; and by fuzzing, which needs a sanitizer as its oracle. The threats to that evidence are the paths the tests never execute and the bug kinds a tool does not check. You will hear each of these again, attached to specific results.
+
+One point six. Think-aloud checks for Part one.
+
+First check. On this course's machine, what is the size of long, and what is the size of a pointer? On Linux? Pause here and answer before you go on.
+
+On this machine, Windows with L L P 64, long is 4 bytes and a pointer is 8. On Linux, L P 64, both are 8. The reasoning: the data model's name lists the types that are 64 bits wide, and long appears in L P 64 but not in L L P 64.
+
+Second check. Why does the deck say that the AddressSanitizer reports it shows are "typical Linux output"? Pause here and answer before you go on.
+
+Because the MinGW gcc on this machine has no AddressSanitizer run-time library; the build fails at link time, so no such report could be generated here. The deck labels them honestly rather than pretend they were produced on the course machine.
+
+You should be able to: list the ten agenda items and the six learning goals; say which machine, compiler, data model and calling convention produced every listing; explain why the full sanitizers are Linux-only in this course; and name the five foundations as they apply to memory, pointers and undefined behaviour.
+
+Part two. Motivation.
+
+The deck opens with three short stories. Each shows a different face of the same problem: the bytes of memory carry no rules, the C language does, and when a program breaks those rules, the result is not a clean error.
+
+Two point one. Motivation one: a check that disappears.
+
+The function is called null-check. It takes a pointer to int, p. In order, it does two things. First it dereferences p and saves the value in a local x. Then it tests whether p is null, and if so returns minus 1. Otherwise it returns x. The order is the bug: the check comes after the dereference.
+
+The assembly gcc 15.2 produced at optimisation level two is two instructions. Load the int at the address in r d i, the pointer p, into e a x. Return. The if statement is gone.
+
+Why is that legal? Dereferencing a null pointer is undefined behaviour. So on every defined execution, p was not null when the first statement ran. If p was not null then, it is still not null one line later, because nothing changed it. So the test "is p null" is always false on every defined execution, and the branch that returns minus 1 is dead code. The compiler deletes it.
+
+This exact pattern caused a Linux kernel vulnerability in 2009, in the tun network driver, catalogued as CVE-2009-1897. And at optimisation level zero, the check survives, so the bug "appears" only in release builds.
+
+The key idea of the frame, in the deck's words: undefined behaviour is a contract. You promise it never happens; the compiler optimises on that promise.
+
+Discussion of motivation one.
+
+Why is the assumption "no undefined behaviour" needed for this optimisation? Because without it the compiler would have to preserve the behaviour of the null case, whatever the hardware does when address 0 is read. Note that on Linux and Windows reading address 0 faults, so the minus 1 would never be returned anyway; but the compiler does not reason about the hardware. It reasons about the language. And in a kernel, or on a machine where page 0 can be mapped, the read may succeed, the check is gone, and execution continues with a null pointer. That is what made the 2009 bug exploitable.
+
+An illustration, not from the book: what if we change the order? Put the check first: if p is null, return minus 1; then dereference. Now the dereference happens only on the path where p is known not to be null, so nothing is undefined on any path, and the compiler must keep the check. The fix is not a compiler flag. It is the order of the statements. A related flag does exist: gcc has an option that tells it not to delete null-pointer checks, and the Linux kernel builds with it since that incident. But the program is still wrong without the reordering.
+
+A common confusion: "the compiler saw a bug and punished it". No. The compiler did not see a bug. It saw a dereference, concluded p was valid, and simplified a later test using that fact. It would have done the same thing to a correct program, where it would have been a pure improvement. Part eight returns to this with the deck's four-box diagram of how an optimiser exploits undefined behaviour.
+
+Where it is used later. Class 06, on procedures, the stack and security, returns to vulnerabilities that come from memory errors. Class 10, on virtual memory, explains why page 0 is unmapped in user processes, which is what turns most null dereferences into a fault.
+
+Two point two. Motivation two: one program, two builds, two stories.
+
+The program is called ub-demo, and the deck shows two of its functions. The first, null-deref, takes an int n. It sets a local int x to 5, and sets a pointer p to the address of x if n is non-zero, or to null if n is zero. Then it returns the int p points to. So for n equal to 0 it dereferences null: undefined behaviour. The second, stack-out-of-bounds, takes an int n, declares an array of 8 ints all initialised to zero, and returns element n. For n of 8 or more it reads past the array: undefined behaviour.
+
+The real runs, in Git Bash on the course machine. The plain build at optimisation level two, asked for null-deref of 0, printed 5. Asked for stack-out-of-bounds of 8, it printed 0. The trap build, made with the undefined-behaviour sanitizer in trap mode, asked for null-deref of 0, died with "Illegal instruction".
+
+Read each result. The plain build never touched address 0: gcc decided that the dereference must read x, because reading null is impossible in a defined program, and printed 5. Stack-out-of-bounds compiled to two instructions: set e a x to zero with an exclusive-or, and return. Every valid element is 0, so the answer is 0, for any n. Built with the undefined-behaviour sanitizer and its trap option, both calls stopped at a u d 2 instruction, which the processor refuses to execute, and the process died with Illegal instruction.
+
+The deck's conclusion: a wrong program that "works" is the normal outcome of undefined behaviour, not the exception.
+
+Discussion of motivation two.
+
+Why is folding stack-out-of-bounds to "return 0" correct with respect to the language? Walk the defined executions. n can be 0, 1, and so on up to 7. For each of them the function returns an element of an all-zero array, which is 0. So "always return 0" agrees with the abstract machine on every execution the language defines. On the other executions, n of 8 or more, or negative, the language says nothing, so any result is allowed, including 0.
+
+What if we change the array? An illustration, not from the book. Suppose the array were initialised with seven zeros and a final 7. Now the defined results differ by n: 0 for n from 0 to 6, 7 for n equal to 7. A single constant no longer agrees with every defined execution, so the compiler can no longer fold the function to "return 0"; it has to select a value according to n. The lesson: the optimiser's freedom is exactly the set of programs that agree on all defined runs.
+
+A common confusion is to read the 5 and the 0 as "what happens when you read null" and "what happens when you read past an array". They are not. They are what one version of gcc, with one set of flags, produced for these exact functions. A different caller, a different flag, or the next compiler release may produce something else. The deck repeats this in its misconceptions frame.
+
+Two point three. Motivation three: bugs that strike at a distance.
+
+This one is from CS APP, section 9.11.4, page 908. The function make-array-one creates an n by m array the hard way, as an array of row pointers. In order: it allocates the pointer array with the book's checked allocation wrapper, asking for n times the size of int bytes; then, in a loop over i from 0 to n minus 1, it allocates one row of m ints and stores the row's address in element i of the pointer array; then it returns the pointer array.
+
+The bug is the size in the first allocation. Each element of the pointer array is a pointer to int, which is 8 bytes on x86-64. The code asked for the size of int, which is 4. So the pointer array is half as big as it needs to be, and the loop writes past its end.
+
+The program does not crash at that line. It runs on, and the damage shows up later, when the allocator trips over its overwritten bookkeeping in some unrelated free. CS APP, section 9.11, page 906, says it precisely: memory bugs "often manifest themselves at a distance, in both time and space, from the source of the bug". Today's class is about the rules that make such code wrong, and the tools that catch the error at the faulty line instead of hours later.
+
+An illustration, not from the book, with n equal to 4, computed by the script. The pointer array needs 4 times 8, which is 32 bytes. The code allocates 4 times 4, which is 16 bytes. The stores of elements 0 and 1 land at byte offsets 0 and 8, inside the block. The store of element 2 lands at byte offset 16, the first byte past the block, and the store of element 3 at offset 24. So the loop writes 16 bytes past the end, exactly the amount it under-allocated. Where do those 16 bytes go? Into whatever follows the block: the allocator's slack, its header for the next block, or the next block itself, which may be row 0, freshly allocated a moment ago. Class 09, on dynamic memory allocation, lays out those headers byte by byte, and then you will be able to say precisely what each stray store destroys.
+
+Discussion of motivation three. Why does the crash come later? Because the hardware does not check C objects. The 16 extra bytes are inside a page that is mapped, the heap, so every store succeeds. The allocator keeps its metadata next to the blocks, and it only reads that metadata when you next call malloc or free. That is the "distance in time". The "distance in space" is that the corrupted structure belongs to a different allocation than the one with the bug.
+
+The safe idiom, which the deck's pitfalls frame gives later: take the size from the pointer, not from a type name. Write the allocation as the count times "the size of star A". If A's type changes, the size follows it.
+
+Two point four. Think-aloud checks for Part two.
+
+First check. In null-check, why may the compiler delete the test for null, but not if the test came first? Pause here and answer before you go on.
+
+With the dereference first, every defined execution has a non-null p at the test, so the test is always false and can be removed. With the test first, the dereference only happens after the test has ruled out null, so the null path is defined and returns minus 1; deleting the test would change a defined execution, which the as-if rule forbids.
+
+Second check. Stack-out-of-bounds returned 0 for n equal to 8. Does that mean reading one element past the array returns zero on this machine? Pause here and answer before you go on.
+
+No. The function never read memory at all: gcc folded it to "return 0", because every defined result is 0. The 0 tells you about the optimisation, not about the bytes past the array. The trap build shows the read is undefined.
+
+Third check. In make-array-one with n equal to 10, how many bytes does the loop write past the end of the pointer array? Pause here and answer before you go on.
+
+The array needs 10 times 8, 80 bytes, and gets 10 times 4, 40 bytes. The loop writes all 80, so 40 bytes land past the end. In general the overflow is n times the difference between the two sizes, n times 4.
+
+You should be able to: explain why a null check after a dereference can vanish at optimisation level two; explain why an out-of-bounds read can be folded to a constant; name the 2009 kernel vulnerability the pattern caused; describe make-array-one's bug and why its damage appears far from its cause; and state the deck's key idea, that undefined behaviour is a contract the compiler optimises on.

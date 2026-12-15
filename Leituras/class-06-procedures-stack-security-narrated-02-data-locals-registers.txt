@@ -1,0 +1,135 @@
+Class 06. Machine-Level Programming two: Procedures, the Stack and Security. File 2 of 6: Parts five to seven: data transfer, local storage on the stack, and callee-saved registers, with worked examples 2 and 3.
+
+Math is spoken; code and assembly are described as the order of operations and never read; register names are said as letters and hexadecimal values are spelled in words after the word hex. Stack pictures are spoken top to bottom, from higher to lower addresses. Every listing and program output comes from this course's machine, the Intel Core i7-9750H, with gcc 15.2 from MSYS2 targeting MinGW-w64, listings compiled with the System V switch, unless it is called typical Linux output, simplified, or quoted from CS APP, which is Computer Systems: A Programmer's Perspective, third edition. On this machine the C type long is 4 bytes, so CS APP's 64-bit long is written long long. Only attack the targets you are given.
+
+Part five. Data transfer: argument registers, return values, the Windows contrast, and worked example 2. CS APP section 3.7.3.
+
+The argument registers, CS APP Figure 3.28. The six integer and pointer argument registers, in order, are r d i, r s i, r d x, r c x, r 8 and r 9. Each has views of smaller sizes, and an argument uses the view that matches its size. At 32 bits: e d i, e s i, e d x, e c x, r 8 d, r 9 d. At 16 bits: d i, s i, d x, c x, r 8 w, r 9 w. At 8 bits: d i l, s i l, d l, c l, r 8 b, r 9 b.
+
+A mnemonic for the order: "Diane's Silk Dress Costs 89 dollars": D for d i, S for s i, D for d x, C for c x, then 8 and 9.
+
+Four rules. Integer and pointer arguments one to six go in these registers, in the sub-register that matches the argument's size. Arguments seven and up go on the stack, in 8-byte slots, argument seven lowest: on entry it sits 8 bytes above the stack pointer, just above the return address. The return value goes in r a x; 128-bit or two-word results use the pair r d x and r a x. Floating-point arguments use x m m zero to x m m seven, counted separately; that comes later today, with section 3.11.2.
+
+Eight arguments: proc, CS APP Figure 3.29. proc takes a 64-bit a1 and a pointer to it, an int a2 and a pointer to it, a short a3 and a pointer to it, and a char a4 and a pointer to it. Its body adds each value into the object its pointer points at.
+
+The compiled code, at optimisation level two with the System V switch, does this in order. Load argument eight, the char pointer, from 16 bytes above the stack pointer into r a x. Add the 64-bit a1 into the memory that the second argument points at. Add the 32-bit a2 into the memory the fourth argument points at. Load argument seven, the char a4, from 8 bytes above the stack pointer. Add the 16-bit a3 into the memory r 9 points at. Add the byte a4 into the memory that argument eight points at. Return.
+
+The frame on entry, after CS APP Figure 3.30, top to bottom: earlier data; then a4p at offset 16; then a4 at offset 8, with 7 unused bytes in its slot; then the return address at offset 0, where the stack pointer points.
+
+Three observations. These are the same instructions as the book's, reordered by the scheduler. The operand sizes reveal the C types: the add comes in quad, long, word and byte forms, for 8, 4, 2 and 1 bytes. And a char on the stack still takes a full 8-byte slot.
+
+Return values: one register, two registers, or memory. The deck defines struct pair, two 64-bit fields, 16 bytes; and struct big, three 64-bit fields, 24 bytes. mkpair of x returns the pair x and x plus 1. mkbig of x returns x, x plus 1 and x plus 2. And mul128 multiplies two unsigned 64-bit values into an unsigned 128-bit result.
+
+The compiled code. mkpair: compute x plus 1 into r a x, copy it into r d x as field b, copy x into r a x as field a, return. mul128: copy the first argument into r a x, do an unsigned multiply by the second argument, which leaves the 128-bit product in the pair r d x and r a x, return.
+
+mkbig is different: r d i holds a hidden pointer. Compute x plus 1, where x now arrives in r s i; store x at the hidden pointer, offset 0; add 2 to x; copy the hidden pointer into r a x; store x plus 1 at offset 8; store x plus 2 at offset 16; return.
+
+The rules. A scalar comes back in r a x. A two-word result, a 128-bit integer or a 16-byte struct of integers, comes back with the low word in r a x and the high word in r d x. Larger aggregates: the caller allocates space and passes its address as a hidden first argument in r d i, so the visible x shifts to r s i; the callee returns that address in r a x.
+
+C plus plus classes with a non-trivial copy constructor or destructor are always returned through the hidden pointer, under the Itanium C plus plus ABI. This is where copy elision happens.
+
+Contrast: the same code under the Windows x64 ABI. Two functions, compiled at optimisation level two both with and without the System V switch.
+
+The first is f of x, returning x plus g of x. Under System V: push r b x, copy x from r d i into r b x, call g, add r b x into the result, pop r b x, return. Under Windows: push r b x, copy x from r c x into r b x, subtract 32 from the stack pointer to reserve shadow space, call g, add 32 back, add r b x into the result, pop r b x, return.
+
+The second is add7, which takes seven 64-bit arguments and returns the first plus the seventh. Under System V: load argument seven from 8 bytes above the stack pointer, add the first argument from r d i, return. Under Windows: load argument seven from 56 bytes above the stack pointer, add the first argument from r c x, return.
+
+Four differences. Windows passes only 4 register arguments: r c x, r d x, r 8, r 9; and the position decides between an integer and an x m m register. The caller always reserves 32 bytes of shadow space above the return address, so argument seven is at 8 plus 32 plus 2 times 8, which is 56, on entry. r s i, r d i and x m m six to x m m fifteen are callee-saved on Windows, and there is no red zone. This course uses the System V switch so listings match CS APP and Linux.
+
+Worked example 2: recover argument order and types. CS APP Practice Problem 3.33, pages 282 to 284, list L06, question 2.
+
+The problem, as stated. A C function procprob has four arguments u, a, v and b. Each is either a signed number or a pointer to a signed number, where the numbers have different sizes. The function has the following body: add a into the object u points at; add b into the object v points at; return the size of a plus the size of b.
+
+It compiles to the following x86-64 code, described. Line 2: sign-extend the 32-bit view of the first argument register to 64 bits. Line 3: add that 64-bit value into the memory the third argument points at. Line 4: add the low byte of the second argument register into the memory the fourth argument points at. Line 5: set the return register to 6. Line 6: return.
+
+Determine a valid ordering and types of the four parameters. There are two correct answers. The method: map registers to argument positions with Figure 3.28, read each operand's size from the instruction suffix, and use the constant 6.
+
+Pause here and answer before you go on.
+
+The steps. One: arguments one to four are in r d i, r s i, r d x and r c x. Three and four are dereferenced, so they are the pointers; one and two are numbers.
+
+Two: line 2 sign-extends the 4-byte argument one to 8 bytes, and line 3 adds it to an 8-byte target. So argument one is an int, and argument three is a pointer to long.
+
+Three: line 4 adds a byte, so argument four is a pointer to char; argument two could be any size from this line alone.
+
+Four: 6 equals the size of a plus the size of b, which is 4 plus 2, so argument two is a short.
+
+Five: lines 3 and 4 may implement the two statements in either order.
+
+The answer. Either procprob takes int a, short b, pointer to long u, pointer to char v; or it takes int b, short a, pointer to long v, pointer to char u.
+
+The check on the course compiler, for the first prototype, at optimisation level two: sign-extend argument one, set the return register to 6, add into the target of argument three, add the byte into the target of argument four, return. The same operations, with the constant moved earlier. At optimisation level one, the list reports exactly the book's order.
+
+The interpretation: the ABI turns assembly back into a prototype. The register name gives the position; the register width and the extension give the size and the signedness.
+
+You should be able to: list the six argument registers and their 32-, 16- and 8-bit views; say where arguments seven and eight are on entry; explain how a 16-byte struct, a 128-bit integer and a 24-byte struct are returned; list the four Windows differences and derive the 56; and recover procprob's two valid prototypes from its five instructions.
+
+Part six. Local storage on the stack, CS APP section 3.7.4.
+
+The example h. h declares a 64-bit x equal to 1, passes the address of x to inc, which is defined elsewhere, and returns x. The address escapes.
+
+The compiled code: subtract 24 from the stack pointer to allocate; store 1 at 8 bytes above the stack pointer, which is x; compute the address of that slot into the first argument register; call inc; reload x from the slot into the return register; add 24 to free the space; return.
+
+A local must live in memory, CS APP section 3.7.4, in three cases: when there are not enough registers to hold all the locals; when the address-of operator is applied to it, so it needs an address; and when it is an array or structure accessed by reference.
+
+Reading h. x is reloaded after the call, because inc may have changed it through the pointer. The frame is 24 bytes, not 8: on entry the stack pointer is congruent to 8, and 8 plus 24 is 32, which keeps the call 16-byte aligned. And there is no stack protector here; Ubuntu's gcc enables the strong protector by default, so expect a canary there.
+
+The caller builds the frame: call proc, CS APP Figure 3.32. call proc declares x1, a 64-bit 1; x2, an int 2; x3, a short 3; and x4, a char 4. It calls proc with x1 and its address, x2 and its address, x3 and its address, x4 and its address, and returns x1 plus x2, times x3 minus x4.
+
+proc is only declared here, in a separate file, as a real caller would see it. The offsets of the locals and the arguments are exactly those of CS APP Figure 3.32, but the frame is 40 bytes, not 32.
+
+The compiled code, at the optimisation level for debugging, with the System V switch, in order. Allocate 40 bytes. Store 1 at offset 24, x1; store 2 at offset 20, x2; store 3 at offset 18, x3; store 4 at offset 17, x4. Compute the address of x2 into the fourth argument register. Compute the address of x1 into the second argument register. Compute the address of x4 and store it at offset 8: argument eight. Store 4 at offset 0: argument seven, x4. Compute the address of x3 into r 9: argument six. Set argument five to 3, argument three to 2, argument one to 1. Call proc.
+
+After the call: reload x2 with sign extension, add x1 from memory, load x3 with sign extension, load x4 with sign extension, subtract x4 from x3, sign-extend the difference to 64 bits, multiply, free the 40 bytes, return.
+
+The frame of call proc at the call, after CS APP Figure 3.33, top to bottom, offsets from the stack pointer after the allocation. At 40, the return address to call proc's caller. At 32, 8 unused bytes, for alignment. At 24, x1, 8 bytes. In the 8 bytes from 16 to 23: x2 at 20, x3 at 18, x4 at 17, and one unused byte. At 8, argument eight, the address of x4. At 0, where the stack pointer points, argument seven, x4, the value 4. And below that, after the call, the return address to call proc.
+
+Four points. The locals that need addresses sit at the top of the frame; the argument build area sits at the bottom, where proc expects arguments seven and eight above its return address.
+
+After the call, proc reads argument seven at 8 above its stack pointer and argument eight at 16: the proc picture from part five, one level down.
+
+Alignment: on entry the stack pointer is congruent to 8 modulo 16; 8 minus 40 is congruent to 0, so the call of proc is aligned. Hence the 8 unused bytes at offset 32.
+
+With proc's body in the same file, gcc 15.2 at the debugging optimisation level allocates only 32 bytes, as CS APP Figure 3.32 does: it can see that proc needs no 16-byte alignment. That is real output, in the course build files.
+
+You should be able to: state the three reasons a local must live in memory; explain why h reloads x after the call and why it allocates 24 bytes; and recite call proc's frame from the return address down to argument seven, with every offset, and say why it is 40 bytes here and 32 in the book.
+
+Part seven. Local storage in registers: callee-saved registers in action, and worked example 3. CS APP section 3.7.5.
+
+Back to f of x equals x plus g of x. The compiled code: push r b x, to save the caller's r b x; copy x into r b x, to keep it; call g of x; add r b x into the result, giving g of x plus x; pop r b x, to restore it; return.
+
+Four points. x must survive the call, but r d i is caller-saved: g may clobber it.
+
+There are two choices: spill x to the stack, or park it in a callee-saved register. gcc parks it in r b x, which f must itself preserve for its own caller; hence the push and the pop.
+
+The push also moves the stack pointer by 8: on entry the stack pointer is congruent to 8 modulo 16; after the push, to 0; so the call of g is aligned for free.
+
+Cost: one push and one pop per call of f, however many calls f makes. A spill would cost a store and a load per call made.
+
+Who saves what: the register-saving protocol. Picture a timeline: P computes a value v; P calls Q; Q runs; Q returns; P uses v.
+
+For the caller-saved registers, such as r d i and r a x: P must copy v elsewhere, to the stack or to a callee-saved register, if it needs v after the call. For the callee-saved registers, such as r b x and r 12: Q must push the register before using it and pop it before its return, if Q uses that register.
+
+Four points. Both rules are conditional: nothing is saved that is not needed. A non-leaf function with values live across calls typically pushes a few callee-saved registers in its prologue and keeps the values there, as f and rfact do. Pushes and pops come in reverse order, because the stack is last-in, first-out. And leaf functions prefer caller-saved registers, because using them costs nothing.
+
+Worked example 3: callee-saved registers run out. CS APP Practice Problem 3.34, pages 288 to 289, list L06, question 3.
+
+The problem, as stated. Consider a function P, which generates local values, named a0 to a8. It then calls function Q using these generated values as arguments. Gcc produces the following code for the first part of P.
+
+The code, described. Lines 2 to 7: push r 15, r 14, r 13, r 12, r b p and r b x, in that order. Line 8: subtract 24 from the stack pointer. Line 9: copy x into r b x. Lines 10 to 14: compute x plus 1 into r 15, x plus 2 into r 14, x plus 3 into r 13, x plus 4 into r 12, and x plus 5 into r b p. Line 15: compute x plus 6 into r a x; line 16: store it at the stack pointer. Line 17: compute x plus 7 into r d x; line 18: store it at 8 above the stack pointer. Line 19: set r a x to 0. Line 20: call Q. Then the listing continues.
+
+The questions. A: identify which local values get stored in callee-saved registers. B: identify which local values get stored on the stack. C: explain why the program could not store all of the local values in callee-saved registers.
+
+A note from the list: the listing computes eight values, a k equals x plus k, for k from 0 to 7. The name range a0 to a8 is a misprint; the book's own solution uses a0 to a7.
+
+Pause here and answer before you go on.
+
+The steps. One: lines 2 to 7 save all six callee-saved registers, so P will use all of them for values that must survive the call. Two: lines 9 to 14 put a0, which is x, in r b x, and a1 to a5 in r 15, r 14, r 13, r 12 and r b p. Three: lines 15 to 18 compute a6 and a7 in scratch registers and store them at offsets 0 and 8 from the stack pointer.
+
+The answer. A: a0 to a5. B: a6 at offset 0 and a7 at offset 8. C: values live across a call can only be in callee-saved registers or in memory; System V has only six callee-saved general registers, plus the stack pointer, and all six are taken.
+
+The frame, top to bottom: the return address; saved r 15; saved r 14; saved r 13; saved r 12; saved r b p; saved r b x; 8 unused bytes; a7; and a6, where the stack pointer points.
+
+a6 and a7 are also arguments seven and eight of Q: their stack slots are the argument build area. The size check: 8 for the return address, plus 6 times 8 for the pushes, plus 24, is 80, a multiple of 16; so the stack is aligned at the call.
+
+You should be able to: explain why f parks x in r b x and pushes r b x, and why the push also aligns the call; state the protocol for caller-saved and callee-saved registers, including that both rules are conditional; and answer all three parts of worked example 3, with the frame and the size check that gives 80.
